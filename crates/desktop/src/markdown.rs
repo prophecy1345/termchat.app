@@ -128,22 +128,16 @@ fn rich_span(text: &str, style: &TextFormat, span: &Span) -> RichText {
 fn emoji_line(
     ui: &mut egui::Ui,
     p: &Pal,
-    prefix: &str,
     spans: Vec<Span>,
     normal: &TextFormat,
     small: &FontId,
     packs: &[Pack],
 ) -> Vec<Link> {
     let mut links = Vec::new();
-    ui.horizontal_wrapped(|ui| {
+    // Left to right even inside our own, right-aligned bubble.
+    let row = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+    ui.with_layout(row, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if !prefix.is_empty() {
-            ui.label(
-                RichText::new(prefix)
-                    .font(normal.font_id.clone())
-                    .color(p.dim),
-            );
-        }
         let mut had = false;
         for span in spans {
             match &span {
@@ -213,114 +207,145 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack])
         ui.label(egui::RichText::new(text).monospace().color(normal.color));
         return Vec::new();
     };
+    // Numbers right-aligned to the widest, so the items' text starts in one column.
+    let digits = blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Numbered { number, .. } => Some(number.chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
     let mut links = Vec::new();
-    for (i, block) in blocks.into_iter().enumerate() {
-        if quote && i != 0 {
-            break;
-        }
-        let (prefix, spans) = match block {
-            Block::Line { spans } => (String::new(), spans),
-            Block::Quote { spans } => ("│ ".into(), spans),
-            Block::Bullet { spans } => ("• ".into(), spans),
-            Block::Numbered { number, spans } => (format!("{number}. "), spans),
-            Block::Code { text, lines } => {
-                let text = if quote {
-                    text.lines().next().unwrap_or_default()
-                } else {
-                    &text
-                };
-                egui::ScrollArea::horizontal()
-                    .id_salt(("message code", i))
-                    .auto_shrink([true, true])
-                    .show(ui, |ui| {
-                        egui::Frame::new()
-                            .fill(p.surface)
-                            .inner_margin(4)
-                            .show(ui, |ui| {
-                                let mut job = LayoutJob::default();
-                                for (n, row) in text.split_inclusive('\n').enumerate() {
-                                    use termchat_engine::markdown::DiffLine::*;
-                                    let color = match lines.as_ref().and_then(|k| k.get(n)) {
-                                        Some(Added) => p.slots[12],
-                                        Some(Removed) => p.danger,
-                                        Some(Header) => p.dim,
-                                        Some(Hunk) => p.accent,
-                                        _ => normal.color,
-                                    };
-                                    job.append(
-                                        row,
-                                        0.0,
-                                        TextFormat::simple(text_style.clone(), color),
-                                    );
-                                }
-                                ui.add(egui::Label::new(job).extend().selectable(false));
-                            });
-                    });
-                continue;
+    // Every line starts at the left edge, in our own right-aligned bubble too.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        for (i, block) in blocks.into_iter().enumerate() {
+            if quote && i != 0 {
+                break;
             }
-        };
-        if spans.iter().any(|span| matches!(span, Span::Emoji { .. })) {
-            links.extend(emoji_line(ui, p, &prefix, spans, &normal, &small, packs));
-            continue;
-        }
-        let mut job = LayoutJob::default();
-        let mut ranges = Vec::new();
-        let mut chars = prefix.chars().count();
-        if !prefix.is_empty() {
-            job.append(&prefix, 0.0, TextFormat::simple(text_style.clone(), p.dim));
-        }
-        for span in spans {
-            let mut style = normal.clone();
-            let text = match span {
-                Span::Plain { text } => text,
-                Span::Bold { text } => {
-                    style.font_id = FontId::new(text_style.size, bold_family());
-                    text
-                }
-                Span::Italic { text } => {
-                    style.italics = true;
-                    text
-                }
-                Span::Strike { text } => {
-                    style.strikethrough = Stroke::new(1.0, style.color);
-                    text
-                }
-                Span::Code { text } => {
-                    style.background = p.surface;
-                    text
-                }
-                Span::Emoji { reference, .. } => reference,
-                Span::Link { label, address } => {
-                    style.color = p.accent;
-                    style.underline = Stroke::new(1.0, p.accent);
-                    job.append(&label, 0.0, style);
-                    let shown = format!(" <{address}>");
-                    job.append(&shown, 0.0, TextFormat::simple(small.clone(), p.dim));
-                    let end = chars + label.chars().count() + shown.chars().count();
-                    ranges.push((
-                        chars..end,
-                        Link {
-                            address,
-                            rects: Vec::new(),
-                        },
-                    ));
-                    chars = end;
+            let (prefix, spans) = match block {
+                Block::Line { spans } => (String::new(), spans),
+                Block::Quote { spans } => ("│ ".into(), spans),
+                Block::Bullet { spans } => ("• ".into(), spans),
+                Block::Numbered { number, spans } => (format!("{number:>digits$}. "), spans),
+                Block::Code { text, lines } => {
+                    let text = if quote {
+                        text.lines().next().unwrap_or_default()
+                    } else {
+                        &text
+                    };
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("message code", i))
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .fill(p.surface)
+                                .inner_margin(4)
+                                .show(ui, |ui| {
+                                    let mut job = LayoutJob::default();
+                                    for (n, row) in text.split_inclusive('\n').enumerate() {
+                                        use termchat_engine::markdown::DiffLine::*;
+                                        let color = match lines.as_ref().and_then(|k| k.get(n)) {
+                                            Some(Added) => p.slots[12],
+                                            Some(Removed) => p.danger,
+                                            Some(Header) => p.dim,
+                                            Some(Hunk) => p.accent,
+                                            _ => normal.color,
+                                        };
+                                        job.append(
+                                            row,
+                                            0.0,
+                                            TextFormat::simple(text_style.clone(), color),
+                                        );
+                                    }
+                                    ui.add(egui::Label::new(job).extend().selectable(false));
+                                });
+                        });
                     continue;
                 }
             };
-            chars += text.chars().count();
-            job.append(&text, 0.0, style);
+            // A list item or quote: its marker, then the text in a column beside
+            // it, so a wrapped line starts under the text, not under the marker.
+            if prefix.is_empty() {
+                links.extend(spans_ui(ui, p, spans, &normal, &small, packs));
+            } else {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new(prefix).font(text_style.clone()).color(p.dim));
+                    ui.vertical(|ui| links.extend(spans_ui(ui, p, spans, &normal, &small, packs)));
+                });
+            }
         }
-        if job.text.is_empty() {
-            job.append(" ", 0.0, normal.clone());
-        }
-        job.wrap.max_width = ui.available_width();
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        let response = ui.add(egui::Label::new(galley.clone()).selectable(false));
-        link_rects(&galley, response.rect.min, &mut ranges);
-        links.extend(ranges.into_iter().map(|(_, link)| link));
-    }
+    });
     links
+}
+
+/// One block's spans, without its marker: a wrapped label, or a row with emoji.
+fn spans_ui(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    spans: Vec<Span>,
+    normal: &TextFormat,
+    small: &FontId,
+    packs: &[Pack],
+) -> Vec<Link> {
+    if spans.iter().any(|span| matches!(span, Span::Emoji { .. })) {
+        return emoji_line(ui, p, spans, normal, small, packs);
+    }
+    let text_style = normal.font_id.clone();
+    let mut job = LayoutJob::default();
+    let mut ranges = Vec::new();
+    let mut chars = 0;
+    for span in spans {
+        let mut style = normal.clone();
+        let text = match span {
+            Span::Plain { text } => text,
+            Span::Bold { text } => {
+                style.font_id = FontId::new(text_style.size, bold_family());
+                text
+            }
+            Span::Italic { text } => {
+                style.italics = true;
+                text
+            }
+            Span::Strike { text } => {
+                style.strikethrough = Stroke::new(1.0, style.color);
+                text
+            }
+            Span::Code { text } => {
+                style.background = p.surface;
+                text
+            }
+            Span::Emoji { reference, .. } => reference,
+            Span::Link { label, address } => {
+                style.color = p.accent;
+                style.underline = Stroke::new(1.0, p.accent);
+                job.append(&label, 0.0, style);
+                let shown = format!(" <{address}>");
+                job.append(&shown, 0.0, TextFormat::simple(small.clone(), p.dim));
+                let end = chars + label.chars().count() + shown.chars().count();
+                ranges.push((
+                    chars..end,
+                    Link {
+                        address,
+                        rects: Vec::new(),
+                    },
+                ));
+                chars = end;
+                continue;
+            }
+        };
+        chars += text.chars().count();
+        job.append(&text, 0.0, style);
+    }
+    if job.text.is_empty() {
+        job.append(" ", 0.0, normal.clone());
+    }
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let response = ui.add(egui::Label::new(galley.clone()).selectable(false));
+    link_rects(&galley, response.rect.min, &mut ranges);
+    ranges.into_iter().map(|(_, link)| link).collect()
 }
 
 fn link_rects(galley: &egui::Galley, origin: egui::Pos2, links: &mut [(Range<usize>, Link)]) {
