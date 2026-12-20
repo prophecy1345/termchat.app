@@ -1,7 +1,7 @@
 //! ADR-039: `termchat hook`, a webhook receiver for monitoring alerts.
 //! It holds no password and no keys: every message goes through the daemon.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -95,12 +95,13 @@ struct Held {
 }
 
 impl Held {
-    fn add(&mut self, alert: String) {
+    /// `alert`, come `times` times.
+    fn add(&mut self, alert: String, times: u32) {
         let room = self.alerts.len() < MAX_HELD;
         match self.alerts.iter_mut().find(|(a, _)| *a == alert) {
-            Some((_, n)) => *n = n.saturating_add(1),
-            None if room => self.alerts.push((alert, 1)),
-            None => self.more = self.more.saturating_add(1),
+            Some((_, n)) => *n = n.saturating_add(times),
+            None if room => self.alerts.push((alert, times)),
+            None => self.more = self.more.saturating_add(times),
         }
     }
 
@@ -150,6 +151,22 @@ struct Hook {
     quiet: Option<Quiet>,
     /// Per route: what quiet hours held back for the summary.
     held: Mutex<HashMap<String, Held>>,
+    /// Per route and alert text: a send waiting for the daemon (audit 2026-12-20 #12).
+    sending: Mutex<HashSet<(String, String)>>,
+}
+
+/// Holds a route's alert as being sent; let go however the send ends.
+struct Sending<'a> {
+    hook: &'a Hook,
+    key: (String, String),
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sending) = self.hook.sending.lock() {
+            sending.remove(&self.key);
+        }
+    }
 }
 
 /// `termchat hook ...`, `args` without the command name.
@@ -256,6 +273,7 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
         repeats: Mutex::new(HashMap::new()),
         quiet,
         held: Mutex::new(HashMap::new()),
+        sending: Mutex::new(HashSet::new()),
     });
     if quiet.is_some() {
         tokio::spawn(summaries(Arc::clone(&hook)));
@@ -532,13 +550,20 @@ async fn respond(hook: &Hook, path: &str, req: Request<Incoming>) -> Response<Fu
     };
     if hook.quiet.is_some_and(|q| q.holds(Quiet::now())) && !alert::critical(route.format, &body) {
         if let Ok(mut held) = hook.held.lock() {
-            held.entry(path.to_string()).or_default().add(alert);
+            held.entry(path.to_string()).or_default().add(alert, 1);
         }
         return answer(StatusCode::OK, "quiet hours: held for the summary\n");
     }
     // The same alert again soon: counted, said with the next one sent.
     let Some(text) = hook.unless_repeat(path, &alert, Instant::now()) else {
         return answer(StatusCode::OK, "repeat: counted, not sent\n");
+    };
+    // The same alert already on its way: once it is sent, this one is a repeat.
+    let Some(_sending) = hook.start_sending(path, &alert) else {
+        return answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the same alert is being sent: try again later\n",
+        );
     };
     if !hook.take_slot(path) {
         return answer(
@@ -607,9 +632,7 @@ async fn summaries(hook: Arc<Hook>) {
             {
                 let back = held.entry(path).or_default();
                 for (alert, n) in h.alerts {
-                    for _ in 0..n {
-                        back.add(alert.clone());
-                    }
+                    back.add(alert, n);
                 }
                 back.more = back.more.saturating_add(h.more);
             }
@@ -701,6 +724,13 @@ impl Hook {
         }
     }
 
+    /// `None` while the same `alert` on `route` is being sent.
+    fn start_sending(&self, route: &str, alert: &str) -> Option<Sending<'_>> {
+        let key = (route.to_string(), alert.to_string());
+        let fresh = self.sending.lock().ok()?.insert(key.clone());
+        fresh.then_some(Sending { hook: self, key })
+    }
+
     /// One of `PER_MINUTE` sends a minute for `route`.
     fn take_slot(&self, route: &str) -> bool {
         let Ok(mut sent) = self.sent.lock() else {
@@ -763,6 +793,7 @@ mod tests {
             repeats: Mutex::new(HashMap::new()),
             quiet: None,
             held: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
         };
         let t0 = Instant::now();
         let later = |s: u64| t0 + Duration::from_secs(s);
@@ -822,7 +853,7 @@ mod tests {
         }
         let mut h = Held::default();
         for a in ["disk full", "disk full", "cpu hot"] {
-            h.add(a.into());
+            h.add(a.into(), 1);
         }
         let text = h.summary(night);
         assert!(
@@ -831,13 +862,51 @@ mod tests {
         );
         assert!(text.contains("disk full\n(came 2 times)") && text.contains("cpu hot"));
         for n in 0..MAX_HELD + 5 {
-            h.add(format!("alert {n}"));
+            h.add(format!("alert {n}"), 1);
         }
         assert!(
             h.summary(night).ends_with("and 97 more"),
             "{}",
             h.summary(night)
         );
+    }
+
+    #[test]
+    fn the_same_alert_goes_once_while_it_is_being_sent() {
+        let hook = Hook {
+            home: PathBuf::new(),
+            token: Zeroizing::new(String::new()),
+            routes: HashMap::new(),
+            labels: Vec::new(),
+            sent: Mutex::new(HashMap::new()),
+            repeats: Mutex::new(HashMap::new()),
+            quiet: None,
+            held: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
+        };
+        let first = hook.start_sending("ops", "disk full");
+        assert!(first.is_some());
+        assert!(hook.start_sending("ops", "disk full").is_none());
+        assert!(hook.start_sending("ops", "cpu hot").is_some());
+        assert!(hook.start_sending("web", "disk full").is_some());
+        // However the first send ends, the mark goes with it.
+        drop(first);
+        assert!(hook.start_sending("ops", "disk full").is_some());
+    }
+
+    #[test]
+    fn a_summary_put_back_keeps_its_counts_and_bound() {
+        let mut back = Held::default();
+        back.add("disk full".into(), 2);
+        back.add("disk full".into(), 10_000);
+        assert_eq!(back.alerts, vec![("disk full".to_string(), 10_002)]);
+        back.add("x".into(), u32::MAX);
+        assert_eq!(back.alerts[1].1, u32::MAX);
+        for n in 0..MAX_HELD {
+            back.add(format!("alert {n}"), 3);
+        }
+        assert_eq!(back.alerts.len(), MAX_HELD);
+        assert_eq!(back.more, 3 * 2);
     }
 
     #[test]
@@ -851,6 +920,7 @@ mod tests {
             repeats: Mutex::new(HashMap::new()),
             quiet: None,
             held: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
         };
         for _ in 0..PER_MINUTE {
             assert!(hook.take_slot("ops"));
