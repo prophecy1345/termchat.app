@@ -35,7 +35,7 @@ It only goes to an app that knows what it is. If their app is older than 0.81, n
 
 ## What it is not
 
-Show once is a courtesy, not a lock. Whoever opens it can read it aloud, photograph the screen or run a modified app that keeps it. Android blocks screenshots in release builds; the desktop and the terminal cannot. Until it is opened, the secret sits in the contact's state file, encrypted with their password, like every message. Each of their devices can open its own copy once.
+Show once is a courtesy, not a lock. Whoever opens it can read it aloud, photograph the screen or run a modified app that keeps it. Android blocks screenshots in release builds; the desktop and the terminal cannot. Until it is opened, the secret sits in the contact's state file, encrypted with their password, like every message. Only their main device gets it, so there is one copy.
 
 To the relay it is an ordinary message: ciphertext, a time and a size bucket.
 
