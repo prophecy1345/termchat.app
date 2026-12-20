@@ -2143,11 +2143,7 @@ impl Engine {
                 self.data.contacts[i].messages[m].status = Status::Failed(ONCE_OLDER.into());
                 continue;
             }
-            // The timer it was written with, not the chat's now: the two copies
-            // disappear after the same time even if it waited in the queue.
-            let expires_in = msg
-                .expires_at
-                .map(|end| u32::try_from(end.saturating_sub(msg.at)).unwrap_or(u32::MAX));
+            let expires_in = msg.timer();
             let body = match msg.id {
                 Some(id) if rich => msg.message_body(id, expires_in),
                 _ => Body::Text {
@@ -4699,7 +4695,7 @@ impl Engine {
         let mut sent = false;
         for i in 0..self.data.contacts.len() {
             let c = &self.data.contacts[i];
-            let (key, expires_in) = (c.key, c.expires_in);
+            let key = c.key;
             let queued = |m: &Msg| {
                 m.status == Status::Queued && m.file.as_ref().is_some_and(|f| f.large.is_none())
             };
@@ -4709,6 +4705,8 @@ impl Engine {
             if c.blocked || c.left || !self.has_session(&key) {
                 continue;
             }
+            // Audit 2026-12-20, finding 5: the timer it was queued with.
+            let expires_in = c.messages[m].timer();
             let fast = self.faster(i);
             if fast {
                 large::refill(

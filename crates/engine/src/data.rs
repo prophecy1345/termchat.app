@@ -3110,6 +3110,13 @@ impl MsgKey {
 }
 
 impl Msg {
+    /// The timer it was written with, not the chat's now: both copies
+    /// disappear after the same time even if it waited in the queue.
+    pub fn timer(&self) -> Option<u32> {
+        self.expires_at
+            .map(|end| u32::try_from(end.saturating_sub(self.at)).unwrap_or(u32::MAX))
+    }
+
     /// Our document `file` going out, queued, under the chat's timer
     /// (ADR-017; ADR-043 when its bytes wait in the spool).
     pub fn outgoing_file(file: FileMsg, expires_in: Option<u32>) -> Msg {

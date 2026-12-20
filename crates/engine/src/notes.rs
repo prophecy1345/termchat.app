@@ -139,11 +139,8 @@ impl Engine {
                 continue;
             }
             m.status = Status::Sent;
-            let expires_in = m
-                .expires_at
-                .map(|end| u32::try_from(end.saturating_sub(m.at)).unwrap_or(u32::MAX));
             if let Some(id) = m.id {
-                out.push(m.message_body(id, expires_in));
+                out.push(m.message_body(id, m.timer()));
             }
         }
         out.append(&mut self.data.contacts[i].outbox);

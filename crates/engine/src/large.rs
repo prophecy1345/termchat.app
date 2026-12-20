@@ -382,8 +382,9 @@ impl Engine {
             self.stop_large(i, m, false, Some(why));
             return true;
         }
-        let expires_in = self.data.contacts[i].expires_in;
-        let Some(f) = self.data.contacts[i].messages[m].file.as_ref() else {
+        let msg = &self.data.contacts[i].messages[m];
+        let expires_in = msg.timer();
+        let Some(f) = msg.file.as_ref() else {
             return false;
         };
         let body = Body::FileOffer {

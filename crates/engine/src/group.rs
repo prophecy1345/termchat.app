@@ -1620,7 +1620,7 @@ impl Engine {
                     continue;
                 }
             }
-            let (gid, expires_in) = (group.id, group.timer());
+            let (gid, expires_in) = (group.id, group.messages[m].timer());
             if let Some(f) = self.data.groups[g].messages[m].file.as_ref() {
                 undo.push((g, m, f.done, None));
             }
@@ -2086,7 +2086,6 @@ impl Engine {
                 }
             }
         }
-        let expires_in = self.data.groups[g].timer();
         let own_key = self.identity_key();
         let own_muted = Self::member_muted(&self.data.groups[g], &own_key, now());
         for m in 0..self.data.groups[g].messages.len() {
@@ -2119,7 +2118,7 @@ impl Engine {
                 }
             }
             let msg = &self.data.groups[g].messages[m];
-            let body = msg.message_body(msg.id.unwrap_or(0), expires_in);
+            let body = msg.message_body(msg.id.unwrap_or(0), msg.timer());
             let sealed = Self::in_channel(channel, body)
                 .and_then(|body| self.core().group_encrypt(gid, body));
             let bytes = match sealed {
