@@ -3,6 +3,20 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.87.3
+
+The last fixes from the code review of 0.87.0 (2026-12-20); the report is
+in `docs/security/review-2026-12-20.md`.
+
+- **`termchat recv` over the daemon:** a document is let go only when the
+  daemon confirms it; otherwise `recv` says so and goes on with the rest.
+- **Webhooks:** the same alert arriving twice while the first is still
+  being sent notifies once; the second gets 503 and counts as a repeat.
+  A held quiet-hours summary that could not be sent is put back without
+  replaying each repeat.
+- **Relay refusals:** bookkeeping for a message the relay refused for good
+  is let go, so a long-running client does not keep it.
+
 ## 0.87.2
 
 More fixes from the code review of 0.87.0 (2026-12-20).

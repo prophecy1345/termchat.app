@@ -1,0 +1,1 @@
+Fixes: webhooks send the same alert once while it is being sent; a document fetched over the daemon is let go only when the daemon confirms it.
