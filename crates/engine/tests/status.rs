@@ -162,9 +162,9 @@ async fn a_status_travels_waits_its_turn_and_resets() {
     }
     settle(&mut e, 300).await;
     let j = e[0].index(&bob).unwrap();
-    // The knock went to bob already: the last one waits out the minute.
+    // The knock went to bob already: the last one waits its 10-60 s.
     let due = e[0].data.contacts[j].status_due.unwrap();
-    assert!(due > termchat_engine::engine::now() + 30, "the gap holds");
+    assert!(due > termchat_engine::engine::now() + 5, "the wait holds");
     e[0].data.contacts[j].status_sent_at = 0;
     hurry(&mut e[0], bob);
     pump(&mut e, |e| text_at(&e[1], alice).as_deref() == Some("five")).await;
