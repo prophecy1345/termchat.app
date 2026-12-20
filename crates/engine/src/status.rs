@@ -156,14 +156,16 @@ impl Engine {
     }
 
     /// What contact `i` is owed: our current write, if they have not had
-    /// it. A reset only to someone who got a status; with ours off, only a
+    /// it. A reset only to someone who may have a status: the relay took
+    /// one, or one went out before its answer (`status_sent_at`; the first
+    /// is never a reset; audit 2026-12-20, finding 6). With ours off, only a
     /// reset. To our devices, only the writer's own, or from the primary
     /// when the writer is no longer one of ours.
     fn status_owed(&self, i: usize) -> Option<&StatusWrite> {
         let w = self.data.status.as_ref()?;
         let c = &self.data.contacts[i];
         let owed = c.status_sent != Some(w.key())
-            && (c.status_sent.is_some() || !w.is_reset())
+            && (c.status_sent.is_some() || c.status_sent_at != 0 || !w.is_reset())
             && (self.status_on || w.is_reset())
             && (!c.own || w.device == self.me() || (self.is_primary() && !self.lists(&w.device)));
         (owed && self.takes_status(i)).then_some(w)
@@ -187,6 +189,10 @@ impl Engine {
             return;
         }
         let (key, own) = (c.key, c.own);
+        // Set before the send, so the save inside it already says a status
+        // may be out there.
+        let before = (c.status_sent_at, c.status_due);
+        (c.status_sent_at, c.status_due) = (t, None);
         let sent = match own {
             true => self.transmit(&key, body.clone()),
             // To their devices only: never a copy to ours (proto refuses it).
@@ -194,12 +200,14 @@ impl Engine {
         };
         // Audit 2026-12-10 R2: sent once the relay has it; until then the
         // gap paces a retry, so a close before the answer loses nothing.
-        if let Ok(id) = sent
-            && let Body::Status { seq, device, .. } = body
-        {
-            self.status_out.insert(id, (key, (seq, device)));
-            let c = &mut self.data.contacts[i];
-            (c.status_sent_at, c.status_due) = (t, None);
+        match (sent, body) {
+            (Ok(id), Body::Status { seq, device, .. }) => {
+                self.status_out.insert(id, (key, (seq, device)));
+            }
+            _ => {
+                let c = &mut self.data.contacts[i];
+                (c.status_sent_at, c.status_due) = before;
+            }
         }
     }
 

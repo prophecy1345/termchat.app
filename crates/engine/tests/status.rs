@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use termchat_core::proto::STATUS_LEVEL;
+use termchat_engine::engine::Unlocked;
 use termchat_engine::{Engine, Setup};
 use termchat_relay::{Config, Limits, Rate};
 use tokio::net::TcpListener;
@@ -212,6 +213,41 @@ async fn a_status_travels_waits_its_turn_and_resets() {
     let k = e[1].index(&alice).unwrap();
     assert!(e[1].set_my_status(true, None, None).is_err());
     assert!(e[1].data.contacts[k].status_due.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audit 2026-12-20, finding 6: a status out before the relay's answer is
+/// still reset after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_follows_a_status_sent_just_before_a_restart() {
+    let url = start_relay().await;
+    let dir = dir_for("restart");
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    befriend(&mut e, 0, 1).await;
+    let (alice, bob) = (e[0].me(), e[1].me());
+    let j = e[0].index(&bob).unwrap();
+    e[0].set_my_status(true, Some("first"), None).unwrap();
+    hurry(&mut e[0], bob);
+    e[0].tick();
+    // Bob has it; alice never hears the relay's answer.
+    pump(&mut e[1..], |x| {
+        text_at(&x[0], alice).as_deref() == Some("first")
+    })
+    .await;
+    assert!(e[0].data.contacts[j].status_sent.is_none());
+    e[0].clear_my_status().unwrap();
+    drop(e.remove(0));
+    let Unlocked::Open(mut a) = Engine::unlock(&dir.join("alice"), PASSWORD.as_bytes()).unwrap()
+    else {
+        panic!("locked")
+    };
+    a.set_status_enabled(true);
+    // The gap passed, as after a real wait.
+    a.data.contacts[j].status_sent_at = 1;
+    e.insert(0, a);
+    hurry(&mut e[0], bob);
+    pump(&mut e, |e| text_at(&e[1], alice).is_none()).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
