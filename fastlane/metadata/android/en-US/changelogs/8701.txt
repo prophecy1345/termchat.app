@@ -1,0 +1,1 @@
+Fixes: a Send once secret opens only once, even if saving fails; Lock during a password change holds after a restart; No history chats keep no waiting edits on disk.

@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.87.1
+
+Fixes from a code review of 0.87.0 (2026-12-20).
+
+- **Send once:** a secret opens only after the app has saved that it was
+  opened, so a failed save no longer lets it open again after a restart.
+  An expired secret no longer opens before the cleanup removes it.
+- **No history:** an edit, reaction or file still waiting to go no longer
+  stays in the saved state of such a chat.
+- **Android:** a **Lock** pressed while the password was being changed now
+  holds after a restart.
+- **`termchat recv`:** a file that cannot be saved no longer hides the
+  messages after it. They are printed, and the command exits with 1.
+- **Status:** a status that could not be saved is no longer set.
+
 ## 0.87.0
 
 - **Android: "stay connected" survives a restart.** With **Stay connected
