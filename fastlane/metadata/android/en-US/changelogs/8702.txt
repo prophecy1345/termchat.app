@@ -1,0 +1,1 @@
+Fixes: a queued document keeps the disappearing timer it was sent with; clearing a status right after setting it reaches the contact; Send once goes to the contact's main device, as the guide now says.

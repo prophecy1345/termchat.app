@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.87.2
+
+More fixes from the code review of 0.87.0 (2026-12-20).
+
+- **Disappearing documents:** a document that waited for a connection
+  now goes with the timer it was sent with, also in groups. Before, turning
+  the chat's timer off meanwhile sent it without one.
+- **Status:** clearing a status right after setting it now reaches the
+  contact even if the app restarted before the relay confirmed the first.
+- **SSH keys:** **Replace** writes only if `known_hosts` still holds the
+  key you were shown; if it changed meanwhile, the app asks you to open the
+  key again.
+- **Send once** goes only to the contact's main device, as it always did;
+  the guide said otherwise and now matches.
+
 ## 0.87.1
 
 Fixes from a code review of 0.87.0 (2026-12-20).
