@@ -4638,7 +4638,9 @@ impl Main {
                             Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
                                 let dir = crate::ssh::ssh_dir().unwrap_or_default();
                                 match crate::ssh::write(&dir, key.file(), &fresh) {
-                                    Ok(()) => format!("added to ~/.ssh/{}", key.file().name()),
+                                    Ok(()) => {
+                                        format!("{} ~/.ssh/{}", fresh.done(), key.file().name())
+                                    }
                                     Err(e) => e,
                                 }
                             }

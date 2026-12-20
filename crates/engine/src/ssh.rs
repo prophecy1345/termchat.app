@@ -202,6 +202,16 @@ pub enum Change {
     Replace { old: Vec<String>, content: String },
 }
 
+impl Change {
+    /// The status after the write: "added to" or "replaced in" the file.
+    pub fn done(&self) -> &'static str {
+        match self {
+            Change::Replace { .. } => "replaced in",
+            _ => "added to",
+        }
+    }
+}
+
 pub fn change(existing: &str, key: &SshKey) -> Change {
     let mut append = String::new();
     if !existing.is_empty() && !existing.ends_with('\n') {
@@ -478,6 +488,7 @@ mod tests {
         let before = read(&ssh, File::KnownHosts).unwrap();
         let plan = change(&before, &host);
         assert!(matches!(plan, Change::Replace { .. }));
+        assert_eq!(plan.done(), "replaced in");
         write(&ssh, File::KnownHosts, &plan).unwrap();
         assert_eq!(
             read(&ssh, File::KnownHosts).unwrap(),

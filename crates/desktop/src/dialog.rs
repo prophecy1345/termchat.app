@@ -724,7 +724,7 @@ impl Chat {
                         Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
                             let dir = termchat_engine::ssh::ssh_dir().unwrap_or_default();
                             match termchat_engine::ssh::write(&dir, k.file(), &fresh) {
-                                Ok(()) => format!("added to ~/.ssh/{file}"),
+                                Ok(()) => format!("{} ~/.ssh/{file}", fresh.done()),
                                 Err(e) => e,
                             }
                         }
