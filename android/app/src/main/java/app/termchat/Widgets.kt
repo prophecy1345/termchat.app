@@ -55,6 +55,10 @@ import app.termchat.engine.ContactIconDrawing
 import app.termchat.engine.Place
 import app.termchat.engine.laterChoices
 import app.termchat.engine.shortSpan
+import app.termchat.engine.StatusView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.StrokeJoin
 
 val corner get() = Tc.round(6)
@@ -127,6 +131,8 @@ internal fun Field(
     secret: Boolean = false,
     singleLine: Boolean = true,
     maxLines: Int = 8,
+    // Without its own frame: inside the Composer's.
+    framed: Boolean = true,
 ) {
     BasicTextField(
         value = value,
@@ -140,7 +146,8 @@ internal fun Field(
             autoCorrectEnabled = false,
             keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
         ),
-        modifier = modifier.border(1.dp, Tc.line, corner).padding(horizontal = 14.dp, vertical = 13.dp),
+        modifier = if (framed) modifier.border(1.dp, Tc.line, corner).padding(horizontal = 14.dp, vertical = 13.dp)
+        else modifier.padding(horizontal = 8.dp, vertical = 12.dp),
         decorationBox = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
                 if (value.text.isEmpty()) Text(hint, style = Tc.mono.copy(color = Tc.dim))
@@ -148,6 +155,36 @@ internal fun Field(
             }
         },
     )
+}
+
+/** The message field: one frame with the buttons inside at its bottom, so a
+ * longer text grows only its top. Enter in a list item continues the list. */
+@Composable
+internal fun Composer(
+    value: TextFieldValue,
+    onChange: (TextFieldValue) -> Unit,
+    hint: String,
+    field: Modifier = Modifier,
+    leading: @Composable RowScope.() -> Unit = {},
+    trailing: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(6.dp).border(1.dp, Tc.line, corner),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        leading()
+        Field(
+            value, { onChange(continueListOn(value, it)) }, hint,
+            field.weight(1f).heightIn(min = 44.dp), singleLine = false, maxLines = 4, framed = false,
+        )
+        trailing()
+    }
+}
+
+/** A contact's state line, then their status (ADR-068) in a colour of its own. */
+internal fun withStatus(state: String, status: StatusView?) = buildAnnotatedString {
+    append(state)
+    if (status != null) withStyle(SpanStyle(color = Tc.text)) { append(" · " + status.label.uppercase()) }
 }
 
 /** PLAN Q4: how much later a message can go, from the engine. */

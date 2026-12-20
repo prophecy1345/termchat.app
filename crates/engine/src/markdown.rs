@@ -252,6 +252,36 @@ fn list_prefix(line: &str) -> Option<(&str, &str)> {
     Some((&line[..digits], line[digits..].strip_prefix(". ")?))
 }
 
+/// Enter in a list item: `cursor` (bytes) is just after the newline typed.
+/// The next marker goes after it, numbers counting on; Enter on an empty
+/// item takes its marker and the newline away, ending the list. Where the
+/// cursor goes, or `None` outside a list and inside a code fence.
+pub fn continue_list(text: &mut String, cursor: usize) -> Option<usize> {
+    let end = cursor.checked_sub(1)?;
+    if text.get(end..cursor)? != "\n" {
+        return None;
+    }
+    let start = text[..end].rfind('\n').map_or(0, |n| n + 1);
+    let fences = text[..start]
+        .lines()
+        .filter(|l| l.trim_start().starts_with("```"))
+        .count();
+    if fences % 2 == 1 {
+        return None;
+    }
+    let (number, body) = list_prefix(&text[start..end])?;
+    if body.trim().is_empty() {
+        text.replace_range(start..cursor, "");
+        return Some(start);
+    }
+    let marker = match number {
+        "" => text[start..start + 2].to_owned(),
+        n => format!("{}. ", n.parse::<u64>().ok()?.checked_add(1)?),
+    };
+    text.insert_str(cursor, &marker);
+    Some(cursor + marker.len())
+}
+
 fn block<'a>(line: &str, packs: &'a [Pack], emoji: &mut EmojiState<'a>) -> Block {
     if let Some(body) = line.strip_prefix("> ") {
         return Block::Quote {
@@ -662,6 +692,35 @@ pub fn apply(text: &mut String, selection: std::ops::Range<usize>, mark: Icon) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_continues_a_list() {
+        let go = |text: &str, cursor: usize| {
+            let mut text = text.to_owned();
+            continue_list(&mut text, cursor).map(|c| (text, c))
+        };
+        assert_eq!(go("- a\n", 4), Some(("- a\n- ".into(), 6)));
+        assert_eq!(go("* a\n", 4), Some(("* a\n* ".into(), 6)));
+        assert_eq!(go("9. a\n", 5), Some(("9. a\n10. ".into(), 9)));
+        // Split in the middle of an item.
+        assert_eq!(go("- ab\ncd", 5), Some(("- ab\n- cd".into(), 7)));
+        // An empty item ends the list.
+        assert_eq!(go("- a\n- \n", 7), Some(("- a\n".into(), 4)));
+        assert_eq!(go("x\n2. \n", 6), Some(("x\n".into(), 2)));
+        // Not a list, not after a newline, inside a fence, overflow.
+        assert_eq!(go("a\n", 2), None);
+        assert_eq!(go("- a", 3), None);
+        assert_eq!(go("", 0), None);
+        assert_eq!(go("- a\n", 9), None);
+        assert_eq!(go("```\n- a\n", 8), None);
+        assert_eq!(
+            go("```\nx\n```\n- a\n", 14),
+            Some(("```\nx\n```\n- a\n- ".into(), 16))
+        );
+        assert_eq!(go("99999999999999999999. a\n", 24), None);
+        // A cursor inside a character is no newline.
+        assert_eq!(go("- é", 4), None);
+    }
 
     #[test]
     fn diff_fences_and_hunks() {

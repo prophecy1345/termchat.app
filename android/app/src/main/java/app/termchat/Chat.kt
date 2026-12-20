@@ -532,48 +532,49 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             updateText(mark.insert(text))
             focus.requestFocus()
         }
-        if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // The fading envelope cycles the disappearing timer, like Ctrl+T.
-            Column(
-                Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .semantics { contentDescription = "Disappearing messages: ${span(c.expiresIn)}" }
-                    .clickable {
-                        runCatching { a.nextTimer(index) }.onSuccess { t ->
-                            m.note = if (t == null) "Disappearing messages off"
-                            else "New messages disappear after ${span(t)}, on both sides"
-                        }
-                        m.changed()
-                    },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                FadingEnvelope(if (c.expiresIn != null) Tc.lime else Tc.dim)
-                if (c.expiresIn != null) Text(span(c.expiresIn), style = Tc.small.copy(color = Tc.lime))
-            }
-            Box(
-                Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .clickable(enabled = !closed && !c.request) {
-                        attachmentRecipient = c.fingerprint
-                        attach.launch(arrayOf("*/*"))
-                    },
-                contentAlignment = Alignment.Center,
-            ) { Paperclip(if (closed || c.request) Tc.line else Tc.dim) }
-            Field(
-                text, updateText,
-                when {
-                    c.left -> "This contact left"
-                    c.blocked -> "Blocked"
-                    // ADR-023: from before anonymous queues.
-                    c.needsInvite -> "Ask them for a new invite, or send yours"
-                    c.ai -> "Message to the AI"
-                    else -> "Encrypted message"
-                },
-                Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6,
-            )
+        if (picked == null) Composer(
+            text, updateText,
+            when {
+                c.left -> "This contact left"
+                c.blocked -> "Blocked"
+                // ADR-023: from before anonymous queues.
+                c.needsInvite -> "Ask them for a new invite, or send yours"
+                c.ai -> "Message to the AI"
+                else -> "Encrypted message"
+            },
+            Modifier.focusRequester(focus),
+            leading = {
+                // The fading envelope cycles the disappearing timer, like Ctrl+T.
+                Column(
+                    Modifier.size(40.dp)
+                        .semantics { contentDescription = "Disappearing messages: ${span(c.expiresIn)}" }
+                        .clickable {
+                            runCatching { a.nextTimer(index) }.onSuccess { t ->
+                                m.note = if (t == null) "Disappearing messages off"
+                                else "New messages disappear after ${span(t)}, on both sides"
+                            }
+                            m.changed()
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    FadingEnvelope(if (c.expiresIn != null) Tc.lime else Tc.dim)
+                    if (c.expiresIn != null) Text(span(c.expiresIn), style = Tc.small.copy(color = Tc.lime))
+                }
+                Box(
+                    Modifier.size(40.dp)
+                        .clickable(enabled = !closed && !c.request) {
+                            attachmentRecipient = c.fingerprint
+                            attach.launch(arrayOf("*/*"))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) { Paperclip(if (closed || c.request) Tc.line else Tc.dim) }
+            },
+        ) {
             // A long press on Send sends a new message later (PLAN Q4).
             var later by remember { mutableStateOf(false) }
             Box {
-                Flat(if (compose?.edit == true) "Save" else "Send", enabled = text.text.isNotBlank() && !closed, color = Tc.lime, modifier = Modifier.height(48.dp), onLong = { if (compose == null) later = true }) {
+                Flat(if (compose?.edit == true) "Save" else "Send", enabled = text.text.isNotBlank() && !closed, color = Tc.lime, modifier = Modifier.padding(4.dp), onLong = { if (compose == null) later = true }) {
                     runCatching {
                         val cm = compose
                         when {
@@ -776,8 +777,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                 c.verified -> "ENCRYPTED · VERIFIED" to true
                 else -> "ENCRYPTED · NOT VERIFIED" to false
             }
-            val withStatus = c.status?.let { "$state · ${it.label.uppercase()}" } ?: state
-            Text(withStatus, style = Tc.caps.copy(color = if (ok) Tc.lime else Tc.warn))
+            Text(withStatus(state, c.status), style = Tc.caps.copy(color = if (ok) Tc.lime else Tc.warn))
             // ADR-038: why its messages are not here yet.
             if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }

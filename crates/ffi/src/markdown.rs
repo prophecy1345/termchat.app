@@ -91,18 +91,7 @@ pub struct MarkEdit {
 /// selection from `start` to `end`, in UTF-16 units, as every app does it.
 #[uniffi::export]
 pub fn apply_mark(text: String, start: u32, end: u32, mark: String) -> MarkEdit {
-    // A UTF-16 index to a byte one, down to a char boundary if inside one.
-    let byte = |at: u32| {
-        let mut units = 0;
-        for (b, c) in text.char_indices() {
-            units += c.len_utf16();
-            if units > at as usize {
-                return b;
-            }
-        }
-        text.len()
-    };
-    let (a, b) = (byte(start.min(end)), byte(start.max(end)));
+    let (a, b) = (byte(&text, start.min(end)), byte(&text, start.max(end)));
     let mut text = text.clone();
     let cursor = match termchat_engine::icons::ALL
         .iter()
@@ -113,6 +102,28 @@ pub fn apply_mark(text: String, start: u32, end: u32, mark: String) -> MarkEdit 
     };
     let cursor = text[..cursor].encode_utf16().count() as u32;
     MarkEdit { text, cursor }
+}
+
+/// A UTF-16 index to a byte one, down to a char boundary if inside one.
+fn byte(text: &str, at: u32) -> usize {
+    let mut units = 0;
+    for (b, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > at as usize {
+            return b;
+        }
+    }
+    text.len()
+}
+
+/// Enter in a list item (`cursor` in UTF-16 units, just after the newline):
+/// the next marker, or the end of the list; `None` outside a list.
+#[uniffi::export]
+pub fn continue_list(mut text: String, cursor: u32) -> Option<MarkEdit> {
+    let at = byte(&text, cursor);
+    let at = markdown::continue_list(&mut text, at)?;
+    let cursor = text[..at].encode_utf16().count() as u32;
+    Some(MarkEdit { text, cursor })
 }
 
 #[uniffi::export]

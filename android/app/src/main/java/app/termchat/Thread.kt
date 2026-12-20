@@ -202,9 +202,8 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             }
         }
         if (group?.ownMutedUntil == null) SlowLine(m, channel)
-        if (group?.ownMutedUntil == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6)
-            Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.height(48.dp)) {
+        if (group?.ownMutedUntil == null) Composer(text, updateText, "Answer in the thread", Modifier.focusRequester(focus)) {
+            Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.padding(4.dp)) {
                 runCatching {
                     val ed = edit
                     if (ed != null) {

@@ -346,18 +346,20 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             Text("Only admins can post. Reply in a thread.", style = Tc.small, modifier = Modifier.padding(12.dp))
         }
         if (!repliesOnly && picked == null && g.ownMutedUntil == null) SlowLine(m, channels.firstOrNull { it.id == channel })
-        if (!repliesOnly && picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
-            Box(
-                Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .clickable(enabled = !g.left) { attach.launch(arrayOf("*/*")) },
-                contentAlignment = Alignment.Center,
-            ) { Paperclip(if (g.left) Tc.line else Tc.dim) }
-            Field(text, updateText, if (g.left) "You are no longer in this group" else "Encrypted message", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6)
+        if (!repliesOnly && picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Composer(
+            text, updateText, if (g.left) "You are no longer in this group" else "Encrypted message", Modifier.focusRequester(focus),
+            leading = {
+                if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime, Modifier.padding(start = 10.dp, bottom = 14.dp))
+                Box(
+                    Modifier.size(40.dp).clickable(enabled = !g.left) { attach.launch(arrayOf("*/*")) },
+                    contentAlignment = Alignment.Center,
+                ) { Paperclip(if (g.left) Tc.line else Tc.dim) }
+            },
+        ) {
             // A long press on Send sends a new message later (PLAN Q4).
             var later by remember { mutableStateOf(false) }
             Box {
-                Flat(if (compose?.second == true) "Save" else "Send", enabled = text.text.isNotBlank() && !g.left, color = Tc.lime, modifier = Modifier.height(48.dp), onLong = { if (compose == null) later = true }) {
+                Flat(if (compose?.second == true) "Save" else "Send", enabled = text.text.isNotBlank() && !g.left, color = Tc.lime, modifier = Modifier.padding(4.dp), onLong = { if (compose == null) later = true }) {
                     runCatching {
                         val cm = compose
                         when {

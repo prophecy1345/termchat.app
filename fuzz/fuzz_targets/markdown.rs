@@ -61,6 +61,12 @@ fuzz_target!(|text: &str| {
         }
     }
     assert!(bytes <= text.len());
+    for cursor in [0, text.len() / 2, text.len()] {
+        let mut edited = text.to_owned();
+        if let Some(at) = termchat_engine::markdown::continue_list(&mut edited, cursor) {
+            assert!(edited.is_char_boundary(at) && at <= edited.len());
+        }
+    }
     for block in termchat_engine::markdown::save_blocks(text) {
         assert!(block.text.ends_with('\n') && !block.text.ends_with("\n\n"));
         assert!(

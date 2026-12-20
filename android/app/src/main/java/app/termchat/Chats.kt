@@ -154,8 +154,8 @@ fun Chats(m: Model) {
                                 c.index in invitedBy -> "GROUP INVITE"
                                 !c.verified -> "NOT VERIFIED"
                                 else -> "ENCRYPTED"
-                            } + (c.status?.let { " · " + it.label.uppercase() } ?: "")
-                            Text(state, style = Tc.caps.copy(color = if (c.notes || (c.verified && !c.left && c.index !in invitedBy)) Tc.lime else Tc.warn))
+                            }
+                            Text(withStatus(state, c.status), style = Tc.caps.copy(color = if (c.notes || (c.verified && !c.left && c.index !in invitedBy)) Tc.lime else Tc.warn))
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             if (c.lastAt > 0u) Text(age(c.lastAt), style = Tc.small)

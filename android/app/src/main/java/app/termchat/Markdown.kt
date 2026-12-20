@@ -64,6 +64,7 @@ import app.termchat.engine.DiffLine
 import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MarkdownSpan
 import app.termchat.engine.applyMark
+import app.termchat.engine.continueList
 import app.termchat.engine.parseMarkdown
 
 internal enum class Mark(val icon: String, val label: String) {
@@ -105,6 +106,16 @@ private object AboveAnchor : PopupPositionProvider {
             (anchorBounds.right - popupContentSize.width).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
             (anchorBounds.top - popupContentSize.height).coerceAtLeast(0),
         )
+}
+
+/** Enter just typed in a list item: the engine adds the next marker or ends the list. */
+internal fun continueListOn(old: TextFieldValue, new: TextFieldValue): TextFieldValue {
+    val at = new.selection.start
+    if (!new.selection.collapsed || at == 0 || new.text.length != old.text.length + 1 ||
+        new.text[at - 1] != '\n' || new.text.removeRange(at - 1, at) != old.text
+    ) return new
+    val edit = continueList(new.text, at.toUInt()) ?: return new
+    return TextFieldValue(edit.text, TextRange(edit.cursor.toInt()))
 }
 
 internal fun insertEmojiReference(text: TextFieldValue, reference: String): TextFieldValue {
@@ -236,12 +247,13 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                                 if (span.rows.isNotEmpty()) {
                                     val id = "emoji$n"
                                     appendInlineContent(id, span.reference)
-                                    val w = (span.rows.firstOrNull()?.length ?: 1) * 1.5f
+                                    // Plus 4 for a gap of 2 on each side: emoji in a row do not touch.
+                                    val w = (span.rows.firstOrNull()?.length ?: 1) * 1.5f + 4
                                     val h = span.rows.size.coerceAtLeast(1) * 1.5f
                                     inline[id] = InlineTextContent(
                                         Placeholder(w.sp, h.sp, PlaceholderVerticalAlign.TextCenter),
                                     ) {
-                                        EmojiGrid(span.rows, Modifier.fillMaxSize())
+                                        EmojiGrid(span.rows, Modifier.fillMaxSize().padding(horizontal = 2.dp))
                                     }
                                 } else {
                                     append(span.reference)
