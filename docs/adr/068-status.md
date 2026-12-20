@@ -201,3 +201,23 @@ A new plaintext variant inside the existing Olm sessions. vodozemac, Olm, Megolm
 3. Pacing window 1 to 10 minutes and 60 seconds per contact: acceptable, or another window?
 4. Durations: No end, 1 hour, 8 hours, 1 day, 1 week?
 5. Setting name **Status** and menu item **Set status**?
+
+## Amendment 1 (2026-12-20, accepted by the owner): a shorter window, 10 to 60 seconds
+
+The owner reports that a status reaches contacts too slowly: with the window of section 5 a contact waits up to ten minutes, and on Android, without "stay connected", the app is frozen in the background and the status waits for the next start as well.
+
+### Decision
+
+1. **The random moment of section 5 is drawn from 10 to 60 seconds** after the change, not from 1 to 10 minutes, independently per contact, as before.
+2. **Unchanged:** at most one status per contact per 60 seconds; the status goes right before anything else sent to that contact earlier; a pending moment is kept, not pushed back; it is always the current winning write.
+3. **At unlock**, a moment already in the past is drawn again from 10 to 60 seconds after unlock.
+4. Code: `WAIT_MIN = 10`, `WAIT_MAX = 60` in `crates/engine/src/status.rs`; the "Set status" forms (terminal, desktop, Android), the guide and the status blog post say "within about a minute".
+
+### What it costs in metadata
+
+There is still no burst: each contact gets its status at its own random moment. But the moments of one change now fall within 50 seconds instead of 9 minutes, so a relay that watches all queues finds the set of queues that receive one small message shortly after another more easily, and with it the number of contacts and the grouping of queues (section "What contacts and the relay see"). With a shared connection or without Tor the relay can group the queues anyway (ADR-023), and the shorter window adds little there. Status stays off by default; who turns it on accepts this. The Android freeze is not touched by this amendment: without "stay connected" a status still leaves only while the app runs.
+
+### Rejected
+
+- **Sending to everyone at once:** the burst of section 5, rejected again.
+- **Keeping 1 to 10 minutes:** the delay is what the owner reports as a bug.
