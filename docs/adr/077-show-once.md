@@ -34,7 +34,7 @@ A new `Body::Once { id: u64, sent_at: u64, text: String }`, inside Olm, as `Mess
 
 ### 4. Linked devices of the receiver
 
-Each of the receiver's devices gets its own copy, as for any message (Olm is per device). See Q2.
+Each of the receiver's devices gets its own copy, as for any message (Olm is per device). See Q2. **Changed by amendment 1:** only the receiver's main device gets it.
 
 ## Threat model
 
@@ -75,3 +75,7 @@ Answered 2026-12-15: Q1 A (encrypted state until opened), Q2 A (each device once
 - **Send once** sits in the chat menu on Android, in the right-click menu of **Send** on the desktop, and is `/once` in the terminal, which opens a masked field.
 - **The desktop has no Copy**: egui cannot read the clipboard, so it could not clear it only when it still holds the secret. The text is selectable instead. Android has Copy as decided.
 - **The terminal** shows the line "Secret · pick it, Enter to open once" until it is opened; the secret's text passes through `clean_text` before it reaches the screen.
+
+## Amendment 1 (owner, 2026-12-20): the receiver's main device only
+
+The code from 0.81.0 sends a secret only to the receiver's main device: the send stops after it, before the other addresses. Section 4 and the guide promised a copy on each device. Code review of 2026-12-20, finding 10, found the mismatch. The owner chose to keep the code: a secret exists in one place, and opening it on one device leaves no copy on another (Q2 B is not needed). The guide now says so. A receiver who reads on a linked device opens the secret on the main one.
