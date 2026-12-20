@@ -2497,6 +2497,11 @@ impl Engine {
                 code,
             } => {
                 // Only refusals for good get here; the link retries the others (ADR-020).
+                // Audit 2026-12-20 #13: no answer comes for this id any more;
+                // what is owed again stays with the contact, not in these maps.
+                self.parts_out.remove(&id);
+                self.acks_out.remove(&id);
+                self.status_out.remove(&id);
                 if let Some((key, file)) = self.chunks.remove(&id) {
                     self.file_failed(&key, file, why(code));
                 }
@@ -7652,6 +7657,29 @@ mod tests {
         assert!(!e.receive(server_key, &unsaved, &mut |_, _| panic!(
             "unsaved reply observed"
         )));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_final_refusal_lets_go_of_what_waited_for_its_answer() {
+        let (mut e, dir) = offline("refusal");
+        e.data.push_person(contact(1, "Alice"));
+        let key = e.data.contacts[0].key;
+        e.parts_out.insert(7, (key, 1, 0));
+        e.acks_out.insert(7, (key, 1));
+        e.status_out.insert(7, (key, (1, key)));
+        e.status_out.insert(8, (key, (2, key)));
+        let link = Link {
+            who: key,
+            relay: e.home(),
+        };
+        let refused = ServerFrame::Error {
+            client_id: Some(7),
+            code: ErrorCode::UnknownQueue,
+        };
+        e.on_frame(&link, refused, &mut |_, _| {});
+        assert!(e.parts_out.is_empty() && e.acks_out.is_empty());
+        assert_eq!(e.status_out.keys().collect::<Vec<_>>(), [&8]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
