@@ -598,7 +598,15 @@ pub(super) async fn ask(a: &Args, home: &Path) -> Option<Result<(), Fail>> {
 
 /// Tells the daemon a document is on disk, so it may let it go; or, with
 /// `cmd` "keep_file", that it is not, so the next `recv` offers it again.
-async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail> {
+/// Audit 2026-12-20 #11: anything but `"ok": true` is reported, not taken
+/// as done; `recv` goes on with the rest of the batch either way.
+async fn forget(home: &Path, cmd: &str, from: &str, id: u32) {
+    if let Err(Fail(_, why)) = tell(home, cmd, from, id).await {
+        eprintln!("termchat: the daemon did not confirm {cmd} for document {id}: {why}");
+    }
+}
+
+async fn tell(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail> {
     let gone = |why: std::io::Error| Fail(1, format!("daemon: {why}"));
     let stream = UnixStream::connect(home.join(SOCKET)).await.map_err(gone)?;
     if !mine(&stream) {
@@ -616,7 +624,19 @@ async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail>
         .read_line(&mut line)
         .await
         .map_err(gone)?;
-    Ok(())
+    confirmed(&line)
+}
+
+/// One whole answer line with `"ok": true`; else the daemon's error, or why not.
+fn confirmed(line: &str) -> Result<(), Fail> {
+    let Some(text) = line.strip_suffix('\n') else {
+        return fail(1, "no answer (the daemon may be busy with 16 commands)");
+    };
+    let v: Value = serde_json::from_str(text).map_err(|_| Fail(1, "unreadable answer".into()))?;
+    match v["ok"].as_bool() {
+        Some(true) => Ok(()),
+        _ => fail(1, v["error"].as_str().unwrap_or("refused")),
+    }
 }
 
 async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
@@ -679,17 +699,17 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok());
                 match print_record(a, v) {
-                    Ok(Saved::File(from, id)) => forget(home, "forget_file", &from, id).await?,
+                    Ok(Saved::File(from, id)) => forget(home, "forget_file", &from, id).await,
                     Ok(Saved::None) => {}
                     Ok(Saved::Failed(f)) => {
                         if let Some(id) = file {
-                            let _ = forget(home, "keep_file", &from, id).await;
+                            forget(home, "keep_file", &from, id).await;
                         }
                         failed = failed.or(Some(f));
                     }
                     Err(f) => {
                         if let Some(id) = file {
-                            let _ = forget(home, "keep_file", &from, id).await;
+                            forget(home, "keep_file", &from, id).await;
                         }
                         // shortcut: lines the daemon already handed us are lost with stdout; a recv over the daemon needs acks to keep them.
                         return Err(f);
@@ -807,6 +827,24 @@ fn request(a: &Args) -> Result<Value, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_ok_answer_confirms_a_document() {
+        assert!(confirmed("{\"ok\":true}\n").is_ok());
+        for line in [
+            "",
+            "{\"ok\":true}",
+            "{\"ok\":false,\"code\":2,\"error\":\"unknown contact\"}\n",
+            "{}\n",
+            "not json\n",
+        ] {
+            assert!(confirmed(line).is_err(), "{line:?}");
+        }
+        let Err(Fail(_, why)) = confirmed("{\"ok\":false,\"error\":\"unknown contact\"}\n") else {
+            panic!("refusal taken as done");
+        };
+        assert_eq!(why, "unknown contact");
+    }
 
     #[test]
     fn a_reader_that_stops_reading_is_told_and_let_go() {
