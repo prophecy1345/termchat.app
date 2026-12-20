@@ -1233,6 +1233,22 @@ pub fn unlock(
     }
 }
 
+/// ADR-083: reopens an account that was open in "stay connected", with the
+/// blob from `Account::resume_blob`. On an error delete the blob and ask for
+/// the password.
+#[uniffi::export]
+pub fn unlock_with_resume(
+    dir: String,
+    blob: Vec<u8>,
+    listener: Arc<dyn Listener>,
+    wrapper: Arc<dyn StateWrapper>,
+) -> Result<Arc<Account>> {
+    let blob = Zeroizing::new(blob);
+    let _rt = runtime().enter();
+    let engine = Engine::unlock_with_resume(&state(&dir), &blob, Some(device_wrapper(wrapper)))?;
+    Ok(Account::start(engine, listener))
+}
+
 /// The saved state cannot be opened on this phone with any password: its
 /// Keystore key or side file is gone (ADR-070). Only then may the lock screen
 /// offer a restore over it.
@@ -3858,6 +3874,12 @@ impl Account {
         let mut e = self.lock();
         e.data.backed_up = true;
         e.persist();
+    }
+
+    /// ADR-083: opens this state without the password. Store it only under
+    /// the platform key, and zero the array after use.
+    pub fn resume_blob(&self) -> Vec<u8> {
+        self.lock().resume_blob().to_vec()
     }
 
     pub fn change_password(&self, current: String, new: String) -> Result<()> {

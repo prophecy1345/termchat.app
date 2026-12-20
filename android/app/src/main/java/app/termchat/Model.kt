@@ -54,6 +54,8 @@ sealed interface Screen {
 class Model(private val context: Context) : Listener {
     val dir: String = context.filesDir.absolutePath
     val stateWrapper = StateKeyStore(context.applicationContext)
+    /** ADR-083: lets a restart reopen an account open in "stay connected". */
+    val resume = ResumeStore(context.applicationContext, java.io.File(context.filesDir, "resume"))
     private val main = Handler(Looper.getMainLooper())
 
     var account by mutableStateOf<Account?>(null)
@@ -227,7 +229,16 @@ class Model(private val context: Context) : Listener {
     fun stayOn(on: Boolean) {
         stay = on
         prefs.edit().putBoolean("stay", on).apply()
+        keepResume()
         link()
+    }
+
+    /** ADR-083: the resume blob exists only while an account is open in
+     *  "stay connected"; call after anything that may change the file key. */
+    fun keepResume() {
+        val a = account
+        // On the caller's thread: a save that lands after lock() would undo the lock.
+        if (a != null && stay) resume.save(a.resumeBlob()) else resume.delete()
     }
 
     /** The service runs while an account is open and the user asked to stay connected. */
@@ -327,6 +338,7 @@ class Model(private val context: Context) : Listener {
         syncPush()
         lastInput = System.currentTimeMillis()
         screen = Screen.Chats
+        keepResume()
         link()
         seen()
     }
@@ -355,6 +367,8 @@ class Model(private val context: Context) : Listener {
 
     /** Saves and drops every key and message from memory. */
     fun lock() {
+        // ADR-083: a lock always locks, a restart after it asks.
+        resume.delete()
         account?.destroy()
         account = null
         dropThreadDraft()
@@ -389,6 +403,7 @@ class Model(private val context: Context) : Listener {
         // The engine already asks for this through FFI; repeat it here because
         // cryptographic erasure must not depend on one callback path (ADR-070).
         stateWrapper.delete()
+        resume.delete()
         eraseBackups()
         account?.destroy()
         account = null

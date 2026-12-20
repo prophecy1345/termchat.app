@@ -605,6 +605,17 @@ impl Client {
         Self::load_parts(key, plain)
     }
 
+    /// ADR-083: opens state with a resume blob instead of the password.
+    /// `slots` from the platform wrapper, required for version 2.
+    pub fn load_resume(
+        file: &[u8],
+        slots: Option<&[u8]>,
+        blob: &[u8],
+    ) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
+        let (key, plain) = store::open_resume(file, slots, blob)?;
+        Self::load_parts(key, plain)
+    }
+
     fn load_parts(
         mut key: FileKey,
         plain: Zeroizing<Vec<u8>>,

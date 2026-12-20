@@ -67,6 +67,21 @@ pub(crate) fn load_state(
     }
 }
 
+/// ADR-083: opens either format with a resume blob, no password.
+pub(crate) fn load_resume(
+    path: &Path,
+    blob: &[u8],
+    device: Option<&Arc<dyn DeviceWrapper>>,
+) -> Result<(Client, FileKey, Zeroizing<String>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read state: {e}"))?;
+    let slots = match store::state_version(&bytes).map_err(|e| e.to_string())? {
+        2 => Some(device_slots(path, &bytes, device).ok_or(UNAVAILABLE)?),
+        _ => None,
+    };
+    Client::load_resume(&bytes, slots.as_ref().map(|s| s.as_slice()), blob)
+        .map_err(|e| e.to_string())
+}
+
 /// The real slots of version-2 `bytes`, or `None` when this device cannot
 /// give them back (no wrapper, missing or foreign side file, lost key).
 fn device_slots(

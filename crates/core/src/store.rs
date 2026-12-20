@@ -442,6 +442,51 @@ pub fn open_body(key: &FileKey, file: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
         .map_err(|_| Error::CorruptState)
 }
 
+/// ADR-083 resume blob length: `real u8 | dek 32`.
+pub const RESUME: usize = 1 + 32;
+
+/// ADR-083: the secret part of an unlocked key, `real | dek`. The header,
+/// parameters and older DEKs come back from the state file itself, and the
+/// slots from it (version 1) or from the device wrapper (version 2).
+pub fn resume_blob(key: &FileKey) -> Zeroizing<Vec<u8>> {
+    let mut blob = Zeroizing::new(Vec::with_capacity(RESUME));
+    blob.push(key.real as u8);
+    blob.extend_from_slice(&key.dek);
+    blob
+}
+
+/// ADR-083: opens state with a resume blob, no password and no Argon2.
+/// `slots` are the device wrapper's real slots, required for version 2.
+/// A malformed blob, or one whose DEK does not open the body, is an error.
+pub fn open_resume(
+    file: &[u8],
+    slots: Option<&[u8]>,
+    blob: &[u8],
+) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+    let slots = match (state_version(file)?, slots) {
+        (FORMAT_V1, _) => &file[SLOTS_AT..HEADER],
+        (_, Some(slots)) => slots,
+        (_, None) => return Err(Error::CorruptState),
+    };
+    let (real, dek) = match blob {
+        [real @ (0 | 1), dek @ ..] if dek.len() == 32 => (usize::from(*real), dek),
+        _ => return Err(Error::CorruptState),
+    };
+    if slots.len() != DEVICE_SLOTS {
+        return Err(Error::CorruptState);
+    }
+    let key = FileKey {
+        header: file[..HEADER].to_vec(),
+        slots: Zeroizing::new(slots.to_vec()),
+        dek: Zeroizing::new(dek.to_vec()),
+        previous: Vec::new(),
+        real,
+        params: params(file)?,
+    };
+    let plain = open_body(&key, file)?;
+    Ok((key, plain))
+}
+
 /// ADR-070: the version-2 key for a version-1 one: random public
 /// placeholder slots in the header; the real slots and the DEK move as they
 /// are. The caller passes a key from `fresh_dek`, so a copy from before the
@@ -723,6 +768,52 @@ mod tests {
             open_device(b"the duress one", &resealed, slots(&key)),
             Err(Error::Duress)
         ));
+    }
+
+    #[test]
+    fn adr_083_resume_blob_opens_only_its_own_state() {
+        let mut key = create(b"main password", FAST).unwrap();
+        set_duress(&mut key, Some(b"duress password")).unwrap();
+        let v1 = seal(&key, b"state").unwrap();
+        let blob = resume_blob(&key);
+        assert_eq!(blob.len(), RESUME);
+        let (back, plain) = open_resume(&v1, None, &blob).unwrap();
+        assert_eq!(plain.as_slice(), b"state");
+        // The key is whole again: it still knows its duress slot and seals.
+        assert!(opens_duress(&back, b"duress password").unwrap());
+        let again = seal(&back, b"state 2").unwrap();
+        assert_eq!(
+            open(b"main password", &again).unwrap().1.as_slice(),
+            b"state 2"
+        );
+
+        let fresh = fresh_dek(&key, b"main password").unwrap();
+        let (v2key, v2) = migrate_to_device(&fresh, b"state").unwrap();
+        let slots = slots(&v2key).to_vec();
+        let blob2 = resume_blob(&v2key);
+        assert_eq!(
+            open_resume(&v2, Some(&slots), &blob2).unwrap().1.as_slice(),
+            b"state"
+        );
+        // Version 2 without the wrapper's slots, a blob of another DEK,
+        // malformed blobs and short slots are all refused.
+        assert!(open_resume(&v2, None, &blob2).is_err());
+        assert!(open_resume(&v2, Some(&slots), &blob).is_err());
+        assert!(open_resume(&v1, None, &blob2).is_err());
+        assert!(open_resume(&v2, Some(&slots[1..]), &blob2).is_err());
+        for bad in [
+            &[][..],
+            &blob2[..RESUME - 1],
+            &[blob2.as_slice(), &[0]].concat(),
+        ] {
+            assert!(open_resume(&v2, Some(&slots), bad).is_err());
+        }
+        let mut wrong_slot = blob2.to_vec();
+        wrong_slot[0] = 2;
+        assert!(open_resume(&v2, Some(&slots), &wrong_slot).is_err());
+        let mut flipped = blob2.to_vec();
+        flipped[5] ^= 1;
+        assert!(open_resume(&v2, Some(&slots), &flipped).is_err());
     }
 
     #[test]

@@ -341,7 +341,14 @@ that shows when someone was active, for as long as Prometheus keeps it.
   strings and Compose state, which the JVM does not let the app wipe; Rust
   wipes its own copies. Debug builds allow screenshots (`FLAG_SECURE` is on in
   release builds only). "Stay connected in the background" turns off the
-  auto-lock, as the setting says.
+  auto-lock, as the setting says. While the app is unlocked in that mode it
+  also reopens after a restart (an update, a reboot, a killed process)
+  without the password (ADR-083): the data key waits in the app's files
+  under a separate Android Keystore key that works only while the phone is
+  unlocked (Android 9+). Whoever holds the unlocked phone then, or runs code
+  as the app (root, an exploit), opens the state without the password, and
+  the duress password is not asked at such a start. Lock, turning the
+  setting off, or a wipe deletes that key.
 - **Copies on someone else's servers.** A backup saved through the Android file
   picker to a cloud folder is erased by a wipe only while the app still has
   access to it, and the provider may keep its own copies. Keep backups on

@@ -11,6 +11,10 @@ import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 /**
  * ADR-070: the one object that knows Android Keystore. It exposes only the
@@ -91,35 +95,111 @@ class StateKeyStore(context: Context) : StateWrapper {
     private fun existing(): SecretKey? =
         (store().getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
 
-    private fun key(): SecretKey = synchronized(lock) { existing() ?: generateKey() }
+    private fun key(): SecretKey = synchronized(lock) { existing() ?: generateKey(ALIAS, strongBox, false) }
+}
 
-    private fun generateKey(): SecretKey {
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE)
-        fun spec(strongBox: Boolean): KeyGenParameterSpec {
-            val builder = KeyGenParameterSpec.Builder(
-                ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setUserAuthenticationRequired(false)
-                .setRandomizedEncryptionRequired(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                builder.setIsStrongBoxBacked(strongBox)
-            }
-            return builder.build()
+/**
+ * An AES-256-GCM Keystore key under [alias], StrongBox when the phone has
+ * it. [unlockedDevice]: on API 28+ it works only while the phone is unlocked.
+ */
+private fun generateKey(alias: String, strongBox: Boolean, unlockedDevice: Boolean): SecretKey {
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    fun spec(strongBox: Boolean): KeyGenParameterSpec {
+        val builder = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(false)
+            .setRandomizedEncryptionRequired(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setIsStrongBoxBacked(strongBox)
+            builder.setUnlockedDeviceRequired(unlockedDevice)
         }
-
-        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                generator.init(spec(true))
-                return generator.generateKey()
-            } catch (_: StrongBoxUnavailableException) {
-                // StrongBox is optional hardware; TEE/Keystore2 is the documented fallback.
-            }
-        }
-        generator.init(spec(false))
-        return generator.generateKey()
+        return builder.build()
     }
+
+    if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        try {
+            generator.init(spec(true))
+            return generator.generateKey()
+        } catch (_: StrongBoxUnavailableException) {
+            // StrongBox is optional hardware; TEE/Keystore2 is the documented fallback.
+        }
+    }
+    generator.init(spec(false))
+    return generator.generateKey()
+}
+
+/**
+ * ADR-083: the resume blob of an account open in "stay connected", under its
+ * own Keystore key, in [file] as `iv | ciphertext | tag`. The plaintext
+ * never touches the disk; every failure is null or false, never an exception.
+ */
+class ResumeStore(context: Context, private val file: File) {
+    companion object {
+        private const val ALIAS = "termchat-resume"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val TAG_BITS = 128
+        private const val BLOB_BYTES = 33
+        private val AAD = "termchat-resume-v1".toByteArray()
+    }
+
+    private val strongBox = context.packageManager
+        .hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+
+    fun exists(): Boolean = file.exists()
+
+    /** Encrypts and writes [blob], then zeroes it. False (and nothing kept) on any failure. */
+    fun save(blob: ByteArray): Boolean = try {
+        val key = existing() ?: generateKey(ALIAS, strongBox, true)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(AAD)
+        val out = cipher.iv + cipher.doFinal(blob)
+        val tmp = File(file.path + ".tmp")
+        FileOutputStream(tmp).use { it.write(out); it.fd.sync() }
+        if (!tmp.renameTo(file)) throw IOException("rename")
+        true
+    } catch (_: Exception) {
+        delete()
+        false
+    } finally {
+        blob.fill(0)
+    }
+
+    /** The blob, or null when it is missing or does not decrypt. The caller zeroes it. */
+    fun load(): ByteArray? = try {
+        val bytes = file.readBytes()
+        val key = existing()
+        if (key == null || bytes.size != IV_BYTES + BLOB_BYTES + TAG_BITS / 8) {
+            null
+        } else {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, bytes.copyOfRange(0, IV_BYTES)))
+            cipher.updateAAD(AAD)
+            cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** The file and the key, so a copy of the file taken earlier opens nothing. */
+    fun delete() {
+        file.delete()
+        File(file.path + ".tmp").delete()
+        try {
+            store().deleteEntry(ALIAS)
+        } catch (_: Exception) {
+            // Best effort: without the file the key decrypts nothing.
+        }
+    }
+
+    private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun existing(): SecretKey? =
+        (store().getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
 }

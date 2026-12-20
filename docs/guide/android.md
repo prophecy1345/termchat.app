@@ -46,7 +46,7 @@ A new member does not see what was said before they joined. Documents go to the 
 Messages arrive while the app is open. For new messages while it is closed, pick one way in **Settings → Notifications**:
 
 - **Wake-ups through UnifiedPush** (lighter on battery). Install a distributor such as [ntfy](https://ntfy.sh) from F-Droid or Google Play, turn its battery optimisation off, then turn wake-ups on in termchat.app. When a message waits, the relay pings your push server, and the phone shows "New message". The relay keeps your push address; the push server sees when you get messages, not from whom.
-- **Stay connected in the background.** No extra app, but it costs battery, shows a permanent "termchat.app is connected" notice and keeps your keys in memory: the app then no longer locks itself in the background.
+- **Stay connected in the background.** No extra app, but it costs battery, shows a permanent "termchat.app is connected" notice and keeps your keys in memory: the app then no longer locks itself in the background. While the app is unlocked, a restart (an update, a reboot) does not ask for the password; after Lock it does.
 
 **New messages** turns the notification on or off. It always says just "termchat.app: New message", with no name and no text, because Android keeps a history of notifications outside the app. **Notification sound** opens Android's settings for the messages channel, where you choose the sound; the app stores no path, so there is nothing to put in a backup. Android keeps the choice when the channel is created again at startup.
 

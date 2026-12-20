@@ -1126,6 +1126,24 @@ impl Engine {
         Self::load(path, password, device, true)
     }
 
+    /// ADR-083: opens local state with a resume blob from `resume_blob`,
+    /// without the password. The caller deletes the blob on any error.
+    pub fn unlock_with_resume(
+        path: &Path,
+        blob: &[u8],
+        device: Option<Arc<dyn DeviceWrapper>>,
+    ) -> Result<Box<Self>, String> {
+        let (core, key, app) = device_state::load_resume(path, blob, device.as_ref())?;
+        let data = Data::from_json(&app).map_err(|e| e.to_string())?;
+        Self::open(core, key, data, path.to_owned(), device, None, true)
+    }
+
+    /// ADR-083: the open state's resume blob. It opens the state without the
+    /// password, so it goes only under the platform key, never to disk bare.
+    pub fn resume_blob(&self) -> Zeroizing<Vec<u8>> {
+        store::resume_blob(&self.key)
+    }
+
     /// ADR-076. Open local state without starting relay connections.
     pub fn unlock_offline(path: &Path, password: &[u8]) -> Result<Unlocked, String> {
         Self::load(path, password, None, false)

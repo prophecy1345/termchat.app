@@ -477,7 +477,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         "Stay connected in the background: ${if (m.stay) "on" else "off"}",
         "Messages arrive while the app is closed. Costs battery, shows a permanent " +
             "\"termchat.app is connected\" notice, and keeps your keys in memory: " +
-            "the app no longer locks itself in the background.",
+            "the app no longer locks itself in the background. " +
+            "A restart does not ask for the password while the app is unlocked.",
     ) { m.stayOn(!m.stay) }
     MenuRow(
         "Lock after ${m.lockMinutes} min without a touch",
@@ -748,7 +749,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                             val (cur, new) = f1 to f2
                             m.slow({
                                 if (duress) a.setDuress(cur, new.ifEmpty { null })
-                                else { a.changePassword(cur, new); "Password changed." }
+                                else { a.changePassword(cur, new); m.keepResume(); "Password changed." }
                             }) { r ->
                         // The passwords leave the screen's memory at once.
                         f1 = ""; f2 = ""; f3 = ""

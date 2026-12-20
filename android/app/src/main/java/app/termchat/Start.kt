@@ -22,6 +22,7 @@ import app.termchat.engine.setup
 import app.termchat.engine.stateExists
 import app.termchat.engine.stateLost
 import app.termchat.engine.unlock
+import app.termchat.engine.unlockWithResume
 
 import java.io.File
 import java.io.IOException
@@ -45,6 +46,19 @@ fun Start(m: Model) {
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
     val context = LocalContext.current
+
+    // ADR-083: an account open in "stay connected" reopens after a restart.
+    // Any failure drops the blob, and the password is asked as usual.
+    LaunchedEffect(m.wipes) {
+        if (!exists || !m.resume.exists()) return@LaunchedEffect
+        if (!m.stay) { m.resume.delete(); return@LaunchedEffect }
+        m.slow({
+            val blob = m.resume.load() ?: throw IOException("resume")
+            try { unlockWithResume(m.dir, blob, m, m.stateWrapper) } finally { blob.fill(0) }
+        }) { result ->
+            result.onSuccess { m.opened(it) }.onFailure { m.resume.delete() }
+        }
+    }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult

@@ -482,3 +482,44 @@ async fn a_version_1_password_change_takes_a_fresh_dek() {
     ));
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[tokio::test]
+async fn adr_083_resume_blob_reopens_without_the_password() {
+    let d = dir("resume");
+    let device = TestDevice::new(7);
+    let resume = |blob: &[u8], device: Arc<TestDevice>| {
+        Engine::unlock_with_resume(&state(&d), blob, Some(device))
+    };
+
+    // Version 1: the slots come from the file itself.
+    let e = setup(&d, device.clone());
+    let blob = e.resume_blob();
+    drop(e);
+    assert_eq!(version(&d), 1);
+    assert!(resume(&blob, device.clone()).is_ok());
+
+    // Version 2: the slots come from the wrapper; a password change keeps
+    // the DEK there, so the blob written before it still opens.
+    let mut e = backed_up(&d, device.clone());
+    assert!(
+        resume(&blob, device.clone()).is_err(),
+        "migration's fresh DEK"
+    );
+    let blob = e.resume_blob();
+    e.change_password(PASSWORD, NEW_PASSWORD).unwrap();
+    drop(e);
+    let mut e = resume(&blob, device.clone()).unwrap();
+    assert_eq!(e.data.nickname, "alice");
+    // A key opened this way still saves and keeps the new password.
+    e.persist();
+    drop(e);
+    open(unlock(&d, NEW_PASSWORD, device.clone()).unwrap());
+
+    // Another phone's key, a damaged or empty blob: an error, never a panic.
+    assert!(resume(&blob, TestDevice::new(8)).is_err());
+    let mut bad = blob.to_vec();
+    bad[9] ^= 1;
+    assert!(resume(&bad, device.clone()).is_err());
+    assert!(resume(&[], device.clone()).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
