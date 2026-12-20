@@ -749,10 +749,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                             val (cur, new) = f1 to f2
                             m.slow({
                                 if (duress) a.setDuress(cur, new.ifEmpty { null })
-                                else { a.changePassword(cur, new); m.keepResume(); "Password changed." }
+                                else { a.changePassword(cur, new); "Password changed." }
                             }) { r ->
                         // The passwords leave the screen's memory at once.
                         f1 = ""; f2 = ""; f3 = ""
+                        // On the main thread: a Lock pressed meanwhile already ran (audit 2026-12-20, finding 3).
+                        if (!duress && r.isSuccess) m.keepResume()
                         r.onSuccess { result = it; form = null }.onFailure { result = it.message ?: "$it" }
                     }
                         }
