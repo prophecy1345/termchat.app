@@ -1039,9 +1039,21 @@ async fn recv(e: &mut Engine, a: &Args) -> Result<(), Fail> {
     let until = a.wait.map(|s| Instant::now() + Duration::from_secs(s));
     let mut printed = 0;
     loop {
-        for (i, m, what) in e.take_new(from) {
-            show(e, a, i, &m, what)?;
+        let batch = e.take_new(from);
+        let mut failed = None;
+        for (n, (i, m, what)) in batch.iter().enumerate() {
+            match show(e, a, *i, m, *what) {
+                Ok(f) => failed = failed.or(f),
+                Err(f) => {
+                    // Nobody reads us now: the rest waits for the next recv.
+                    e.untake(&batch[n..]);
+                    return Err(f);
+                }
+            }
             printed += 1;
+        }
+        if let Some(f) = failed {
+            return Err(f);
         }
         let waiting = until.is_some_and(|u| printed == 0 && Instant::now() < u);
         if !a.follow && !waiting {
@@ -1052,24 +1064,24 @@ async fn recv(e: &mut Engine, a: &Args) -> Result<(), Fail> {
     }
 }
 
-fn show(e: &mut Engine, a: &Args, i: usize, m: &Msg, what: Fetched) -> Result<(), Fail> {
+/// One record printed; a document that could not be saved is offered to
+/// the next recv again, and its failure comes back.
+fn show(e: &mut Engine, a: &Args, i: usize, m: &Msg, what: Fetched) -> Result<Option<Fail>, Fail> {
     let record = record(e, i, m, what, a.save_dir.is_some());
-    let printed = print_record(a, record);
-    if printed.is_err()
-        && what == Fetched::Message
-        && let Some(f) = &m.file
-        && let Some(at) = e.file_row(i, f.id)
-    {
-        // Not on disk: the next recv offers it again.
-        e.edit(i, |c| c.messages[at].unfetched = true);
+    match print_record(a, record)? {
+        Saved::None => Ok(None),
+        // The bytes leave the engine only once they are on disk.
+        Saved::File(_, id) => {
+            if let Some(at) = e.file_row(i, id) {
+                e.discard_file(i, at);
+            }
+            Ok(None)
+        }
+        Saved::Failed(f) => {
+            e.untake(&[(i, m.clone(), what)]);
+            Ok(Some(f))
+        }
     }
-    // The bytes leave the engine only once they are on disk.
-    if let Some((_, id)) = printed?
-        && let Some(at) = e.file_row(i, id)
-    {
-        e.discard_file(i, at);
-    }
-    Ok(())
 }
 
 /// One received message as a `recv --json` line. Keys starting with `_`
@@ -1133,10 +1145,18 @@ fn record(e: &Engine, i: usize, m: &Msg, what: Fetched, files: bool) -> serde_js
     line
 }
 
+/// What became of a record's document. A document not saved still prints
+/// its line, and the records after it go on (audit 2026-12-20, finding 4).
+enum Saved {
+    None,
+    File(String, u32),
+    Failed(Fail),
+}
+
 /// Prints a `record`, saving its document under `--save-dir`: the sender's
 /// fingerprint and the document's id once it is on disk. A document that
-/// cannot be saved fails the command and stays for another try.
-fn print_record(a: &Args, mut v: serde_json::Value) -> Result<Option<(String, u32)>, Fail> {
+/// cannot be saved comes back as `Saved::Failed` and stays for another try.
+fn print_record(a: &Args, mut v: serde_json::Value) -> Result<Saved, Fail> {
     let mut saved = None;
     let mut failed = None;
     let s = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
@@ -1193,10 +1213,11 @@ fn print_record(a: &Args, mut v: serde_json::Value) -> Result<Option<(String, u3
         (false, _) => writeln!(out, "{name}: {}", text.replace('\n', "\n  ")),
     };
     written.map_err(|e| Fail(1, format!("cannot write: {e}")))?;
-    match failed {
-        Some(why) => Err(Fail(1, why)),
-        None => Ok(saved),
-    }
+    Ok(match (failed, saved) {
+        (Some(why), _) => Saved::Failed(Fail(1, why)),
+        (None, Some((from, id))) => Saved::File(from, id),
+        (None, None) => Saved::None,
+    })
 }
 
 #[cfg(test)]

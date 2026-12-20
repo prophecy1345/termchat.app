@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use super::{
-    Args, Fail, Mark, can_write, contact_rows, fail, group, last_mark, print_record, record,
+    Args, Fail, Mark, Saved, can_write, contact_rows, fail, group, last_mark, print_record, record,
     status_of,
 };
 
@@ -656,6 +656,7 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
     }
     let mut lines = BufReader::new(read).lines();
     let mut answered = false;
+    let mut failed = None;
     loop {
         let line = lines.next_line().await;
         let line = match line {
@@ -678,12 +679,19 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok());
                 match print_record(a, v) {
-                    Ok(Some((from, id))) => forget(home, "forget_file", &from, id).await?,
-                    Ok(None) => {}
+                    Ok(Saved::File(from, id)) => forget(home, "forget_file", &from, id).await?,
+                    Ok(Saved::None) => {}
+                    Ok(Saved::Failed(f)) => {
+                        if let Some(id) = file {
+                            let _ = forget(home, "keep_file", &from, id).await;
+                        }
+                        failed = failed.or(Some(f));
+                    }
                     Err(f) => {
                         if let Some(id) = file {
                             let _ = forget(home, "keep_file", &from, id).await;
                         }
+                        // shortcut: lines the daemon already handed us are lost with stdout; a recv over the daemon needs acks to keep them.
                         return Err(f);
                     }
                 }
@@ -716,7 +724,7 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
             ),
             _ => {}
         }
-        return Ok(());
+        return failed.map_or(Ok(()), Err);
     }
     fail(1, "the daemon stopped")
 }

@@ -4036,10 +4036,22 @@ impl Engine {
             .and_then(|c| c.messages.get_mut(m))
             .filter(|msg| !msg.mine)
             .ok_or("no such message")?;
+        // Before the cleanup tick, an expired secret is already gone.
+        if msg.expires_at.is_some_and(|e| now() >= e) {
+            return Err("this secret has expired".into());
+        }
+        let held = msg.clone();
         let text = msg
             .spend_once(data::ONCE_OPENED)
             .ok_or("this secret was opened already")?;
-        self.persist();
+        // Shown only once it is gone from disk too: else the old file opens
+        // it again after a restart (audit 2026-12-20, finding 1).
+        if !self.persist() {
+            if let Some(msg) = self.data.contacts[i].messages.get_mut(m) {
+                *msg = held;
+            }
+            return Err("the secret was not opened: saving failed".into());
+        }
         Ok(text)
     }
 
@@ -5299,6 +5311,32 @@ impl Engine {
         out
     }
 
+    /// Rows of a `take_new` batch that were not shown go back, to come
+    /// with the next call (audit 2026-12-20, finding 4).
+    pub fn untake(&mut self, rows: &[(usize, Msg, Fetched)]) {
+        for (i, m, what) in rows {
+            let Some(row) = self.data.contacts.get_mut(*i).and_then(|c| {
+                c.messages
+                    .iter_mut()
+                    .find(|r| r.id == m.id && r.at == m.at && r.mine == m.mine)
+            }) else {
+                continue;
+            };
+            let c = &mut row.changes;
+            match what {
+                Fetched::Message => row.unfetched = true,
+                Fetched::Edit => c.edit = true,
+                Fetched::Delete => c.delete = true,
+                Fetched::React => c.react = true,
+                Fetched::Delivered => c.delivered = true,
+                Fetched::Read => c.read = true,
+            }
+        }
+        if !rows.is_empty() {
+            self.persist();
+        }
+    }
+
     /// What the contact is called here. Names are chosen by the peer, so an
     /// unverified contact, or one whose name collides with another contact or with
     /// ours, also shows the start of its fingerprint: "Alice·48213" (ADR-007).
@@ -5939,6 +5977,31 @@ mod tests {
         e.links.get_mut(&link).unwrap().connected = true;
         e.tick();
         assert!(e.data.fallback_since >= made && e.data.old_fallback_since.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-20, findings 1 and 8: a Send once secret opens only
+    /// once it is gone from disk, and never past its expiry.
+    #[tokio::test]
+    async fn a_secret_opens_only_when_saved_and_unexpired() {
+        let (mut e, dir) = offline("once-save");
+        let mut c = contact(4, "bob");
+        let held = |expires_at| {
+            let mut m = Msg::default();
+            m.id = Some(1);
+            m.once = Some(data::Once::Held("dummy".into()));
+            m.expires_at = expires_at;
+            m
+        };
+        c.messages.push(held(None));
+        c.messages.push(held(Some(now() - 1)));
+        let i = e.data.push_person(c);
+        e.broken_disk = true;
+        assert!(e.open_once(i, 0).is_err(), "not saved, not shown");
+        e.broken_disk = false;
+        assert_eq!(e.open_once(i, 0).unwrap().as_str(), "dummy");
+        assert!(e.open_once(i, 0).is_err(), "opened once");
+        assert!(e.open_once(i, 1).is_err(), "expired");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7669,6 +7732,14 @@ mod tests {
             f.done = 2;
         }
         assert_eq!(texts(&e.take_new(None)), [(1, "half.pdf".into())]);
+
+        // Audit 2026-12-20, finding 4: rows not shown come back, once.
+        e.data.contacts[0].messages[1].changes.edit = true;
+        let got = e.take_new(None);
+        assert_eq!(got.len(), 1);
+        e.untake(&got);
+        assert_eq!(e.take_new(None).len(), 1, "given back");
+        assert!(e.take_new(None).is_empty());
 
         // A state file from before ADR-024 has no field: all of it counts as taken.
         let json = r#"{"mine":false,"text":"x","at":1,"expires_at":null,"status":"Received"}"#;

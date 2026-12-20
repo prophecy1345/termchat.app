@@ -1094,6 +1094,45 @@ async fn a_server_identity_sends_and_receives_from_the_command_line() {
     assert_eq!(code, Some(0));
     assert!(messages(&out).is_empty(), "each message once: {out}");
 
+    // Audit 2026-12-20, finding 4: a document that cannot be saved fails the
+    // command, and what came after it is still printed.
+    use std::os::unix::fs::PermissionsExt;
+    phone.send_file(0, "first.txt", b"kept".to_vec()).unwrap();
+    phone.send(0, "after the file").unwrap();
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let recv = |save: &Path| {
+        let save = save.to_str().unwrap().to_string();
+        [
+            "recv",
+            "--json",
+            "--wait",
+            "15",
+            "--password-file",
+            pw,
+            "--save-dir",
+            &save,
+        ]
+        .map(String::from)
+    };
+    let args = recv(&locked);
+    let (code, out, _) =
+        text(&termchat(&mut phone, &home, &args.each_ref().map(String::as_str)).await);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("not saved") && out.contains("after the file"),
+        "{out}"
+    );
+    let saved = dir.join("saved");
+    std::fs::create_dir_all(&saved).unwrap();
+    let args = recv(&saved);
+    let (code, out, err) =
+        text(&termchat(&mut phone, &home, &args.each_ref().map(String::as_str)).await);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!out.contains("after the file"), "once: {out}");
+    assert_eq!(std::fs::read(saved.join("first.txt")).unwrap(), b"kept");
+
     // Wrong contact, wrong password, a password file others can read.
     let (code, _, err) = text(
         &termchat(
@@ -1371,6 +1410,7 @@ async fn commands_go_through_a_running_daemon() {
     // Audit 2026-11-25, finding 5: a document that cannot be written
     // fails the command.
     phone.send_file(0, "first.txt", b"kept".to_vec()).unwrap();
+    phone.send(0, "after the file").unwrap();
     let locked = dir.join("locked");
     std::fs::create_dir_all(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -1385,6 +1425,8 @@ async fn commands_go_through_a_running_daemon() {
     let (code, out, _) = text(&termchat(&mut phone, &home, &refused).await);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("not saved"), "{out}");
+    // Audit 2026-12-20, finding 4: what came after it is not lost.
+    assert!(out.contains("after the file"), "{out}");
 
     // The same document again, once the folder can take it.
     let saved = dir.join("saved");

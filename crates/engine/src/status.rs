@@ -101,10 +101,16 @@ impl Engine {
         if until.is_some_and(|t| t <= now()) {
             return Err("that time has passed".into());
         }
+        let before = self.data.status.clone();
         self.write_status(dnd, text.map(String::from), until);
         match self.persist() {
             true => Ok(()),
-            false => Err(self.take_note()),
+            // Unsaved is unset: a later save would send it unasked
+            // (audit 2026-12-20, finding 7).
+            false => {
+                self.data.status = before;
+                Err(self.take_note())
+            }
         }
     }
 
@@ -432,6 +438,19 @@ mod tests {
             assert!(e.set_my_status(false, Some(text), None).is_err());
         }
         assert!(e.set_my_status(true, None, Some(now() - 1)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-20, finding 7: a status that was not saved is not set.
+    #[tokio::test]
+    async fn an_unsaved_status_is_not_set() {
+        let (mut e, dir) = offline("status-unsaved");
+        e.set_status_enabled(true);
+        e.broken_disk = true;
+        assert!(e.set_my_status(true, Some("away"), None).is_err());
+        e.broken_disk = false;
+        assert!(e.persist());
+        assert!(e.my_status().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

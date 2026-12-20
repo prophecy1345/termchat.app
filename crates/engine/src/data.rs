@@ -2612,6 +2612,10 @@ impl Data {
             c.hidden.clear();
             c.draft.clear();
             c.later.clear();
+            // Waiting edits and copies are history too (audit 2026-12-20,
+            // finding 2); what keeps the link working stays.
+            c.outbox.retain(|b| !chat_content(b));
+            c.device_outbox.retain(|(_, b)| !chat_content(b));
         }
         for (p, state) in copy.profiles.iter_mut().zip(states) {
             p.state.clone_from(state);
@@ -3204,6 +3208,30 @@ impl Msg {
     pub fn replace_text(&mut self, text: String) {
         std::mem::replace(&mut self.text, text).zeroize();
     }
+}
+
+/// What a person wrote in a chat, as opposed to what keeps the link working.
+fn chat_content(b: &Body) -> bool {
+    matches!(
+        b,
+        Body::Text { .. }
+            | Body::Message { .. }
+            | Body::Edit { .. }
+            | Body::React { .. }
+            | Body::Copy { .. }
+            | Body::File { .. }
+            | Body::FileOffer { .. }
+            | Body::FilePart { .. }
+            | Body::Note { .. }
+            | Body::Poll { .. }
+            | Body::Vote { .. }
+            | Body::Pin { .. }
+            | Body::Event { .. }
+            | Body::Rsvp { .. }
+            | Body::EventChange { .. }
+            | Body::Once { .. }
+            | Body::InChannel { .. }
+    )
 }
 
 impl Contact {
@@ -4032,6 +4060,32 @@ mod tests {
         let shown = format!("{key:?}");
         assert!(shown.contains("AiKey"));
         assert!(!shown.contains("provider-secret"));
+    }
+
+    /// Audit 2026-12-20, finding 2: "No history" keeps no waiting edit or
+    /// device copy in the saved state; a delete still waits.
+    #[test]
+    fn no_history_saves_no_waiting_text() {
+        let mut d = Data::default();
+        let mut c = Contact::default();
+        c.set_no_history(true);
+        let edit = || Body::Edit {
+            id: 42,
+            text: "edit_marker".into(),
+        };
+        c.outbox.push(edit());
+        c.outbox.push(Body::Delete { id: 41 });
+        c.device_outbox.push(([7; 32], edit()));
+        d.contacts.push(c);
+        let json = d.to_json(&[]).unwrap();
+        assert!(!json.contains("edit_marker"));
+        assert_eq!(d.contacts[0].outbox.len(), 2, "memory keeps them");
+        let back = Data::from_json(&json).unwrap();
+        assert!(matches!(
+            back.contacts[0].outbox.as_slice(),
+            [Body::Delete { id: 41 }]
+        ));
+        assert!(back.contacts[0].device_outbox.is_empty());
     }
 
     /// ADR-062: an older file binds its group quotes once; a new account and
