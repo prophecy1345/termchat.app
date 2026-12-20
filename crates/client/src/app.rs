@@ -4619,7 +4619,6 @@ impl Main {
                 plan,
             } => {
                 use crate::ssh::Change;
-                let shown = plan.as_ref().ok().map(std::mem::discriminant);
                 let go = matches!(
                     (k.code, &plan),
                     (KeyCode::Char('y'), Ok(Change::Append(_)))
@@ -4631,25 +4630,9 @@ impl Main {
                         Some(ssh_popup(from, keys, next))
                     }
                     _ if go => {
-                        // Read again: write only what the window showed.
-                        let key = &keys[at];
-                        let fresh = ssh_plan(key);
-                        self.status = match fresh {
-                            Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
-                                let dir = crate::ssh::ssh_dir().unwrap_or_default();
-                                match crate::ssh::write(&dir, key.file(), &fresh) {
-                                    Ok(()) => {
-                                        format!("{} ~/.ssh/{}", fresh.done(), key.file().name())
-                                    }
-                                    Err(e) => e,
-                                }
-                            }
-                            Ok(_) => format!(
-                                "~/.ssh/{} changed meanwhile: open the key again",
-                                key.file().name()
-                            ),
-                            Err(e) => e,
-                        };
+                        if let Ok(shown) = &plan {
+                            self.status = crate::ssh::confirm(&keys[at], shown);
+                        }
                         None
                     }
                     KeyCode::Esc | KeyCode::Char('q') => None,
@@ -5131,14 +5114,10 @@ fn copy_to_clipboard(text: &str) {
     let _ = out.flush();
 }
 
-/// ADR-082: what adding `key` would do to its file now.
-fn ssh_plan(key: &crate::ssh::SshKey) -> Result<crate::ssh::Change, String> {
-    let dir = crate::ssh::ssh_dir().ok_or("no home folder to find ~/.ssh in")?;
-    crate::ssh::read(&dir, key.file()).map(|now| crate::ssh::change(&now, key))
-}
-
 fn ssh_popup(from: String, keys: Vec<crate::ssh::SshKey>, at: usize) -> Popup {
-    let plan = keys.get(at).map_or_else(|| Err("no key".into()), ssh_plan);
+    let plan = keys
+        .get(at)
+        .map_or_else(|| Err("no key".into()), crate::ssh::plan);
     Popup::SshKey {
         from,
         keys,

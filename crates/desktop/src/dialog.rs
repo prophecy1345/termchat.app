@@ -287,7 +287,9 @@ impl Dialog {
         keys: Vec<termchat_engine::ssh::SshKey>,
         at: usize,
     ) -> Self {
-        let plan = keys.get(at).map_or_else(|| Err("no key".into()), ssh_plan);
+        let plan = keys
+            .get(at)
+            .map_or_else(|| Err("no key".into()), termchat_engine::ssh::plan);
         Dialog::SshKey {
             from,
             keys,
@@ -714,23 +716,13 @@ impl Chat {
                 };
                 if keys.len() > 1 && ui.button("Next key").raised().clicked() {
                     *at = (*at + 1) % keys.len();
-                    *plan = keys.get(*at).map_or_else(|| Err("no key".into()), ssh_plan);
+                    *plan = keys
+                        .get(*at)
+                        .map_or_else(|| Err("no key".into()), termchat_engine::ssh::plan);
                     return true;
                 }
-                if go {
-                    // Read again: write only what the dialog showed.
-                    let shown = plan.as_ref().ok().map(std::mem::discriminant);
-                    self.status = match ssh_plan(k) {
-                        Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
-                            let dir = termchat_engine::ssh::ssh_dir().unwrap_or_default();
-                            match termchat_engine::ssh::write(&dir, k.file(), &fresh) {
-                                Ok(()) => format!("{} ~/.ssh/{file}", fresh.done()),
-                                Err(e) => e,
-                            }
-                        }
-                        Ok(_) => format!("~/.ssh/{file} changed meanwhile: open the key again"),
-                        Err(e) => e,
-                    };
+                if go && let Ok(shown) = &plan {
+                    self.status = termchat_engine::ssh::confirm(k, shown);
                     return false;
                 }
                 stay
@@ -4149,10 +4141,4 @@ fn markdown(ui: &mut egui::Ui, p: &Pal, src: &str) {
             ui.add_space(3.0);
         }
     }
-}
-
-/// ADR-082: what adding `key` would do to its file now.
-fn ssh_plan(key: &termchat_engine::ssh::SshKey) -> Result<termchat_engine::ssh::Change, String> {
-    let dir = termchat_engine::ssh::ssh_dir().ok_or("no home folder to find ~/.ssh in")?;
-    termchat_engine::ssh::read(&dir, key.file()).map(|now| termchat_engine::ssh::change(&now, key))
 }

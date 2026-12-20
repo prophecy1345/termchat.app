@@ -278,6 +278,41 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
     Change::Replace { old, content: kept }
 }
 
+/// What adding `key` to the user's own `~/.ssh` would do now.
+pub fn plan(key: &SshKey) -> Result<Change, String> {
+    let dir = ssh_dir().ok_or("no home folder to find ~/.ssh in")?;
+    read(&dir, key.file()).map(|now| change(&now, key))
+}
+
+/// After the user said yes to `shown`: reads the file again and writes only
+/// what they saw, the same kind of change and, for a replacement, the same
+/// old keys (audit 2026-12-20, finding 9). The status line for the screen.
+pub fn confirm(key: &SshKey, shown: &Change) -> String {
+    match ssh_dir() {
+        Some(dir) => confirm_in(&dir, key, shown),
+        None => "no home folder to find ~/.ssh in".into(),
+    }
+}
+
+fn confirm_in(dir: &std::path::Path, key: &SshKey, shown: &Change) -> String {
+    let name = key.file().name();
+    let fresh = match read(dir, key.file()) {
+        Ok(now) => change(&now, key),
+        Err(e) => return e,
+    };
+    let same = match (&fresh, shown) {
+        (Change::Replace { old, .. }, Change::Replace { old: seen, .. }) => old == seen,
+        (fresh, shown) => std::mem::discriminant(fresh) == std::mem::discriminant(shown),
+    };
+    if !same {
+        return format!("~/.ssh/{name} changed meanwhile: open the key again");
+    }
+    match write(dir, key.file(), &fresh) {
+        Ok(()) => format!("{} ~/.ssh/{name}", fresh.done()),
+        Err(e) => e,
+    }
+}
+
 /// `~/.ssh` of the person running the app.
 pub fn ssh_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
@@ -503,6 +538,36 @@ mod tests {
         assert!(read(&ssh.join("dir"), File::KnownHosts).unwrap().is_empty());
         std::fs::create_dir(ssh.join("dir").join("known_hosts")).unwrap();
         assert!(read(&ssh.join("dir"), File::KnownHosts).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-20, finding 9: a host key changed during the dialog
+    /// is not replaced unseen.
+    #[test]
+    fn a_replacement_writes_only_the_old_key_that_was_shown() {
+        let dir = std::env::temp_dir().join(format!("termchat-ssh-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        let old = |data: &str| format!("a.example ecdsa-sha2-nistp256 {data}\n");
+        let host = one(&format!("a.example {EC}"));
+        std::fs::write(&path, old("AAAA")).unwrap();
+        let shown = change(&read(&dir, File::KnownHosts).unwrap(), &host);
+        assert!(matches!(shown, Change::Replace { .. }));
+        // Another process put another old key there meanwhile: refused.
+        std::fs::write(&path, old("BBBB")).unwrap();
+        assert!(confirm_in(&dir, &host, &shown).contains("changed meanwhile"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old("BBBB"));
+        // The key that was shown: replaced.
+        std::fs::write(&path, old("AAAA")).unwrap();
+        assert_eq!(
+            confirm_in(&dir, &host, &shown),
+            "replaced in ~/.ssh/known_hosts"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("a.example {EC}\n")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
