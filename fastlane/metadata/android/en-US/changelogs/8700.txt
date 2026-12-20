@@ -1,0 +1,1 @@
+With "stay connected" on, an unlocked app reopens after an update or reboot without the password; Lock still locks. Status reaches contacts within a minute. New message field with buttons inside the frame, lists continue on Enter.

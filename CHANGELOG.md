@@ -3,6 +3,27 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.87.0
+
+- **Android: "stay connected" survives a restart.** With **Stay connected
+  in the background** on, an unlocked app reopens after an update, a
+  reboot or Android closing it, without asking for the password. The key
+  that allows this sits under a separate Android Keystore key that works
+  only while the phone is unlocked. **Lock**, turning the setting off or a
+  wipe deletes it, and the next start asks again. Whoever holds the
+  unlocked phone can then open the app, as the setting says.
+- **A status reaches contacts within a minute.** A changed status now goes
+  out after 10-60 seconds instead of up to ten minutes.
+- **Android: a new message field.** The text and its buttons share one
+  frame, as in other messengers, and it grows up to four lines. Enter in a
+  list item starts the next one. Your contacts' status text in the chat
+  list and the chat header is easier to read, and inline emoji have a
+  little room on both sides.
+- **Desktop: lists in messages line up.** A wrapped list item starts under
+  its own text, not under the marker, and numbers are right-aligned.
+- **SSH keys:** after **Replace** the app says the host key was replaced in
+  `~/.ssh/known_hosts`, not added.
+
 ## 0.86.0
 
 - **SSH keys from verified contacts.** When a verified contact sends an SSH
