@@ -8,8 +8,8 @@ use crate::data::{StatusWrite, apply_status};
 use termchat_core::proto::{STATUS_LEVEL, check_status};
 
 /// Seconds a changed status waits for a contact, at random within.
-const WAIT_MIN: u64 = 60;
-const WAIT_MAX: u64 = 600;
+const WAIT_MIN: u64 = 10;
+const WAIT_MAX: u64 = 60;
 /// At most one status per contact in this many seconds.
 const GAP: u64 = 60;
 

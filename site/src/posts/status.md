@@ -32,9 +32,9 @@ Your own linked devices get the status right away and show the same thing.
 
 The simple way to send a status is to put one small message into every contact's queue at the same second. For the relay that is the clearest signal there is: N queues woke up together, so they probably belong to one person. termchat.app keeps each contact's queue on its own connection precisely so the relay cannot do that. A status sent all at once would undo that work every time you changed it.
 
-So a status waits. For each contact it goes just before the next thing you send them anyway: a message, a reaction, a delivered receipt. If nothing goes, it leaves at its own random moment, 1 to 10 minutes later, picked separately for each contact. If you change your status five times in a minute, each contact gets one message with the last value.
+So a status waits. For each contact it goes just before the next thing you send them anyway: a message, a reaction, a delivered receipt. If nothing goes, it leaves at its own random moment, 10 to 60 seconds later, picked separately for each contact. If you change your status five times in a minute, each contact gets one message with the last value.
 
-The price: a contact may see your new status up to about ten minutes late, and only while one of your apps runs. If you set it and close the laptop at once, they see it after the next start. Your own notifications go quiet right away.
+The price: a contact may see your new status up to about a minute late, and only while one of your apps runs. If you set it and close the laptop at once, they see it after the next start. Your own notifications go quiet right away.
 
 This is weaker than sending nothing at all. Over many changes, an operator who watches every queue could still guess that some queues share a sender. The [threat model](/threat-model/) says so.
 

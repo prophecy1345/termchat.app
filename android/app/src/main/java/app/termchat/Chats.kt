@@ -320,7 +320,7 @@ private fun SetStatus(m: Model, close: () -> Unit) {
         title = { Text("Set status", style = Tc.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Shown to your contacts inside the encryption; not to incognito contacts or groups. It reaches each contact with the next message or within about ten minutes.", style = Tc.small)
+                Text("Shown to your contacts inside the encryption; not to incognito contacts or groups. It reaches each contact with the next message or within about a minute.", style = Tc.small)
                 Field(text, { text = it.filterNot(Char::isISOControl).take(80) }, "How is it going", Modifier.fillMaxWidth())
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(dnd, role = Role.Checkbox) { dnd = it },

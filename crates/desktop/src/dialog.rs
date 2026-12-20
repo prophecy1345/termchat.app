@@ -1634,7 +1634,7 @@ impl Chat {
                 ui.heading("Set status");
                 ui.add_space(6.0);
                 ui.label(
-                    "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups. It reaches each contact with the next message or within about ten minutes.",
+                    "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups. It reaches each contact with the next message or within about a minute.",
                 );
                 ui.add_space(8.0);
                 ui.checkbox(dnd, "Do not disturb: no sound or notification for anything");

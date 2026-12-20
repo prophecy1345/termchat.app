@@ -3099,7 +3099,7 @@ fn popup_pane(
             let ends = m.status_ends();
             let end_label = ends.get(*end).map_or("No end", |(l, _)| l.as_str());
             let mut lines = plain(
-                "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups.\nIt reaches each contact with the next message or within about ten minutes.",
+                "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups.\nIt reaches each contact with the next message or within about a minute.",
             );
             lines.push(Line::from(""));
             lines.push(Line::from(format!(

@@ -173,7 +173,7 @@ A status is a short line of text (up to 80 characters) and, if you want, **do no
 - **Desktop:** the status bar at the bottom shows yours or **set status**; click it for the form. Theirs is in the list and in the chat header; a moon by the name means do not disturb.
 - **Android:** ⋮ → **Set status** in the chat list. Yours shows under your nickname; theirs in the list and the chat header, with the moon for do not disturb.
 
-Pick an end of 1 hour, 8 hours, 1 day or 1 week, or no end; after the end the status clears by itself on both sides. It goes only to contacts who know your main identity, one-to-one inside the end-to-end encryption: never to groups, Notes, AI contacts or incognito contacts. It is not instant: it rides just before the next thing you send a contact, or goes by itself within about ten minutes.
+Pick an end of 1 hour, 8 hours, 1 day or 1 week, or no end; after the end the status clears by itself on both sides. It goes only to contacts who know your main identity, one-to-one inside the end-to-end encryption: never to groups, Notes, AI contacts or incognito contacts. It is not instant: it rides just before the next thing you send a contact, or goes by itself within about a minute.
 
 Your own **do not disturb** silences everything: no sound, notification or toast from any chat or group, mentions too. Unread counts still grow, a new contact request still alerts, and your own mark stays visible to you. For the few people who may always reach you, the contact's menu has **Notify during do not disturb**: a mark only your own device keeps, never sent anywhere, covering their direct messages.
 
