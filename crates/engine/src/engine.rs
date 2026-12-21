@@ -376,6 +376,8 @@ pub struct Engine {
     /// ADR-078: when an unaccepted join answer was last resent.
     admissions_resent: Option<Instant>,
     group_move_retries: BTreeMap<proto::GroupId, Instant>,
+    /// ADR-084: groups we sent our own proof into this run.
+    pub(super) proofs_offered: BTreeSet<proto::GroupId>,
     /// Groups whose reader's backlog came in since the link came up: only
     /// then do we write to them (ADR-042, amendment 3).
     group_read: BTreeSet<proto::GroupId>,
@@ -1236,6 +1238,7 @@ impl Engine {
             group_writes: BTreeMap::new(),
             admissions_resent: None,
             group_move_retries: BTreeMap::new(),
+            proofs_offered: BTreeSet::new(),
             group_read: BTreeSet::new(),
             group_subscribing: BTreeSet::new(),
             retiring: Vec::new(),
@@ -3301,6 +3304,7 @@ impl Engine {
             | Body::GroupChannels { .. }
             | Body::GroupChannelsV2 { .. }
             | Body::ChannelRules { .. }
+            | Body::GroupProofs { .. }
                 if got.request =>
             {
                 return self.persist();
@@ -3321,7 +3325,8 @@ impl Engine {
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
-            | Body::GroupPack { .. }) => {
+            | Body::GroupPack { .. }
+            | Body::GroupProofs { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
             }

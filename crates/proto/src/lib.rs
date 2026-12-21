@@ -962,6 +962,14 @@ pub enum Body {
         device: Ed25519Key,
         invite: Box<GroupJoinInvite>,
     },
+    /// ADR-084, amendment 1: members' own signed `Identity`, each proving
+    /// the Curve25519 key of their roster entry. In a group, or one to one
+    /// from a joiner to the admin.
+    GroupProofs {
+        group: GroupId,
+        #[serde(deserialize_with = "proofs_bounded")]
+        proofs: Vec<Identity>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -994,7 +1002,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 66;
+const KNOWN_KINDS: u32 = 67;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1016,6 +1024,8 @@ pub const GROUP_JOIN_LEVEL: u16 = 22;
 /// ADR-078, amendment 1: the level from which a code joiner's linked
 /// devices follow it into the group.
 pub const GROUP_DEVICES_LEVEL: u16 = 23;
+/// ADR-084: the level from which members prove their roster key.
+pub const ROSTER_PROOF_LEVEL: u16 = 24;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1174,8 +1184,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 19 = announcement channels (ADR-074 I17), 20 = slow mode and stage
 /// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077),
 /// 22 = joining a group with a one-time code (ADR-078), 23 = a code
-/// joiner's linked devices (ADR-078, amendment 1).
-pub const UNDERSTANDS: u16 = GROUP_DEVICES_LEVEL;
+/// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
+/// prove their key (ADR-084).
+pub const UNDERSTANDS: u16 = ROSTER_PROOF_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1875,6 +1886,11 @@ fn admin_chain_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Adm
     bounded::<D, AdminList, MAX_ADMIN_CHAIN>(d)
 }
 
+/// ADR-084: at most one proof per group member.
+fn proofs_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Identity>, D::Error> {
+    bounded::<D, Identity, MAX_GROUP_MEMBERS>(d)
+}
+
 fn bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
@@ -2208,6 +2224,16 @@ fn check_body(body: &Body) -> Result<(), Error> {
             (false, Some(invite)) => check_join_invite(invite),
             _ => Err(Error::Malformed),
         },
+        Body::GroupProofs { group, proofs } => {
+            let doubled = proofs
+                .iter()
+                .enumerate()
+                .any(|(i, p)| proofs[..i].iter().any(|q| q.ed25519 == p.ed25519));
+            if *group == [0; 16] || proofs.is_empty() || doubled {
+                return Err(Error::Malformed);
+            }
+            Ok(())
+        }
         Body::GroupMemberDevices { group, list } => {
             if *group == [0; 16] {
                 return Err(Error::Malformed);
@@ -2565,6 +2591,8 @@ mod tests {
         assert_eq!(raw[head.len()], 64);
         let raw = postcard::to_allocvec(&with(device_grant())).unwrap();
         assert_eq!(raw[head.len()], 65);
+        let raw = postcard::to_allocvec(&with(proofs(2))).unwrap();
+        assert_eq!(raw[head.len()], 66);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3380,6 +3408,46 @@ mod tests {
             group: [7; 16],
             device: [2; 32],
             invite,
+        }
+    }
+
+    fn proofs(n: u8) -> Body {
+        Body::GroupProofs {
+            group: [7; 16],
+            proofs: (1..=n)
+                .map(|k| Identity {
+                    ed25519: [k; 32],
+                    curve25519: [k; 32],
+                    signature: [k; 64],
+                })
+                .collect(),
+        }
+    }
+
+    /// ADR-084, amendment 1: proofs read in a chat and in a group, bounded,
+    /// one per key, for a group, never empty. Signatures are the core's check.
+    #[test]
+    fn group_proofs_roundtrip_and_validate() {
+        let inner = with(proofs(MAX_GROUP_MEMBERS as u8));
+        assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        let group = group_with(proofs(3));
+        assert_eq!(
+            GroupInner::from_padded(&group.to_padded().unwrap()),
+            Ok(group)
+        );
+        let raw = postcard::to_allocvec(&with(proofs(MAX_GROUP_MEMBERS as u8 + 1))).unwrap();
+        assert!(Inner::from_padded(&pad(raw)).is_err());
+        let mut doubled = proofs(2);
+        let mut no_group = proofs(2);
+        if let Body::GroupProofs { proofs, .. } = &mut doubled {
+            proofs[1].ed25519 = proofs[0].ed25519;
+        }
+        if let Body::GroupProofs { group, .. } = &mut no_group {
+            *group = [0; 16];
+        }
+        for bad in [proofs(0), doubled, no_group] {
+            assert!(with(bad.clone()).to_padded().is_err());
+            assert!(group_with(bad).to_padded().is_err());
         }
     }
 

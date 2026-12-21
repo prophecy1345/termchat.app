@@ -341,6 +341,10 @@ impl Engine {
             answer: None,
         });
         self.data.groups[g].asking.push(sender);
+        // ADR-084: the request's signed identity is their roster proof.
+        let proofs = &mut self.data.groups[g].proofs;
+        proofs.retain(|p| p.ed25519 != sender);
+        proofs.push(identity);
         let levels = &mut self.data.groups[g].member_levels;
         levels.retain(|(k, _)| *k != sender);
         levels.push((sender, level));
@@ -1160,6 +1164,13 @@ impl Engine {
             device,
             invite: Box::new(invite),
         });
+        // ADR-084, amendment 1: the device knows the members by their proofs.
+        let proofs = self.roster_proofs(g);
+        if !proofs.is_empty() {
+            self.data.contacts[i]
+                .outbox
+                .push(Body::GroupProofs { group, proofs });
+        }
         self.deliver(i);
         self.persist();
     }
