@@ -2521,6 +2521,13 @@ impl Engine {
         if self.data.groups[g].is_admin() {
             self.send_proofs(g);
         }
+        // Our devices may have had the proofs before these came (a code
+        // joiner's device gets them once, with its grant): they hear again.
+        let proofs = self.roster_proofs(g);
+        if self.is_primary() && !proofs.is_empty() {
+            let group = self.data.groups[g].id;
+            self.tell_own(Body::GroupProofs { group, proofs });
+        }
         self.persist();
     }
 
