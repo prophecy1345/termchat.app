@@ -10,6 +10,7 @@ import android.content.Intent
  * ADR-022: Android freezes a backgrounded app, and a frozen one runs no idle
  * check. Without "stay connected" this alarm wakes it when the lock time is
  * up, and the usual check locks it. Inexact: it may come some minutes late.
+ * `at` is on `SystemClock.elapsedRealtime()`, which a changed wall clock does not move.
  */
 class LockAlarm : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,7 +23,7 @@ class LockAlarm : BroadcastReceiver() {
         )
 
         fun arm(context: Context, at: Long) = context.getSystemService(AlarmManager::class.java)
-            .setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(context))
+            .setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending(context))
 
         fun disarm(context: Context) = context.getSystemService(AlarmManager::class.java).cancel(pending(context))
     }

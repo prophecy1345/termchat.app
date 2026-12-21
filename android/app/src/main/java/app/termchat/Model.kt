@@ -1,5 +1,6 @@
 package app.termchat
 
+import android.os.SystemClock
 import org.unifiedpush.android.connector.INSTANCE_DEFAULT
 import org.unifiedpush.android.connector.UnifiedPush
 import android.app.ActivityManager
@@ -87,7 +88,9 @@ class Model(private val context: Context) : Listener {
     var wipes by mutableIntStateOf(0)
         private set
     var busy by mutableStateOf(false)
-    var lastInput = System.currentTimeMillis()
+    /** Codex 2026-12-21 #8: the clock since boot, sleep included: setting
+     *  the wall clock back must not stretch an unlocked session. */
+    var lastInput = SystemClock.elapsedRealtime()
     /** The app is on screen (between onStart and onStop). */
     var visible = false
 
@@ -338,7 +341,7 @@ class Model(private val context: Context) : Listener {
         a.setStatusEnabled(statusEnabled)
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
-        lastInput = System.currentTimeMillis()
+        lastInput = SystemClock.elapsedRealtime()
         screen = Screen.Chats
         keepResume()
         link()
@@ -388,7 +391,7 @@ class Model(private val context: Context) : Listener {
     /** Input. A touch after the time is up locks first: it must not undo a lock that is due. */
     fun touch() {
         lockIfIdle()
-        lastInput = System.currentTimeMillis()
+        lastInput = SystemClock.elapsedRealtime()
     }
 
     /** After the user changed something: the engine only reports the relay's changes. */
@@ -397,7 +400,7 @@ class Model(private val context: Context) : Listener {
     /** [lockMinutes] without a touch lock it, on screen or in the background (ADR-011, ADR-021),
      *  unless it is in the background and the user asked to stay connected (ADR-012). */
     fun lockIfIdle() {
-        if (account != null && (visible || !stay) && System.currentTimeMillis() - lastInput >= lockMinutes * 60_000L) lock()
+        if (account != null && (visible || !stay) && SystemClock.elapsedRealtime() - lastInput >= lockMinutes * 60_000L) lock()
     }
 
     /** The state file is gone: SAF backups we know of go too (ADR-003, ADR-011). */
@@ -440,9 +443,10 @@ class Model(private val context: Context) : Listener {
         readyInvite = null
         foldedGroups.clear()
         groupChannel.clear()
-        // Audit 2026-12-21 C5: every instance goes, contact, incognito and
-        // group ones too, or a contact's message still wakes a wiped phone.
-        if (push != null) for (instance in registered + INSTANCE_DEFAULT) UnifiedPush.unregister(context, instance)
+        // Audit 2026-12-21 C5, Codex 3: every instance the connector stored
+        // goes, even after a cold start that never filled `registered`, or a
+        // contact's message still wakes a wiped phone.
+        UnifiedPush.removeDistributor(context)
         registered.clear()
         context.getSystemService(android.app.NotificationManager::class.java).run {
             cancel(ID_MESSAGE)
