@@ -1,13 +1,13 @@
 ---
 title: "Twenty findings: an AI security review of termchat.app"
-description: "An AI security review read all of termchat.app 0.87.3, unit by unit, and came back with 23 findings. Sixteen are fixed in 0.87.4, two were wrong, two need a protocol change. What it found, how it worked, and what it did not look at."
+description: "An AI security review read all of termchat.app 0.87.3, unit by unit, and came back with 23 findings. Seventeen are fixed in 0.87.4, two were wrong, and one needs a protocol change, coming in 0.88. What it found, how it worked, and what it did not look at."
 date: 2026-12-21T09:32:00Z
 lang: en
 ---
 
 termchat.app has no independent audit yet. It will get one before 1.0. Until then the code gets reviewed in other ways, and this week it got the biggest review so far: an AI security review that read the whole repository, piece by piece, and asked one question of every piece. What can someone who should not be able to do this, do here?
 
-It came back with 23 findings. Some were the same bug seen from two sides, so there are 20 distinct ones. Sixteen are fixed in 0.87.4. Two turned out to be wrong. Two need a change to the protocol, and those wait for a decision. The full report is [review-2026-12-21](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md). This post is the longer story.
+It came back with 23 findings. Some were the same bug seen from two sides, so there are 20 distinct ones. Seventeen are fixed in 0.87.4. Two turned out to be wrong. One needs a change to the protocol and comes in 0.88. The full report is [review-2026-12-21](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md). This post is the longer story.
 
 ## How it ran
 
@@ -45,7 +45,7 @@ The app keeps one Curve25519 key per person, for all groups, and the first key i
 
 It needs a few things to line up: you accept Mallory's invite before you meet Bob's key anywhere else, and Mallory can write into the other group. If Bob is your direct contact, you are safe, because a contact's signed identity always wins over a roster.
 
-Devices had the same gap once, and [ADR-030](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/030-keys-by-someones-word.md) closed it: every device signs its own key. Roster members never got that. [ADR-084](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/084-roster-members-prove-their-key.md) proposes the same for them. Each roster entry carries the member's own signature over their Curve25519 key. Every client already makes that signature for invites, so there is no new cryptography. A member without a valid signature is shown as "waiting for key", never trusted. It is a wire change, so it goes into a minor release, after the decision.
+Devices had the same gap once, and [ADR-030](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/030-keys-by-someones-word.md) closed it: every device signs its own key. Roster members never got that. [ADR-084](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/084-roster-members-prove-their-key.md) proposes the same for them. Each roster entry carries the member's own signature over their Curve25519 key. Every client already makes that signature for invites, so there is no new cryptography. A member without a valid signature is shown as "waiting for key", never trusted. It is a wire change, so it comes in 0.88.
 
 ## The monitoring hook
 
@@ -85,12 +85,12 @@ A review that only says yes is not worth much, so these matter too.
 - **"The resume key works while the phone is locked on Android 8.1."** True, and already written in the [threat model](/threat-model/): that protection exists from Android 9.
 - **"Stray replies to a secret request grow a list without limit."** Each such reply already lands in the chat history. The list adds nothing that a verified contact cannot already do by writing to you.
 
-## And one we leave to a decision
+## The report journal
 
-The relay keeps a journal of abuse reports for its operator, capped at 10 MiB. Reports are limited per queue and per connection, but a new queue and a new connection cost almost nothing. About 650 large reports fill the journal, and after that new reports are not written, while the sender still hears "reported". [ADR-085](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/085-report-journal-per-origin.md) proposes a budget per origin, kept in memory only, the same way the relay already limits how many queues one address can create.
+The relay keeps a journal of abuse reports for its operator, capped at 10 MiB. Reports are limited per queue and per connection, but a new queue and a new connection cost almost nothing. About 650 large reports fill the journal, and after that new reports are not written, while the sender still hears "reported". Now each address has a budget of its own, 10 reports and 64 KiB of text a day, and all onion clients together 100 and 640 KiB. It is kept in memory only, the same way the relay already limits how many queues one address can create ([ADR-085](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/085-report-journal-per-origin.md)). The operator also gets a warning in the log at 80 %.
 
 ## What we keep
 
 Most of these bugs were not exotic. They repeat patterns that earlier reviews found too: a list that strangers can fill and push others out of, a message taken without checking that we asked for it, a name used where a key should be, a wipe that misses one more place. From now on every change is walked through a checklist of these patterns before it is reviewed.
 
-termchat.app 0.87.4 has all sixteen fixes. The report, with every finding, its fix and its test, is [here](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md).
+termchat.app 0.87.4 has all seventeen fixes. The report, with every finding, its fix and its test, is [here](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md).

@@ -1,6 +1,6 @@
 # ADR-084: roster members prove their Curve25519 key
 
-Status: **proposed** (2026-12-21), waits for the owner. Русская версия: [084-roster-members-prove-their-key.ru.md](084-roster-members-prove-their-key.ru.md). Builds on [ADR-027](027-small-private-groups.md) (groups), [ADR-030](030-keys-by-someones-word.md) (keys known by someone's word) and [ADR-078](078-group-join-code.md) (join codes). Closes finding F-571f of the [2026-12-21 review](../security/review-2026-12-21.md).
+Status: **accepted** (owner, 2026-12-21: level 24 in 0.88.0; "waiting for <name>'s key" in the member list only). Русская версия: [084-roster-members-prove-their-key.ru.md](084-roster-members-prove-their-key.ru.md). Builds on [ADR-027](027-small-private-groups.md) (groups), [ADR-030](030-keys-by-someones-word.md) (keys known by someone's word) and [ADR-078](078-group-join-code.md) (join codes). Closes finding F-571f of the [2026-12-21 review](../security/review-2026-12-21.md).
 
 ## Context
 
