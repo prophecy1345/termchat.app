@@ -1050,8 +1050,9 @@ version = "0.1.25"
 criteria = "safe-to-deploy"
 
 [[exemptions.libsqlite3-sys]]
-version = "0.38.2"
+version = "0.40.0"
 criteria = "safe-to-deploy"
+notes = "2026-12-21 bump for RUSTSEC-2026-0459. Delta from 0.38.2 checked: bundled SQLite 3.54.1 from sqlite.org; build.rs only moved to edition 2024 (no network, no new commands). The C amalgamation itself was not reviewed."
 
 [[exemptions.line-clipping]]
 version = "0.3.8"
@@ -1610,12 +1611,14 @@ version = "0.9.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.rsqlite-vfs]]
-version = "0.1.1"
+version = "0.2.0"
 criteria = "safe-to-deploy"
+notes = "Only for wasm32-unknown-unknown (via sqlite-wasm-rs); no termchat build targets it."
 
 [[exemptions.rusqlite]]
-version = "0.40.2"
+version = "0.42.0"
 criteria = "safe-to-deploy"
+notes = "2026-12-21 bump for RUSTSEC-2026-0459 (highest that Arti's tor-dirmgr accepts). Delta from 0.40.2 checked for new IO, processes and network: none; the new unsafe blocks are the edition 2024 wrapping of existing FFI calls. No build.rs."
 
 [[exemptions.rustc-hash]]
 version = "2.1.3"
@@ -1802,8 +1805,9 @@ version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sqlite-wasm-rs]]
-version = "0.5.5"
+version = "0.6.3"
 criteria = "safe-to-deploy"
+notes = "Only for wasm32-unknown-unknown (rusqlite's target table); no termchat build targets it."
 
 [[exemptions.ssh-cipher-fork-arti]]
 version = "0.2.0"
