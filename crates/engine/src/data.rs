@@ -70,6 +70,10 @@ pub struct Data {
     pub intros: Vec<Intro>,
     /// A backup of the identity exists; until then the status bar nags.
     pub backed_up: bool,
+    /// ADR-087: a block, refusal or removal since the last backup, which a
+    /// restore of it would undo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_since_backup: bool,
     pub relay_url: String,
     /// The relay's onion address, if it has one (ADR-004).
     pub onion_url: Option<String>,
@@ -217,6 +221,9 @@ pub struct AiConfig {
 /// A group member's devices (ADR-028): the member, their signed list, and
 /// the reader made for each linked device.
 pub type MemberDevices = (Ed25519Key, DeviceList, Vec<(Ed25519Key, QueueId)>);
+
+/// ADR-087: the one line a group shows while it waits after a restore.
+pub const RESTORE_HOLD_LINE: &str = "Restored from a backup: check the members, then resume";
 
 /// ADR-065: at most this many moderation rows are kept in a group.
 pub const MODLOG_LIMIT: usize = 500;
@@ -596,6 +603,14 @@ pub struct Group {
     /// the same person: one refused is all refused.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Ed25519Key>,
+    /// ADR-087: restored from a backup, the group reads and sends nothing
+    /// until a newer roster of another admin or the user's Resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_hold: bool,
+    /// ADR-087: devices and members to move the group without on Resume:
+    /// our own linked devices the restore dropped, and removals while held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_removals: Vec<Ed25519Key>,
     /// Admin: people a reader was refused for; answers still due for them
     /// are undone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2326,6 +2341,79 @@ impl Data {
         self.profiles.iter_mut().for_each(|p| p.push = None);
         self.contacts.iter_mut().for_each(|c| c.push = None);
         self.groups.iter_mut().for_each(|g| g.push = None);
+    }
+
+    /// ADR-087: a restore keeps what it can prove. Linked devices go: the
+    /// primary signs a list of itself alone, newer than any list contacts
+    /// saw, also when the same backup comes back twice. Codes given out stop
+    /// working. Each group waits for a newer roster or the user's Resume.
+    pub fn reset_after_restore(&mut self, core: &mut termchat_core::Client) -> Result<(), String> {
+        let me = core.identity();
+        let no = (self.devices.as_ref().map_or(0, |l| l.no))
+            .checked_add(1 << 32)
+            .ok_or("the device list number ran out")?
+            .max(crate::engine::now() << 16);
+        let mut list = DeviceList {
+            identity: me.ed25519,
+            no,
+            devices: vec![proto::Device {
+                ed25519: me.ed25519,
+                curve25519: me.curve25519,
+                proof: core.device_proof(&me.ed25519),
+            }],
+            signature: [0; 64],
+        };
+        list.signature = core.sign_devices(&list).map_err(|e| e.to_string())?;
+        self.contacts.retain_mut(|c| {
+            if c.own {
+                core.remove_contact(&c.key);
+            }
+            c.siblings.clear();
+            c.siblings_told.clear();
+            !c.own
+        });
+        self.device_labels.clear();
+        self.link_code = None;
+        self.invites.once.clear();
+        self.intros
+            .retain(|i| !matches!(i.part, IntroPart::Granted { .. }));
+        // As `revoke_invites`: an incognito identity waiting for its code goes.
+        self.profiles.retain_mut(|p| {
+            if p.code.is_some() {
+                p.state.zeroize();
+            }
+            p.code.is_none()
+        });
+        for c in &mut self.group_join_codes {
+            c.code.zeroize();
+        }
+        self.group_join_codes.clear();
+        self.join_admissions.clear();
+        for g in self.groups.iter_mut().filter(|g| !g.left) {
+            g.restore_hold = true;
+            // Our dropped devices leave with the move on Resume; a list of
+            // ours older than this one is never taken again.
+            let ours = (g.member_devices.iter())
+                .filter(|(m, ..)| *m == me.ed25519)
+                .flat_map(|(_, _, readers)| readers.iter().map(|(k, _)| *k));
+            g.pending_removals.extend(ours);
+            g.member_devices.retain(|(m, ..)| *m != me.ed25519);
+            g.member_devices
+                .push((me.ed25519, list.clone(), Vec::new()));
+            g.messages.push(Msg {
+                text: RESTORE_HOLD_LINE.into(),
+                at: crate::engine::now(),
+                status: Status::System,
+                file: None,
+                poll: None,
+                event: None,
+                once: None,
+                ..Default::default()
+            });
+        }
+        self.devices = Some(list);
+        self.changed_since_backup = false;
+        Ok(())
     }
 
     /// One received chunk for contact `i` (ADR-017): in order, one file per
@@ -4807,5 +4895,122 @@ mod tests {
         assert!(c.messages[1].deleted && c.messages[1].text.is_empty());
         // Gone: no more edits.
         assert!(!c.change(edit(2)));
+    }
+
+    /// ADR-087: a restore keeps what it can prove. Our devices start over
+    /// with a newer list of the primary alone; codes, given introductions
+    /// and older backups' join state go; each group waits, our dropped
+    /// devices noted for its move.
+    #[test]
+    fn a_restore_starts_from_what_it_can_prove() {
+        let mut core = termchat_core::Client::default();
+        let me = core.identity();
+        let laptop = termchat_core::Client::default().identity();
+        core.add_contact(&laptop).unwrap();
+        let (bob, code) = ([2; 32], [3; 16]);
+        let addr = Addr {
+            relay_url: "wss://relay.invalid/".into(),
+            onion_url: None,
+            send_id: [4; 16],
+        };
+        let old = DeviceList {
+            identity: me.ed25519,
+            no: 7,
+            devices: Vec::new(),
+            signature: [0; 64],
+        };
+        let mut d = Data {
+            devices: Some(old.clone()),
+            device_labels: vec![(laptop.ed25519, "laptop".into())],
+            link_code: Some(code),
+            changed_since_backup: true,
+            ..Data::default()
+        };
+        d.contacts.push(Contact {
+            key: laptop.ed25519,
+            own: true,
+            ..Contact::default()
+        });
+        d.contacts.push(Contact {
+            key: bob,
+            siblings: vec![(laptop.ed25519, addr)],
+            siblings_told: vec![laptop.ed25519],
+            ..Contact::default()
+        });
+        d.invites.once.push(code);
+        let granted = IntroPart::Granted {
+            alice: bob,
+            bob,
+            code,
+            profile: None,
+            sent: true,
+        };
+        let asking = IntroPart::Asking { bob, carol: bob };
+        for (id, part) in [(1, granted), (2, asking)] {
+            d.intros.push(Intro { id, at: 0, part });
+        }
+        d.profiles.push(Profile {
+            key: [5; 32],
+            code: Some(code),
+            state: "its keys".into(),
+            ..Profile::default()
+        });
+        d.profiles.push(Profile {
+            key: [6; 32],
+            ..Profile::default()
+        });
+        d.group_join_codes.push(GroupJoinCode {
+            group: [7; 16],
+            code,
+            queue: [0; 16],
+            issued_at: 0,
+            expires_at: 0,
+        });
+        d.join_admissions.push(JoinAdmission {
+            group: [7; 16],
+            applicant: bob,
+            reply_send_id: [0; 16],
+            deadline: 0,
+            grant: None,
+            answer: None,
+        });
+        d.groups.push(Group {
+            id: [7; 16],
+            member_devices: vec![(me.ed25519, old, vec![(laptop.ed25519, [8; 16])])],
+            ..Group::default()
+        });
+        d.groups.push(Group {
+            id: [8; 16],
+            left: true,
+            ..Group::default()
+        });
+
+        d.reset_after_restore(&mut core).unwrap();
+        let list = d.devices.clone().unwrap();
+        assert_eq!(list.devices.len(), 1);
+        assert_eq!(list.devices[0].ed25519, me.ed25519);
+        assert!(list.no > 7 + (1 << 32) && list.no >= crate::engine::now() << 16);
+        assert!(termchat_core::verify_devices(&list).is_ok());
+        assert_eq!(d.contacts.len(), 1);
+        assert!(d.contacts[0].siblings.is_empty() && d.contacts[0].siblings_told.is_empty());
+        assert!(core.curve_of(&laptop.ed25519).is_none());
+        assert!(d.device_labels.is_empty() && d.link_code.is_none());
+        assert!(d.invites.once.is_empty());
+        assert!(matches!(d.intros[..], [Intro { id: 2, .. }]));
+        assert_eq!(d.profiles.len(), 1);
+        assert_eq!(d.profiles[0].key, [6; 32]);
+        assert!(d.group_join_codes.is_empty() && d.join_admissions.is_empty());
+        assert!(!d.changed_since_backup);
+        let g = &d.groups[0];
+        assert!(g.restore_hold);
+        assert_eq!(g.pending_removals, [laptop.ed25519]);
+        assert_eq!(g.member_devices, [(me.ed25519, list, Vec::new())]);
+        let lines: Vec<_> = g.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(lines, [RESTORE_HOLD_LINE]);
+        assert!(!d.groups[1].restore_hold && d.groups[1].messages.is_empty());
+
+        // No number left to sign with: the restore stops, nothing half done.
+        d.devices.as_mut().unwrap().no = u64::MAX - 1;
+        assert!(d.reset_after_restore(&mut core).is_err());
     }
 }

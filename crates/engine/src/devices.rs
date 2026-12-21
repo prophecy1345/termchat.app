@@ -156,6 +156,7 @@ impl Engine {
         list.no += 1;
         list.signature = self.core().sign_devices(&list).map_err(|e| e.to_string())?;
         self.data.devices = Some(list.clone());
+        self.data.changed_since_backup = true;
         self.data.device_labels.retain(|(k, _)| k != key);
         let me = self.me();
         self.group_devices_changed(me, &[*key]);

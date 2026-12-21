@@ -623,6 +623,9 @@ async fn the_admin_writes_to_the_group_after_restoring_a_backup() {
         panic!("wiped");
     };
     e[0] = alice;
+    // ADR-087: a restored group sends once the user resumes it.
+    assert!(e[0].send_group(0, "held").is_err());
+    e[0].resume_group(0).unwrap();
     e[0].send_group(0, "after restore").unwrap();
     pump(&mut e, |e| said(&e[1], 0, "after restore")).await;
     std::fs::remove_dir_all(&dir).unwrap();
@@ -679,6 +682,7 @@ async fn a_member_reads_the_group_again_after_restoring_a_backup() {
         panic!("wiped");
     };
     e[1] = bob;
+    e[1].resume_group(0).unwrap();
     e[1].send_group(0, "back").unwrap();
     pump(&mut e, |e| said(&e[0], 0, "back") && said(&e[2], 0, "back")).await;
     e[0].send_group(0, "welcome back").unwrap();

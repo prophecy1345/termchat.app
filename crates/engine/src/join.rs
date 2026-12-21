@@ -909,6 +909,7 @@ impl Engine {
             return;
         }
         if on {
+            self.data.changed_since_backup = true;
             self.data.group_blocked.push(who);
         } else {
             self.data.group_blocked.retain(|k| *k != who);
