@@ -3,6 +3,30 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.87.4
+
+Fixes from two security reviews of 0.87.3 (2026-12-21); the reports are in
+`docs/security/review-2026-12-21.md` and
+`docs/security/review-2026-12-21-codex.ru.md`. No finding breaks end-to-end
+encryption or lets the relay read messages.
+
+- **Linked devices:** a removed or unconfirmed device can no longer link
+  itself again, hand a new device its contacts, or make you join groups.
+- **Push notifications:** a backup no longer carries this phone's push
+  addresses, and a restore never sends old ones to the relay. Turning push
+  off while offline now reaches the relay at the next connect. A duress
+  wipe drops every push registration, also right after the phone started.
+- **Backups:** a backup is listed for a wipe before it is written, and no
+  longer keeps undecrypted group messages, pending keys or reactions.
+- **Android:** auto-lock counts idle time on a clock that a time change
+  cannot move. Images sent to an AI contact are decoded in the isolated
+  decoder. A group join code is copied as sensitive.
+- **Monitoring hook:** an address holds at most 4 connections, and routes
+  stay pinned to the fingerprint checked at start.
+- **Groups:** one member can no longer push out held moderator actions.
+- **Relay:** reports are limited per origin (ADR-085).
+- **Dependencies:** serde_json 1.0.157 and rusqlite 0.42 (SQLite advisories).
+
 ## 0.87.3
 
 The last fixes from the code review of 0.87.0 (2026-12-20); the report is
