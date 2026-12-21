@@ -378,6 +378,15 @@ that shows when someone was active, for as long as Prometheus keeps it.
   later: the state takes a fresh data key at that step and on a restore
   (amendment 1). If the phone loses the Keystore key, only a backup brings
   the account back. Use a long password.
+- **An old copy of the app's files put back** (ADR-088). On Android the
+  state is sealed to its device file, and every unlock, password change,
+  block or removal takes a new seal under a new Keystore key. Files copied
+  before that and written back later open neither by password nor by "stay
+  connected": a removed device, a lifted block or an old password does not
+  come back. Between two such moments messages can still be rolled back.
+  The desktop app and the terminal have nothing outside the file to anchor
+  this to: whoever can write your home folder can roll their state back, and
+  can also replace the program itself.
 - **Viewing an image** (ADR-044). On the desktop and Android a received image
   is decoded when you click View, by the engine's Rust decoder with limits
   (25 MiB in, 8192 pixels a side, 40 megapixels, or 16/24 on Android phones

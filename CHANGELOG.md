@@ -12,6 +12,10 @@ the desktop app.
   read, but nothing goes out until another admin sends a newer member list or
   you check the members and press Resume. The backup screen says when blocks
   or removals happened since the last backup.
+- **Android: an old copy of the app's files no longer opens** (ADR-088). The
+  state is sealed to its device file, and each unlock, password change,
+  block or removal takes a new seal under a new Keystore key. Files copied
+  earlier and put back open neither by password nor by "stay connected".
 
 ## 0.88.0
 
