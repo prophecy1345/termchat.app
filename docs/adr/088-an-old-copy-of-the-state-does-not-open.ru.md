@@ -1,6 +1,6 @@
 # ADR-088: старая копия состояния не открывается на Android
 
-Статус: **принят** (владелец, 2026-12-21: в 0.89.0 вместе с ADR-087; десктоп и терминал остаются названным ограничением). English version: [088-an-old-copy-of-the-state-does-not-open.md](088-an-old-copy-of-the-state-does-not-open.md). Дополняет [ADR-070](070-android-keystore.ru.md) (состояние, привязанное к устройству) и [ADR-083](083-stay-connected-resume.ru.md) (resume-файл). Закрывает находки X-446c и X-888f [ревью 2026-12-21](../security/review-2026-12-21c.md).
+Статус: **реализован в 0.89.0** (принят владельцем 2026-12-21: вместе с ADR-087; десктоп и терминал остаются названным ограничением). English version: [088-an-old-copy-of-the-state-does-not-open.md](088-an-old-copy-of-the-state-does-not-open.md). Дополняет [ADR-070](070-android-keystore.ru.md) (состояние, привязанное к устройству) и [ADR-083](083-stay-connected-resume.ru.md) (resume-файл). Закрывает находки X-446c и X-888f [ревью 2026-12-21](../security/review-2026-12-21c.md).
 
 ## Контекст
 

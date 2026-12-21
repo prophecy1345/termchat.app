@@ -1,6 +1,6 @@
 # ADR-087: a restore starts from what it can prove
 
-Status: **accepted** (owner, 2026-12-21: in 0.89.0; linked devices link again after a restore). Русская версия: [087-a-restore-starts-from-what-it-can-prove.ru.md](087-a-restore-starts-from-what-it-can-prove.ru.md). Amends the backup and restore (ADR-003, amendment 2; ADR-070) and the device list of [ADR-028](028-second-device.md). Closes the restore findings of the [review of 2026-12-21 (c)](../security/review-2026-12-21c.md): X-2e63 (high), X-5783, X-934f, X-248b.
+Status: **implemented in 0.89.0** (accepted by the owner 2026-12-21: linked devices link again after a restore). Русская версия: [087-a-restore-starts-from-what-it-can-prove.ru.md](087-a-restore-starts-from-what-it-can-prove.ru.md). Amends the backup and restore (ADR-003, amendment 2; ADR-070) and the device list of [ADR-028](028-second-device.md). Closes the restore findings of the [review of 2026-12-21 (c)](../security/review-2026-12-21c.md): X-2e63 (high), X-5783, X-934f, X-248b.
 
 ## Context
 

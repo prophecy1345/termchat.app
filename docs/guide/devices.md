@@ -45,7 +45,7 @@ After the update to 0.17, link your other devices again: device lists now carry 
 - **Labels**, like "phone" or "laptop", are set on the main device: in the device list, **r** in the terminal, **Rename** on the desktop and on Android. Only your own devices see them, never your contacts.
 - **Removing a device**: on the main device, in the device list, **x** in the terminal, **Remove** on the desktop and on Android. The removed device keeps what it already had, says so, and reads and sends nothing more. Contacts stop writing to it.
 - **A lost linked device**: remove it from the main one, and link another. Backups are made on the main device only; a linked one does not ask for one.
-- **A lost main device**: the linked devices keep working, but devices can no longer be added or removed. Restore the main device from its backup ([Backups, locking, wiping](safety.md)); its sessions with contacts start anew.
+- **A lost main device**: the linked devices keep working, but devices can no longer be added or removed. Restore the main device from its backup ([Backups, locking, wiping](safety.md)); its sessions with contacts start anew. A restore drops the linked devices, and contacts stop writing to them: link them again.
 - **The duress password** wipes only the device it is typed on.
 
 ## What others learn

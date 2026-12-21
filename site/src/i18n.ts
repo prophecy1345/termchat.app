@@ -66,7 +66,7 @@ const en = {
     ["Device in wrong hands", [
       ["Duress password and panic wipe", "A second password that silently erases everything and shows a fresh install. On Android you can also erase the phone by holding the chat list title for 3 seconds, and give the app the icon of a calculator or notes."],
       ["Auto-lock and disappearing messages", "Keys leave memory after 1 to 30 idle minutes, or at once with Ctrl+K. Messages can vanish after 5 minutes to a week, or never touch the disk. Send once passes a password or a door code your contact opens one time; your chat keeps only \"Secret sent\"."],
-      ["Backups and moving", "Back up your identity and restore it on a new device; the old one is wiped without telling anyone. Restore asks for the backup's password first, and a backup can have a duress password of its own that erases it when typed."],
+      ["Backups and moving", "Back up your identity and restore it on a new device; the old one is wiped without telling anyone. Restore asks for the backup's password first, and a backup can have a duress password of its own that erases it when typed. A restore keeps only what it can prove: link your other devices again, and each group waits until you check its members."],
     ]],
     ["Apps and scripts", [
       ["Terminal, desktop and Android", "The same engine in a terminal, a window on macOS, Linux and Windows, and an app for your phone without Google services. Mouse, themes, three looks (synth, plain, 2000s), vim keys and a screen reader mode in the terminal, and UnifiedPush wake-ups if you want them."],
@@ -126,7 +126,7 @@ const en = {
       "Someone at your unlocked computer: auto-lock, disappearing messages, chats without history.",
       "Being forced to give a password: the duress password does not help if the disk was copied first.",
       "A lost device: only with a backup of your identity.",
-      "A copy of an Android phone's files: after the first backup the state is bound to the phone's Keystore, but someone with root on the phone itself can still guess the password offline. With \"stay connected\" on and the app unlocked, a restart opens it without the password.",
+      "A copy of an Android phone's files: after the first backup the state is bound to the phone's Keystore, but someone with root on the phone itself can still guess the password offline. An older copy of the files, put back later, does not open. With \"stay connected\" on and the app unlocked, a restart opens it without the password.",
     ],
   },
   notProtected: {
@@ -233,7 +233,7 @@ const ru: typeof en = {
     ["Устройство в чужих руках", [
       ["Пароль под принуждением и тревожное стирание", "Второй пароль, который молча стирает всё и показывает чистую установку. На Android телефон можно стереть, удержав заголовок списка чатов 3 секунды, а приложению дать иконку калькулятора или заметок."],
       ["Автоблокировка и исчезающие сообщения", "Ключи уходят из памяти после 1–30 минут бездействия или сразу по Ctrl+K. Сообщения исчезают через 5 минут – неделю или вовсе не попадают на диск. Send once передаёт пароль или код от двери, который контакт откроет один раз; в вашем чате остаётся только «Secret sent»."],
-      ["Копия и переезд", "Сохраните личность и восстановите её на новом устройстве; старое стирается, никого не оповещая. Восстановление сначала спрашивает пароль копии, а у копии может быть свой пароль под принуждением, который её стирает."],
+      ["Копия и переезд", "Сохраните личность и восстановите её на новом устройстве; старое стирается, никого не оповещая. Восстановление сначала спрашивает пароль копии, а у копии может быть свой пароль под принуждением, который её стирает. Восстановление оставляет только то, что может доказать: другие устройства привязываются заново, а каждая группа ждёт, пока вы проверите участников."],
     ]],
     ["Приложения и скрипты", [
       ["Терминал, компьютер и Android", "Один движок в терминале, в окне на macOS, Linux и Windows и в приложении для телефона без сервисов Google. Мышь, темы, три вида (synth, plain, 2000s), vim-клавиши и режим для скринридеров в терминале, пробуждения через UnifiedPush — по желанию."],
@@ -293,7 +293,7 @@ const ru: typeof en = {
       "Человек у вашего разблокированного компьютера: автоблокировка, исчезающие сообщения, чаты без истории.",
       "Принуждение выдать пароль: пароль под принуждением не поможет, если диск скопировали заранее.",
       "Потеря устройства: только при наличии резервной копии.",
-      "Копия файлов телефона на Android: после первой резервной копии состояние привязано к Keystore телефона, но тот, у кого root на самом телефоне, всё ещё может перебирать пароль офлайн. При включённом «stay connected» и разблокированном приложении перезапуск открывает его без пароля.",
+      "Копия файлов телефона на Android: после первой резервной копии состояние привязано к Keystore телефона, но тот, у кого root на самом телефоне, всё ещё может перебирать пароль офлайн. Более старая копия файлов, возвращённая позже, не открывается. При включённом «stay connected» и разблокированном приложении перезапуск открывает его без пароля.",
     ],
   },
   notProtected: {

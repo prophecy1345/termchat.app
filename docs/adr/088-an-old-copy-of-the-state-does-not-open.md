@@ -1,6 +1,6 @@
 # ADR-088: an old copy of the state does not open on Android
 
-Status: **accepted** (owner, 2026-12-21: in 0.89.0 with ADR-087; desktop and terminal stay a stated limit). Русская версия: [088-an-old-copy-of-the-state-does-not-open.ru.md](088-an-old-copy-of-the-state-does-not-open.ru.md). Amends [ADR-070](070-android-keystore.md) (device-bound state) and [ADR-083](083-stay-connected-resume.md) (the resume blob). Closes findings X-446c and X-888f of the [review of 2026-12-21](../security/review-2026-12-21c.md).
+Status: **implemented in 0.89.0** (accepted by the owner 2026-12-21: with ADR-087; desktop and terminal stay a stated limit). Русская версия: [088-an-old-copy-of-the-state-does-not-open.ru.md](088-an-old-copy-of-the-state-does-not-open.ru.md). Amends [ADR-070](070-android-keystore.md) (device-bound state) and [ADR-083](083-stay-connected-resume.md) (the resume blob). Closes findings X-446c and X-888f of the [review of 2026-12-21](../security/review-2026-12-21c.md).
 
 ## Context
 
