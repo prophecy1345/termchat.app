@@ -300,7 +300,12 @@ that shows when someone was active, for as long as Prometheus keeps it.
   see a new-session warning. The backup and its password are the identity:
   whoever restores them reads the chats from then on and, once members' apps
   answer the new sessions, the groups too (ADR-073). The real device sees
-  "they restarted the conversation" in each chat.
+  "they restarted the conversation" in each chat. A restore keeps only what
+  it can prove (ADR-087): linked devices are dropped and contacts get a newer
+  list of the main device alone, codes given out stop working, and each group
+  sends nothing until a newer roster of another admin or the user's Resume.
+  Blocks and removals made after the backup are not in it; the backup screen
+  says when there are such changes.
 - **Being forced to give a password.** The duress password (ADR-003)
   irreversibly destroys the data key and shows the first-run screen. A backup's
   password is checked before a restore replaces the state; if the backup was
