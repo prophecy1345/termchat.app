@@ -2264,6 +2264,11 @@ impl Data {
             g.reader_outbox.clear();
             g.modlog.clear();
             g.modlog_dropped = 0;
+            // Audit 2026-12-21 C6: waiting ciphertext with the keys to read it,
+            // and who reacted to what, are conversation too.
+            g.early.clear();
+            g.pending_keys.clear();
+            g.reactions.clear();
             g.unreadable = 0;
             g.rollback_registers();
             g.channels_sent.clear();
@@ -3916,10 +3921,17 @@ mod tests {
                 roster: None,
             },
         );
+        group.early.push(vec![1]);
+        group
+            .pending_keys
+            .push(([2; 32], proto::SecretBytes(vec![3])));
+        group.reactions.push((4, [5; 32], 1));
         data.groups.push(group);
         data.strip_conversations();
-        assert!(data.groups[0].modlog.is_empty());
-        assert_eq!(data.groups[0].modlog_dropped, 0);
+        let g = &data.groups[0];
+        assert!(g.modlog.is_empty());
+        assert_eq!(g.modlog_dropped, 0);
+        assert!(g.early.is_empty() && g.pending_keys.is_empty() && g.reactions.is_empty());
     }
 
     /// ADR-064: state written before pins existed loads, and nothing pinned
