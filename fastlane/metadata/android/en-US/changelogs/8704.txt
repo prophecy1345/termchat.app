@@ -1,0 +1,1 @@
+Security fixes: a backup no longer carries push addresses and push off reaches the relay after being offline; a duress wipe drops every push registration; auto-lock ignores clock changes; removed devices cannot link again.
