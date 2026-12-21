@@ -246,8 +246,10 @@ async fn a_mute_hides_new_content_and_unmute_lets_it_through() {
     })
     .await;
     e[BOB].send_group(0, "after unmute").unwrap();
-    pump(&mut e, |e| visible(&e[ALICE], "after unmute")).await;
-    assert!(visible(&e[CAROL], "after unmute"));
+    pump(&mut e, |e| {
+        visible(&e[ALICE], "after unmute") && visible(&e[CAROL], "after unmute")
+    })
+    .await;
 }
 
 #[tokio::test]
