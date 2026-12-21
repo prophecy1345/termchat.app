@@ -975,6 +975,16 @@ impl Unlock {
 }
 
 impl Main {
+    /// The backup form; ADR-087 §4: says when a restore of the last one would
+    /// undo blocks or removals.
+    fn backup_form(&self) -> Popup {
+        let mut form = Form::new(Kind::Backup);
+        if self.engine.data.changed_since_backup {
+            form.error = "Changed since this backup: blocks or removals. Make a new backup.".into();
+        }
+        Popup::Form(form)
+    }
+
     fn new(engine: Box<Engine>, path: &Path) -> Box<Self> {
         let mut main = Box::new(Self {
             engine,
@@ -2899,7 +2909,7 @@ impl Main {
             };
         }
         match (tab, at) {
-            (3, 0) => return Some(Popup::Form(Form::new(Kind::Backup))),
+            (3, 0) => return Some(self.backup_form()),
             (3, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
             (3, 2) => return Some(Popup::Form(Form::new(Kind::Duress))),
             (3, 3) => return Some(Popup::Notice(self.engine.toggle_tor())),
@@ -3745,7 +3755,7 @@ impl Main {
                     self.engine.news_seen();
                     Some(pager(Doc::News))
                 }
-                Ok(Some('b')) => Some(Popup::Form(Form::new(Kind::Backup))),
+                Ok(Some('b')) => Some(self.backup_form()),
                 Ok(Some('d')) => Some(Popup::Form(Form::ai("", ""))),
                 Ok(Some('g')) => Some(Popup::NewGroup(Input::default())),
                 Ok(Some('l')) => match self.engine.link_code() {
@@ -4039,8 +4049,16 @@ impl Main {
                     .filter(|k| *k != me);
                 let moderator_choice = main && other.is_some_and(|key| !admins.contains(&key));
                 let can_mute = other.is_some_and(|key| self.engine.can_mute_member(g, &key));
+                let held = group.restore_hold;
                 match k.code {
                     KeyCode::Up => Some(Popup::Members(at.saturating_sub(1))),
+                    // ADR-087: the members were checked; the group sends again.
+                    KeyCode::Char('u') if held => {
+                        if let Err(e) = self.engine.resume_group(g) {
+                            self.status = e;
+                        }
+                        Some(Popup::Members(at))
+                    }
                     KeyCode::Down => Some(Popup::Members((at + 1).min(n.saturating_sub(1)))),
                     KeyCode::Char('a') if admin => Some(Popup::InviteToGroup(0)),
                     KeyCode::Char('l') => Some(Popup::ModLog(0)),

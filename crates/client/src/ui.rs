@@ -3055,6 +3055,9 @@ fn popup_pane(
             {
                 buttons.push(("b Mention labels", false, key(KeyCode::Char('b'))));
             }
+            if g.restore_hold {
+                buttons.push(("u resume", false, key(KeyCode::Char('u'))));
+            }
             buttons.push(("l moderation log", false, key(KeyCode::Char('l'))));
             if m.group_index()
                 .is_some_and(|gi| m.engine.can_edit_channels(gi) || m.engine.channels_offered(gi))

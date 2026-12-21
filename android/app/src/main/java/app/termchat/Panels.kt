@@ -672,6 +672,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                 when (which) {
                     "backup" -> {
                         Text("A password for the backup file. Write it down. The duress password is optional: typing it on restore erases this copy instead of opening it.", style = Tc.small)
+                        // ADR-087 §4: a restore of the last backup would undo these.
+                        if (a.changedSinceBackup()) Text("Changed since this backup: blocks or removals. Make a new backup.", style = Tc.small.copy(color = Tc.warn))
                         Field(f2, { f2 = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
                         Field(f3, { f3 = it }, "Repeat", Modifier.fillMaxWidth(), secret = true)
                         Field(f4, { f4 = it }, "Duress password (optional)", Modifier.fillMaxWidth(), secret = true)
