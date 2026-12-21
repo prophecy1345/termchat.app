@@ -513,10 +513,7 @@ private fun GroupCode(m: Model, index: UInt, fail: (Throwable) -> Unit, close: (
         },
         confirmButton = {
             if (live != null) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Flat("Copy") {
-                    val clip = android.content.ClipData.newPlainText("group code", live.text)
-                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-                }
+                Flat("Copy") { copySensitive(context, live.text) }
                 Flat("Revoke") {
                     runCatching { a.revokeGroupCode(index) }.onFailure(fail)
                     close()

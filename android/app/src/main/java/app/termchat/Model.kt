@@ -215,6 +215,8 @@ class Model(private val context: Context) : Listener {
     /** A wake-up from the push server: a message waits on the relay, which holds
      *  no connection of this identity. An unlocked account dials it again (ADR-012). */
     fun woken(instance: String) {
+        // Wiped: no push any more, and no "New message" from a stale endpoint.
+        if (push == null) return
         account?.woken(instance)
         // Unlocked, the message itself alerts once it is read, and a muted chat
         // stays quiet; locked, nothing can tell which chat it is for.
@@ -438,6 +440,9 @@ class Model(private val context: Context) : Listener {
         readyInvite = null
         foldedGroups.clear()
         groupChannel.clear()
+        // Audit 2026-12-21 C5: every instance goes, contact, incognito and
+        // group ones too, or a contact's message still wakes a wiped phone.
+        if (push != null) for (instance in registered + INSTANCE_DEFAULT) UnifiedPush.unregister(context, instance)
         registered.clear()
         context.getSystemService(android.app.NotificationManager::class.java).run {
             cancel(ID_MESSAGE)
@@ -445,8 +450,6 @@ class Model(private val context: Context) : Listener {
         }
         LockAlarm.disarm(context)
         ReminderAlarm.arm(context, null)
-        // Incognito instances stay with the distributor; the relay already forgot their keys.
-        if (push != null) UnifiedPush.unregister(context)
         push = null
         link()
     }
