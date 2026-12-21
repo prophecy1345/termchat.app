@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Groups:** a group's admin can no longer give a member a key that member
+  did not sign. Each member proves their own key, and a member whose proof
+  has not come yet shows as "waiting for <name>'s key" in the member list.
+  Members on older versions stay unread in a group until they update
+  (ADR-084).
+
 ## 0.87.4
 
 Fixes from two security reviews of 0.87.3 (2026-12-21); the reports are in
