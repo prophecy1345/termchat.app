@@ -3,7 +3,10 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.89.0
+
+Fixes from the third review of 2026-12-21; the report is in
+`docs/security/review-2026-12-21c.md`.
 
 - **Restoring a backup** keeps only what it can prove (ADR-087). Linked
   devices are dropped, and contacts get a newer list of this device alone,
