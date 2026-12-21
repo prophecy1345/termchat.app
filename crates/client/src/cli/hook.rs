@@ -2,7 +2,7 @@
 //! It holds no password and no keys: every message goes through the daemon.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +27,9 @@ use termchat_engine::data;
 const MAX_BODY: usize = 1 << 20;
 /// Connections at once.
 const MAX_CONNECTIONS: usize = 16;
+/// Connections at once from one address, so slow senders there leave room
+/// for the others (audit 2026-12-21 C2).
+const PER_PEER: usize = 4;
 /// To read the headers, and again for the body.
 const READ_LIMIT: Duration = Duration::from_secs(10);
 /// Messages a minute per route; above it the answer is 429.
@@ -246,8 +249,8 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
     }
     let token = read_token(&token_file)?;
     let home = data::home();
-    for (name, route) in &routes {
-        check_route(&home, name, &route.target).await?;
+    for (name, route) in &mut routes {
+        check_route(&home, name, &mut route.target).await?;
     }
     if !listen.ip().is_loopback() {
         eprintln!(
@@ -364,7 +367,9 @@ fn read_token(path: &Path) -> Result<Zeroizing<String>, Fail> {
 }
 
 /// At start: the route's contact is accepted and verified, its group ours.
-async fn check_route(home: &Path, name: &str, target: &Target) -> Result<(), Fail> {
+/// Audit 2026-12-21 C2: a contact is then named by its fingerprint, so a
+/// later nickname that matches the name cannot take or block its alerts.
+async fn check_route(home: &Path, name: &str, target: &mut Target) -> Result<(), Fail> {
     let nodaemon = || {
         Fail(
             6,
@@ -374,10 +379,10 @@ async fn check_route(home: &Path, name: &str, target: &Target) -> Result<(), Fai
     match target {
         Target::Page { chain, .. } => {
             for who in chain {
-                check_contact(home, name, who).await?;
+                *who = check_contact(home, name, who).await?;
             }
         }
-        Target::Contact(who) => check_contact(home, name, who).await?,
+        Target::Contact(who) => *who = check_contact(home, name, who).await?,
         Target::Group(group) => {
             let check = GroupRequest::GroupCheck {
                 group: group.clone(),
@@ -392,8 +397,8 @@ async fn check_route(home: &Path, name: &str, target: &Target) -> Result<(), Fai
     Ok(())
 }
 
-/// A route's contact is accepted and has a verified safety number.
-async fn check_contact(home: &Path, name: &str, who: &str) -> Result<(), Fail> {
+/// A route's contact is accepted and has a verified safety number; its fingerprint.
+async fn check_contact(home: &Path, name: &str, who: &str) -> Result<String, Fail> {
     let v = call(home, &json!({ "cmd": "contacts" }))
         .await
         .ok_or_else(|| {
@@ -418,7 +423,10 @@ async fn check_contact(home: &Path, name: &str, who: &str) -> Result<(), Fail> {
             ),
         );
     }
-    Ok(())
+    match c["fingerprint"].as_str() {
+        Some(fp) => Ok(fp.to_string()),
+        None => fail(1, format!("route {name}: the daemon gave no fingerprint")),
+    }
 }
 
 /// One request to the daemon; its final answer. `None`: no daemon answers.
@@ -460,14 +468,18 @@ async fn call(home: &Path, request: &Value) -> Option<Result<Value, Fail>> {
 
 async fn serve(listener: TcpListener, hook: Arc<Hook>) -> Result<(), Fail> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let peers = Arc::new(Mutex::new(HashMap::new()));
     loop {
-        let (stream, _) = match listener.accept().await {
+        let (stream, from) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(e) => {
                 eprintln!("termchat: hook: accept: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
+        };
+        let Some(peer) = Peer::take(&peers, from.ip()) else {
+            continue;
         };
         let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
             continue;
@@ -485,8 +497,40 @@ async fn serve(listener: TcpListener, hook: Arc<Hook>) -> Result<(), Fail> {
                 .serve_connection(TokioIo::new(stream), service);
             let limit = READ_LIMIT + Duration::from_secs(SEND_TIMEOUT + 5);
             let _ = tokio::time::timeout(limit, conn).await;
-            drop(slot);
+            drop((slot, peer));
         });
+    }
+}
+
+/// One of `PER_PEER` connections from an address; given back when dropped.
+struct Peer {
+    peers: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl Peer {
+    fn take(peers: &Arc<Mutex<HashMap<IpAddr, usize>>>, ip: IpAddr) -> Option<Self> {
+        let mut open = peers.lock().ok()?;
+        let n = open.entry(ip).or_default();
+        if *n >= PER_PEER {
+            return None;
+        }
+        *n += 1;
+        let peers = Arc::clone(peers);
+        Some(Self { peers, ip })
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        if let Ok(mut open) = self.peers.lock()
+            && let Some(n) = open.get_mut(&self.ip)
+        {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.ip);
+            }
+        }
     }
 }
 
@@ -907,6 +951,23 @@ mod tests {
         }
         assert_eq!(back.alerts.len(), MAX_HELD);
         assert_eq!(back.more, 3 * 2);
+    }
+
+    #[test]
+    fn one_address_holds_at_most_its_share_of_connections() {
+        let peers = Arc::new(Mutex::new(HashMap::new()));
+        let (a, b): (IpAddr, IpAddr) = ([10, 0, 0, 1].into(), [10, 0, 0, 2].into());
+        let held: Vec<_> = (0..PER_PEER)
+            .map(|_| Peer::take(&peers, a).unwrap())
+            .collect();
+        assert!(Peer::take(&peers, a).is_none());
+        assert!(Peer::take(&peers, b).is_some());
+        drop(held);
+        assert!(Peer::take(&peers, a).is_some());
+        assert!(
+            peers.lock().unwrap().is_empty(),
+            "counts go with the connections"
+        );
     }
 
     #[test]
