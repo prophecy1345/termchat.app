@@ -703,6 +703,11 @@ impl Engine {
         );
         self.know_members(g);
         if announce {
+            // ADR-084, amendment 1: our proof first, for the roster that names us.
+            if self.is_primary() {
+                let proofs = vec![self.core().identity()];
+                let _ = self.transmit(&inv.from, Body::GroupProofs { group: id, proofs });
+            }
             if let Err(e) = self.transmit(&inv.from, Body::GroupJoin { group: id }) {
                 self.note(e);
             }
@@ -2421,20 +2426,190 @@ impl Engine {
         self.data.groups[g]
             .rules_sent
             .retain(|k| members.iter().any(|m| m.ed25519 == *k));
+        let group = &self.data.groups[g];
+        let roster = group.members().to_vec();
+        let listed: Vec<Ed25519Key> = (group.invited.iter().map(|(k, _)| *k))
+            .chain(group.joins.iter().map(|(k, _)| *k))
+            .chain(group.asking.iter().copied())
+            .chain(roster.iter().map(|m| m.ed25519))
+            .collect();
+        let group = &mut self.data.groups[g];
+        group.proofs.retain(|p| listed.contains(&p.ed25519));
+        group.key_noted.retain(|p| listed.contains(&p.ed25519));
+        let proofs = self.data.groups[g].proofs.clone();
+        let (mut changed, mut differs, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
         let mut core = self.core();
         let at = core.group_index(&gid).unwrap_or(0);
         for m in members.iter().filter(|m| m.ed25519 != me) {
-            // ADR-030: a roster never changes a key we hold; that member's
-            // messages then do not read, which is safer than a planted key.
-            let _ = core.add_member(m.ed25519, m.curve25519);
+            if !roster.iter().any(|r| r.ed25519 == m.ed25519) {
+                // A linked device: its own proof is on its owner's list (ADR-030).
+                let _ = core.add_member(m.ed25519, m.curve25519);
+                continue;
+            }
+            // ADR-084: a roster key is stored only with its owner's proof;
+            // without it that member's messages do not read.
+            let proof = proofs
+                .iter()
+                .find(|p| p.ed25519 == m.ed25519 && p.curve25519 == m.curve25519);
+            match proof.map(|p| (p, core.add_proven_member(p))) {
+                Some((_, Ok(false))) => {}
+                Some((_, Ok(true))) => changed.push(m.clone()),
+                Some((p, Err(termchat_core::Error::SenderMismatch))) => {
+                    differs.push((p.clone(), m.nickname.clone()))
+                }
+                Some((_, Err(_))) => waiting.push(m.ed25519),
+                None if core.signed_curve_of(&m.ed25519) == Some(m.curve25519) => {}
+                None => waiting.push(m.ed25519),
+            }
         }
         drop(core);
+        self.data.groups[g].waiting = waiting;
+        for m in changed {
+            for group in &mut self.data.groups {
+                // Our key goes again, to their new key.
+                group.shared.retain(|k| *k != m.ed25519);
+            }
+            self.group_system(g, format!("{}'s key changed", clean(&m.nickname)));
+        }
+        for (p, nickname) in differs {
+            let nickname = clean(&nickname);
+            if !self.data.groups[g].key_noted.contains(&p) {
+                self.data.groups[g].key_noted.push(p);
+                self.group_system(
+                    g,
+                    format!("{nickname}'s key in this group differs from your contact's"),
+                );
+            }
+        }
         let since = &mut self.data.groups[g].since;
         for m in members.iter().filter(|m| m.ed25519 != me) {
             if !since.iter().any(|(k, _)| *k == m.ed25519) {
                 since.push((m.ed25519, at));
             }
         }
+    }
+
+    /// ADR-084, amendment 1: proofs from inside group `g`. Kept when they
+    /// verify and name a roster entry exactly; an admin passes new ones on.
+    fn take_proofs(&mut self, g: usize, proofs: Vec<proto::Identity>) {
+        let mut new = false;
+        for p in proofs {
+            let group = &self.data.groups[g];
+            let entry = group
+                .members()
+                .iter()
+                .any(|m| m.ed25519 == p.ed25519 && m.curve25519 == p.curve25519);
+            if !entry || group.proofs.contains(&p) || termchat_core::verify_identity(&p).is_err() {
+                continue;
+            }
+            let group = &mut self.data.groups[g];
+            group.proofs.retain(|q| q.ed25519 != p.ed25519);
+            group.proofs.push(p);
+            new = true;
+        }
+        if !new {
+            return;
+        }
+        self.know_members(g);
+        self.replay_pending_keys(g);
+        self.share_key(g);
+        if self.data.groups[g].is_admin() {
+            self.send_proofs(g);
+        }
+        self.persist();
+    }
+
+    /// ADR-084, amendment 1: proofs one to one. An admin keeps a joiner's
+    /// own, with the key it holds for them; the rest is read as in the group.
+    fn chat_proofs(&mut self, from: Ed25519Key, group: GroupId, proofs: Vec<proto::Identity>) {
+        let Some(g) = self
+            .data
+            .groups
+            .iter()
+            .position(|x| x.id == group && !x.left)
+        else {
+            return;
+        };
+        let x = &self.data.groups[g];
+        let joining = x.is_admin()
+            && !x.members().iter().any(|m| m.ed25519 == from)
+            && (x.invited.iter().any(|(k, _)| *k == from)
+                || x.joins.iter().any(|(k, _)| *k == from));
+        if !joining {
+            return self.take_proofs(g, proofs);
+        }
+        let [p] = proofs.as_slice() else {
+            return;
+        };
+        if p.ed25519 != from
+            || self.core().curve_of(&from) != Some(p.curve25519)
+            || termchat_core::verify_identity(p).is_err()
+        {
+            return;
+        }
+        let x = &mut self.data.groups[g];
+        x.proofs.retain(|q| q.ed25519 != from);
+        x.proofs.push(p.clone());
+        self.persist();
+    }
+
+    /// ADR-084, amendment 1: the proofs we hold for group `g`'s roster,
+    /// ours included, into the group.
+    fn send_proofs(&mut self, g: usize) {
+        let proofs = self.roster_proofs(g);
+        let group = &self.data.groups[g];
+        if proofs.is_empty() || group.members().len() < 2 {
+            return;
+        }
+        let gid = group.id;
+        self.send_group_body(g, Body::GroupProofs { group: gid, proofs });
+    }
+
+    /// The proofs we hold for group `g`'s roster entries, ours included.
+    pub(super) fn roster_proofs(&self, g: usize) -> Vec<proto::Identity> {
+        let own = self.is_primary().then(|| self.core().identity());
+        let group = &self.data.groups[g];
+        (group.proofs.iter().cloned())
+            .chain(own.filter(|o| !group.proofs.iter().any(|p| p.ed25519 == o.ed25519)))
+            .filter(|p| {
+                group
+                    .members()
+                    .iter()
+                    .any(|m| m.ed25519 == p.ed25519 && m.curve25519 == p.curve25519)
+            })
+            .collect()
+    }
+
+    /// A roster into group `g`, and the proofs of its members (ADR-084).
+    fn send_roster(&mut self, g: usize, roster: Roster) {
+        self.send_group_body(g, Body::GroupRoster { roster });
+        self.send_proofs(g);
+    }
+
+    /// ADR-084, amendment 1: listed without our proof, we send it into the
+    /// group, once per group per run.
+    fn offer_proof(&mut self, g: usize) {
+        let gid = self.data.groups[g].id;
+        if !self.is_primary() || self.proofs_offered.contains(&gid) {
+            return;
+        }
+        let id = self.core().identity();
+        let group = &self.data.groups[g];
+        let listed = group
+            .members()
+            .iter()
+            .any(|m| m.ed25519 == id.ed25519 && m.curve25519 == id.curve25519);
+        if !listed || group.proofs.contains(&id) || group.members().len() < 2 {
+            return;
+        }
+        self.proofs_offered.insert(gid);
+        self.send_group_body(
+            g,
+            Body::GroupProofs {
+                group: gid,
+                proofs: vec![id],
+            },
+        );
     }
 
     /// The link of group `g` is up: what the relay should know or do now.
@@ -2485,9 +2660,11 @@ impl Engine {
             }
             _ => {}
         }
+        self.know_members(g);
         self.subscribe_group(g);
         self.share_key(g);
         self.flush_group(g);
+        self.offer_proof(g);
         self.take_joins(g);
     }
 
@@ -3537,6 +3714,9 @@ impl Engine {
                 }
             }
             Body::GroupRoster { roster } if device == sender => self.take_roster(g, sender, roster),
+            Body::GroupProofs { group, proofs } if group == self.data.groups[g].id => {
+                self.take_proofs(g, proofs)
+            }
             Body::GroupAdmins { group, chain }
                 if device == sender && group == self.data.groups[g].id =>
             {
@@ -5600,7 +5780,7 @@ impl Engine {
         }
         self.persist();
         if roster.members.len() > 1 {
-            self.send_group_body(g, Body::GroupRoster { roster });
+            self.send_roster(g, roster);
         }
         Ok(())
     }
@@ -5708,7 +5888,7 @@ impl Engine {
         self.share_key(g);
         if roster.members.len() > 1 {
             self.data.groups[g].propose(before);
-            self.send_group_body(g, Body::GroupRoster { roster });
+            self.send_roster(g, roster);
         }
     }
 
@@ -5740,7 +5920,7 @@ impl Engine {
         self.know_members(g);
         // The roster again: the new devices read only from here on.
         if let Some(roster) = self.data.groups[g].roster.clone() {
-            self.send_group_body(g, Body::GroupRoster { roster });
+            self.send_roster(g, roster);
         }
         self.send_group_body(
             g,
@@ -6170,6 +6350,9 @@ impl Engine {
                 }
                 self.system(i, format!("invites you to the group \"{}\"", clean(&name)));
             }
+            Body::GroupProofs { group, proofs } if chat.is_some() => {
+                self.chat_proofs(from, group, proofs)
+            }
             Body::GroupJoin { group } if chat.is_some() => {
                 let Some(g) = self
                     .data
@@ -6472,7 +6655,7 @@ impl Engine {
         if let Some(list) = moderator_list {
             self.send_group_body(g, Body::GroupModerators { group: gid, list });
         }
-        self.send_group_body(g, Body::GroupRoster { roster });
+        self.send_roster(g, roster);
         Ok(moves)
     }
 

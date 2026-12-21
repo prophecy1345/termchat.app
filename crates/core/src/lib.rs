@@ -843,6 +843,27 @@ impl Client {
         }
     }
 
+    /// ADR-084: a group member by their own proof (`Identity.signature`).
+    /// A proven key replaces what someone else said of a member; `Ok(true)`
+    /// when it did. A peer's key never changes: `SenderMismatch`.
+    pub fn add_proven_member(&mut self, id: &Identity) -> Result<bool, Error> {
+        verify_identity(id)?;
+        let c = self.contacts.entry(id.ed25519).or_insert(Contact {
+            curve25519: id.curve25519,
+            member: true,
+            ..Default::default()
+        });
+        if c.curve25519 == id.curve25519 {
+            return Ok(false);
+        }
+        if !c.member {
+            return Err(Error::SenderMismatch);
+        }
+        c.curve25519 = id.curve25519;
+        c.sessions.clear();
+        Ok(true)
+    }
+
     /// A contact our own primary handed over (ADR-028): its word, over our
     /// own Olm channel, stands for the contact's signature.
     pub fn add_from_primary(&mut self, ed25519: Ed25519Key, curve25519: Curve25519Key) {
@@ -874,6 +895,15 @@ impl Client {
         if let Some(c) = self.contacts.get_mut(contact) {
             c.nickname = Some(nickname);
         }
+    }
+
+    /// ADR-084: a key known by its owner's signed identity, or by our own
+    /// primary's word (ADR-028), not by someone else's.
+    pub fn signed_curve_of(&self, contact: &Ed25519Key) -> Option<Curve25519Key> {
+        self.contacts
+            .get(contact)
+            .filter(|c| !c.member)
+            .map(|c| c.curve25519)
     }
 
     /// A contact's Curve25519 key, for a roster.
@@ -1234,7 +1264,8 @@ pub fn verify_devices(list: &DeviceList) -> Result<(), Error> {
     Ok(())
 }
 
-fn verify_identity(id: &Identity) -> Result<(), Error> {
+/// Whether `id` is signed by its own Ed25519 key over its Curve25519 key.
+pub fn verify_identity(id: &Identity) -> Result<(), Error> {
     verify(&id.ed25519, ID_CONTEXT, &id.curve25519, &id.signature)
 }
 

@@ -3003,9 +3003,10 @@ fn popup_pane(
                 .map(|x| {
                     // ADR-067: the shared resolver; the icon is the profile
                     // choice, never the local contact icon of a direct chat.
-                    let mut label = g
+                    let name = g
                         .display_name_of(&x.ed25519)
                         .unwrap_or_else(|| "someone".into());
+                    let mut label = name.clone();
                     if let Some(icon) = g
                         .icon_of(&x.ed25519)
                         .and_then(termchat_engine::contact_icons::ContactIcon::at)
@@ -3029,6 +3030,10 @@ fn popup_pane(
                     }
                     if m.engine.blocked_in_group(&x.ed25519) {
                         label.push_str("  blocked");
+                    }
+                    // ADR-084: not read until their own proof comes.
+                    if g.waiting.contains(&x.ed25519) {
+                        label.push_str(&format!("  waiting for {name}'s key"));
                     }
                     label.push_str(&format!("  {}", &fingerprint(&x.ed25519)[..11]));
                     for name in g.labels_of(&x.ed25519) {

@@ -234,6 +234,16 @@ Later kinds follow in this order, each specified in its ADR: `Message`,
 the device kinds of section 9 (ADR-028); `Copy` (ADR-030); and
 `Heartbeat { sent_at: u64 }` (ADR-031), which travels only directly between
 primary devices, never inside a group or a `Copy`, and never shows in a chat.
+`GroupProofs { group: [u8; 16], proofs: Vec<Identity> }` (ADR-084,
+amendment 1, `Understands` level 24) carries members' own `Identity`, each
+proving the Curve25519 key of their roster entry. 1 to 32 entries, one per
+Ed25519 key. It goes into the group after every roster an admin sends, from
+a member listed without its proof (once per run), and one to one from a
+joiner to the inviting admin next to `GroupJoin`, and from a code joiner's
+primary to its linked device next to `GroupDeviceGrant`. A reader keeps an
+entry only when its signature verifies and it matches a current roster
+entry exactly, and stores a roster member's key only with such a proof.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256

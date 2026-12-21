@@ -1924,6 +1924,17 @@ impl Chat {
                                 under.push_str(" · BLOCKED");
                             }
                             ui.label(RichText::new(under).monospace().small().color(p.dim));
+                            // ADR-084: not read until their own proof comes.
+                            if group.waiting.contains(&m.ed25519) {
+                                let who = group
+                                    .display_name_of(&m.ed25519)
+                                    .unwrap_or_else(|| "someone".into());
+                                ui.label(
+                                    RichText::new(format!("waiting for {who}'s key"))
+                                        .small()
+                                        .color(p.dim),
+                                );
+                            }
                             let names = group.labels_of(&m.ed25519).collect::<Vec<_>>();
                             if !names.is_empty() {
                                 ui.label(format!("@{}", names.join(" @")));

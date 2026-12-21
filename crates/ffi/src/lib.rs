@@ -959,6 +959,8 @@ pub struct MemberView {
     /// Their active moderation timeout ends then.
     pub muted_until: Option<u64>,
     pub me: bool,
+    /// ADR-084: their key is not proven yet, so they are not read.
+    pub waiting: bool,
 }
 
 /// ADR-067: our own profile write in one group, as the form shows it.
@@ -2685,6 +2687,7 @@ impl Account {
                         .and_then(|write| write.until)
                         .filter(|end| *end > at),
                     me: m.ed25519 == e.me(),
+                    waiting: x.waiting.contains(&m.ed25519),
                 })
                 .collect()
         })

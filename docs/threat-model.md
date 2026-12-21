@@ -157,7 +157,17 @@ that shows when someone was active, for as long as Prometheus keeps it.
   `:pack/name:` references show. A change is one group message of up to
   16 KiB, so the relay sees a size burst, the same as for a document chunk.
   Members who are not each other's contacts trust the admin's signed list
-  for who the others are, until they compare safety numbers. A new member
+  for who the others are, until they compare safety numbers. Since
+  ADR-084 an admin can no longer name a key for a member that the member
+  did not sign: a roster entry is read only with the member's own proof,
+  and otherwise the member list shows "waiting for <name>'s key". So one
+  group's admin cannot plant a key that then reads as that person in
+  another group. What remains: an admin still decides who is in the group
+  and can add accomplices; a key planted before 0.88.0 stays until the
+  member's proof arrives; a group whose admin runs an older version gets
+  no proofs, and its members who are not your contacts stay unread until
+  that admin updates; an old proof stays valid, so a stale roster can name
+  a member's earlier key (the core then notes "<name>'s key changed"). A new member
   reads nothing from before they joined; a removed one nothing after.
   With linked devices, a reader is a device, so the operator sees how many
   devices the members have. A document sent to a group is a run of

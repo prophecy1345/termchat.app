@@ -830,6 +830,8 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(p.name + if (p.me) " (you)" else "", style = Tc.mono)
                             if (p.labels.isNotEmpty()) Text(p.labels.joinToString(" ") { "@$it" }, style = Tc.small)
+                            // ADR-084: not read until their own proof comes.
+                            if (p.waiting) Text("waiting for ${p.name}'s key", style = Tc.small)
                             val blocked = !p.me && runCatching { a.blockedInGroup(g.index, p.fingerprint) }.getOrDefault(false)
                             Text(
                                 p.fingerprint.take(11) +

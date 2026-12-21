@@ -525,6 +525,17 @@ pub struct Group {
     /// lists, for the members who have no contact row here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code_lists: Vec<DeviceList>,
+    /// ADR-084: members' own proofs of their roster key, each verified and
+    /// matching a roster entry when kept; an admin also keeps joiners'.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<Identity>,
+    /// ADR-084: members whose roster key is not proven, so not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Ed25519Key>,
+    /// ADR-084, section 4: proven keys of contacts that differ from their
+    /// contact key, already noted in this group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_noted: Vec<Identity>,
     /// ADR-078, amendment 1, joiner: our device list's `no` last sent to the
     /// main admin, and when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
