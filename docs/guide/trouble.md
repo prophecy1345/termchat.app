@@ -21,6 +21,7 @@ description: "What to do when termchat.app is stuck connecting, says wrong passw
 | No sound | macOS plays a system sound; Linux needs `canberra-gtk-play` or `paplay`; otherwise the terminal bell is used, which your terminal may mute. |
 | "the relay is busy and could not add them to the group" | The relay limits how many queues one address makes, and everyone on Tor shares one budget. None of their devices got the invite; invite them again later. |
 | "could not encrypt the group message" after restoring a backup | Fixed in 0.71.1: update, and the failed messages go out again. Messages from members on 0.71.0 or older stay unreadable until their key changes: after 100 messages or a week, when they next write. |
+| "waiting for <name>'s key" in a group's member list | Since 0.88.0 each member proves their own key, and their messages read once the proof comes. It comes by itself when they and the group's admins are on 0.88.0 or newer; ask them to update. |
 | `termchat add` from a script ends with code 4 | The request goes with the next command; run any command again, or `termchat contacts`. |
 
 Something else? Open an issue at [github.com/prophecy1345/termchat.app/issues](https://github.com/prophecy1345/termchat.app/issues); for a question or an idea, start a thread in [Discussions](https://github.com/prophecy1345/termchat.app/discussions). Both are public: never paste your password, backup or invite there, and report a vulnerability privately as [SECURITY.md](https://github.com/prophecy1345/termchat.app/blob/main/SECURITY.md) says.
