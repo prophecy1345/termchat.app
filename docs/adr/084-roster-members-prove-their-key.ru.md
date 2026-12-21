@@ -1,6 +1,6 @@
 # ADR-084: участники в ростере подтверждают свой ключ Curve25519
 
-Статус: **принято** (владелец, 2026-12-21: уровень 24 в 0.88.0; «ждём ключ <имя>» только в списке участников). English version: [084-roster-members-prove-their-key.md](084-roster-members-prove-their-key.md). Опирается на [ADR-027](027-small-private-groups.ru.md) (группы), [ADR-030](030-keys-by-someones-word.ru.md) (ключи с чужих слов) и [ADR-078](078-group-join-code.ru.md) (коды вступления). Закрывает находку F-571f [ревью 2026-12-21](../security/review-2026-12-21.md).
+Статус: **реализовано в 0.88.0** (принято владельцем 2026-12-21: уровень 24 в 0.88.0; «ждём ключ <имя>» только в списке участников). English version: [084-roster-members-prove-their-key.md](084-roster-members-prove-their-key.md). Опирается на [ADR-027](027-small-private-groups.ru.md) (группы), [ADR-030](030-keys-by-someones-word.ru.md) (ключи с чужих слов) и [ADR-078](078-group-join-code.ru.md) (коды вступления). Закрывает находку F-571f [ревью 2026-12-21](../security/review-2026-12-21.md).
 
 ## Контекст
 
