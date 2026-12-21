@@ -198,8 +198,21 @@ jobs:
           name: macos-hashes-${{ startsWith(matrix.target, 'x86_64') && 'x86_64' || 'aarch64' }}-a
           path: hashes.txt
 
+  # Codex 2026-12-21 #5: nothing is signed or published unless the
+  # dependencies of this very commit pass cargo vet and cargo deny.
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-vet@0.10.2
+      - run: cargo vet --locked
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+
   # The Android app (ADR-011): signed with the release key from the secrets.
   android:
+    needs: supply-chain
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -211,21 +224,23 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "ndk;30.0.16248370" >/dev/null
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk@4.1.2 --locked
+      # Codex 2026-12-21 #6: Rust, Go and the bindings build without the
+      # secrets; only Gradle's signing step sees the key.
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" android/build-rust.sh
       - env:
           KEYSTORE_B64: ${{ secrets.TERMCHAT_KEYSTORE_B64 }}
           TERMCHAT_KEYSTORE_PASSWORD: ${{ secrets.TERMCHAT_KEYSTORE_PASSWORD }}
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          # Gone however the step ends.
+          trap 'rm -f "$RUNNER_TEMP/release.jks"' EXIT
           # A manual run without the secrets still builds, unsigned.
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export TERMCHAT_KEYSTORE="$RUNNER_TEMP/release.jks"
           fi
-          android/build-rust.sh
           # The APK for GitHub and F-Droid, the bundle for Google Play.
           (cd android && ./gradlew --no-daemon assembleRelease && ./gradlew --no-daemon bundleRelease)
-          rm -f "$RUNNER_TEMP/release.jks"
           cp android/app/build/outputs/apk/release/app-arm64-v8a-release*.apk "termchat-$GITHUB_REF_NAME-android-arm64.apk"
           cp android/app/build/outputs/bundle/release/app-release.aab "termchat-$GITHUB_REF_NAME-android.aab"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -291,7 +306,7 @@ jobs:
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\termchat.app.lnk")) { throw 'no Start menu entry' }
 
   publish:
-    needs: [build, installers, android, same-bytes]
+    needs: [build, installers, android, same-bytes, supply-chain]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
