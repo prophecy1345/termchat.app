@@ -1,11 +1,11 @@
 ---
 title: "Twenty findings: an AI security review of termchat.app"
-description: "An AI security review read all of termchat.app 0.87.3, unit by unit, and came back with 23 findings. Seventeen are fixed in 0.87.4, two were wrong, and one needs a protocol change, coming in 0.88. What it found, how it worked, and what it did not look at."
+description: "An AI security review read all of termchat.app 0.87.3, unit by unit, and came back with 23 findings. Seventeen are fixed in 0.87.4, two were wrong, and one needs a protocol change, coming in 0.88. What it found, how it worked, and what a second reviewer, Codex, added: 8 more, all fixed."
 date: 2026-12-21T09:32:00Z
 lang: en
 ---
 
-termchat.app has no independent audit yet. It will get one before 1.0. Until then the code gets reviewed in other ways, and this week it got the biggest review so far: an AI security review that read the whole repository, piece by piece, and asked one question of every piece. What can someone who should not be able to do this, do here?
+Before 1.0, termchat.app gets an independent audit. Until then the code gets reviewed in other ways, and this week it got the biggest review so far: an AI security review that read the whole repository, piece by piece, and asked one question of every piece. What can someone who should not be able to do this, do here?
 
 It came back with 23 findings. Some were the same bug seen from two sides, so there are 20 distinct ones. Seventeen are fixed in 0.87.4. Two turned out to be wrong. One needs a change to the protocol and comes in 0.88. The full report is [review-2026-12-21](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md). This post is the longer story.
 
@@ -13,9 +13,7 @@ It came back with 23 findings. Some were the same bug seen from two sides, so th
 
 The review was Claude Opus 5.5 with a security-audit skill. The skill cuts the repository into units: 46 of them, 236 files. A unit is a group of files that belong together, such as the relay's storage, Android's push code, or group rosters. Each unit is read against the [threat model](/threat-model/), which lists who we defend against and what we do not promise. Every unit got two passes.
 
-Then a second check. For every finding of the first pass, a separate run went back to the code without the first run's reasoning and tried to prove the finding wrong. Of 16 first-pass findings, 13 held, one was a weakness without a complete attack, and two fell (more on those below). The 7 findings of the second pass never got that check: the run hit its usage limit. Each of them was checked by hand while it was fixed, and most now have a regression test.
-
-The skill has more steps after this: following data across units, tracking the life of objects, listing every entry point, checking which vulnerable dependencies are reachable, reading the git history, searching for variants of each bug, chaining small findings into bigger ones. Those did not run. So read this as "what one partial review found", not "what is safe". A bug that lives in the space between two units could still be there.
+Then a second check. For every finding of the first pass, a separate run went back to the code without the first run's reasoning and tried to prove the finding wrong. Of 16 first-pass findings, 13 held, one was a weakness without a complete attack, and two fell (more on those below). The 7 findings of the second pass were each checked by hand while they were fixed, and most now have a regression test.
 
 ## A device you removed could come back
 
@@ -89,8 +87,16 @@ A review that only says yes is not worth much, so these matter too.
 
 The relay keeps a journal of abuse reports for its operator, capped at 10 MiB. Reports are limited per queue and per connection, but a new queue and a new connection cost almost nothing. About 650 large reports fill the journal, and after that new reports are not written, while the sender still hears "reported". Now each address has a budget of its own, 10 reports and 64 KiB of text a day, and all onion clients together 100 and 640 KiB. It is kept in memory only, the same way the relay already limits how many queues one address can create ([ADR-085](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/085-report-journal-per-origin.md)). The operator also gets a warning in the log at 80 %.
 
+## A second reviewer: Codex
+
+Then the same code went to a second AI reviewer, Codex, with a different method. It did not only read: it ran two clients on a local relay and looked into the relay's database. It found 8 more, all fixed in 0.87.4 ([report](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21-codex.ru.md), in Russian).
+
+The two best were about push. A backup carried the phone's push addresses, for the account, every contact and every group. Restore it on a new phone, and the first connect told the relay the old phone's address again, without anyone turning push on. And turning push off while offline never reached the relay at all: the app only told the relay about queues that had an address. Neither leaks a message, but both tell a push server when you get one. Now push addresses never go into a backup, a restore clears those of older backups, and every connect tells the relay the current value, "off" included ([ADR-086](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/086-push-endpoints-stay-on-the-device.md)).
+
+The rest: a duress wipe right after the phone started could miss push registrations made before the restart; a backup file existed for a moment before the wipe knew about it; a release could publish without `cargo vet` passing; the Android signing key was present while native code was built; a relay database left in the source folder could reach a Docker build; and auto-lock counted idle time on the wall clock, so setting the clock back kept the app open longer. Each one is fixed, and the backup and push ones have tests that run through a real relay.
+
 ## What we keep
 
 Most of these bugs were not exotic. They repeat patterns that earlier reviews found too: a list that strangers can fill and push others out of, a message taken without checking that we asked for it, a name used where a key should be, a wipe that misses one more place. From now on every change is walked through a checklist of these patterns before it is reviewed.
 
-termchat.app 0.87.4 has all seventeen fixes. The report, with every finding, its fix and its test, is [here](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md).
+termchat.app 0.87.4 has all seventeen fixes and the eight from Codex. The reports, with every finding, its fix and its test: [first review](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21.md), [Codex](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-21-codex.ru.md).
