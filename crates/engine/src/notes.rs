@@ -317,6 +317,17 @@ mod tests {
             }),
             ..Contact::default()
         });
+        // Notes go only to a device on our list; only membership counts here.
+        e.data.devices = Some(termchat_core::proto::DeviceList {
+            identity: e.me(),
+            no: 1,
+            devices: vec![termchat_core::proto::Device {
+                ed25519: id.ed25519,
+                curve25519: id.curve25519,
+                proof: [0; 64],
+            }],
+            signature: [0; 64],
+        });
         let i = e.notes().unwrap();
         e.data.contacts[i].outbox.push(Body::Delete { id: 7 });
         // The save inside `transmit` fails: encrypted, never sent.
