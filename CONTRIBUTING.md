@@ -92,6 +92,17 @@ cd android && ./gradlew assembleDebug
 For a local relay on the emulator: `adb reverse tcp:18080 tcp:18080`, then
 `ws://localhost:18080/` in the app.
 
+Gradle checks every downloaded plugin and library against the SHA-256 sums
+in `android/gradle/verification-metadata.xml`. After changing an Android
+dependency, plugin or Gradle itself, regenerate it and review the diff:
+
+```sh
+cd android && ./gradlew --write-verification-metadata sha256 assembleRelease bundleRelease assembleDebug
+```
+
+Gradle records only this machine's `aapt2` jar; keep the entry for the
+`-linux.jar` (CI and F-Droid), its sum taken from `dl.google.com`.
+
 ## Versions
 
 While termchat.app is 0.x, one version covers every part (`Cargo.toml`):
