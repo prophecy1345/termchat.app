@@ -1350,6 +1350,7 @@ impl Chat {
         let mut search = false;
         let mut search_all = false;
         let mut mute_next = false;
+        let mut resume = false;
         egui::Panel::top("chat-header")
             .frame(
                 egui::Frame::new()
@@ -1375,6 +1376,10 @@ impl Chat {
                         // ADR-038: say why its messages are not here yet.
                         if self.engine.group_connecting(g) {
                             ui.label(caps("CONNECTING…", p.warn));
+                        }
+                        // ADR-087: held after a restore; the line in the group says why.
+                        if group.restore_hold {
+                            resume = ui.button("Resume").clicked();
                         }
                         // ADR-074: with one channel the header stays as it was.
                         if self.engine.channels_offered(g) {
@@ -1445,6 +1450,9 @@ impl Chat {
         }
         if mute_next {
             self.engine.cycle_group_mute(g);
+        }
+        if resume && let Err(e) = self.engine.resume_group(g) {
+            self.status = e;
         }
     }
 

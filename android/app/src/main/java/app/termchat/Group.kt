@@ -616,6 +616,11 @@ private fun GroupHeader(m: Model, g: GroupView, channels: List<app.termchat.engi
             Text(groupState(g) + if (g.mainAdmin) " · MAIN ADMIN" else if (g.admin) " · ADMIN" else "", style = Tc.caps.copy(color = if (g.left) Tc.dim else Tc.lime))
             // ADR-038: why its messages are not here yet.
             if (g.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
+            // ADR-087: held after a restore; the line in the group says why.
+            if (g.held) Flat("Resume") {
+                runCatching { a.resumeGroup(g.index) }.onFailure { m.note = it.message ?: "$it" }
+                m.changed()
+            }
             if (offered) {
                 val here = if (channel == FORMER_CHANNELS) "Former channels" else "#" + (channels.firstOrNull { it.id == channel }?.name ?: "general")
                 val elsewhere = channels.filter { it.id != channel && !(channel == FORMER_CHANNELS && it.former) }.sumOf { it.unread.toInt() }

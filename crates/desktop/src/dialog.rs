@@ -3811,6 +3811,15 @@ impl Chat {
                      The duress password is optional: typing it on restore erases this \
                      copy instead of opening it.",
                 );
+                // ADR-087 §4: a restore of the last backup would undo these.
+                if self.engine.data.changed_since_backup {
+                    ui.label(
+                        RichText::new(
+                            "Changed since this backup: blocks or removals. Make a new backup.",
+                        )
+                        .color(p.warn),
+                    );
+                }
                 egui::Grid::new("backup").num_columns(2).show(ui, |ui| {
                     ui.label("Save to");
                     ui.add(

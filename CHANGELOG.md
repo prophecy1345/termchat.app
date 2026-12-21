@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Restoring a backup** keeps only what it can prove (ADR-087). Linked
+  devices are dropped, and contacts get a newer list of this device alone,
+  so a device removed after the backup gets nothing. Invites, group join
+  codes and introductions given before stop working. Each group waits: it is
+  read, but nothing goes out until another admin sends a newer member list or
+  you check the members and press Resume. The backup screen says when blocks
+  or removals happened since the last backup.
+
 ## 0.88.0
 
 Fixes from a third review of 0.87.4 (2026-12-21); the report is in

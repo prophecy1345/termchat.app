@@ -287,9 +287,18 @@ impl Engine {
         !self.gone && !self.removed() && !self.data.groups[g].left
     }
 
+    /// Sends wait: a move under way, or (ADR-087) a hold after a restore.
     pub(super) fn group_moving(&self, g: usize) -> bool {
         let group = &self.data.groups[g];
-        group.moving.is_some() || group.waiting_for_move
+        group.moving.is_some() || group.waiting_for_move || group.restore_hold
+    }
+
+    /// ADR-087: a group held after a restore takes nothing new to send.
+    pub(super) fn held_check(&self, g: usize) -> Result<(), String> {
+        match self.data.groups.get(g) {
+            Some(group) if group.restore_hold => Err(data::RESTORE_HOLD_LINE.to_lowercase()),
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn stop_group_writes(&mut self, g: usize, leaving: bool) {
@@ -542,6 +551,7 @@ impl Engine {
     }
 
     pub fn invite_to_group(&mut self, g: usize, i: usize) -> Result<(), String> {
+        self.held_check(g)?;
         if self.data.contacts.get(i).is_some_and(|c| c.own) {
             return Err("your own devices join your groups by themselves".into());
         }
@@ -1788,6 +1798,7 @@ impl Engine {
 
     /// Message `m` of group `g` as something to point at.
     fn group_target(&self, g: usize, m: usize) -> Result<Ref, String> {
+        self.held_check(g)?;
         let group = self.data.groups.get(g).ok_or("no such group")?;
         if group.left {
             return Err("you are not in this group any more".into());
@@ -2647,6 +2658,15 @@ impl Engine {
         self.retire_old_queues();
         if self.data.groups[g].left {
             return self.flush_group(g);
+        }
+        // ADR-087: held after a restore, the group is read and that is all:
+        // a session of ours, never shared while held, lets members' keys in.
+        if self.data.groups[g].restore_hold {
+            if self.core().group_index(&self.data.groups[g].id).is_none() {
+                self.start_group_session(g);
+            }
+            self.know_members(g);
+            return self.subscribe_group(g);
         }
         if self.data.groups[g].moving.is_some() {
             if !self.persist() {
@@ -3958,6 +3978,11 @@ impl Engine {
         });
         let no = roster.no;
         let me = self.me();
+        // ADR-087: newer than ours, from another admin, in the group: it ends a hold.
+        let newer = self.data.groups[g]
+            .roster
+            .as_ref()
+            .is_none_or(|r| r.no < no);
         let before_moderators = self.data.groups[g].moderator_keys();
         self.note_inviter(g, &roster);
         self.data.groups[g].set_roster(roster, &me);
@@ -3983,6 +4008,9 @@ impl Engine {
         if had_access && !self.group_access(g) && lost.is_none() {
             self.lose_group_access(g);
             return;
+        }
+        if newer {
+            self.release_hold(g);
         }
         if moves {
             self.move_as_main(g);
@@ -4417,7 +4445,16 @@ impl Engine {
             }
         }
         // The move first: it notes every reader in the old queue, theirs too.
-        self.start_move(g, gone);
+        // ADR-087: held, it waits for Resume and goes before any key.
+        if self.data.groups[g].restore_hold {
+            let pending = &mut self.data.groups[g].pending_removals;
+            pending.extend(gone);
+            pending.sort();
+            pending.dedup();
+        } else {
+            self.start_move(g, gone);
+        }
+        self.data.changed_since_backup = true;
         self.data.groups[g]
             .member_devices
             .retain(|(m, ..)| m != who);
@@ -4427,6 +4464,39 @@ impl Engine {
         self.group_system(g, format!("you removed {name}"));
         self.persist();
         Ok(())
+    }
+
+    /// ADR-087: the user checked the members of a group held after a
+    /// restore; it sends again, removals first.
+    pub fn resume_group(&mut self, g: usize) -> Result<(), String> {
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        if !group.restore_hold {
+            return Ok(());
+        }
+        let moving = group.moving.is_some();
+        self.release_hold(g);
+        // A move the release started has asked the relay already.
+        if moving || self.data.groups[g].moving.is_none() {
+            self.group_connected(g);
+        }
+        self.persist();
+        Ok(())
+    }
+
+    /// ADR-087: the hold ends. Whoever the restore dropped or the user
+    /// removed meanwhile leaves first, with a move, before any key goes.
+    fn release_hold(&mut self, g: usize) {
+        let me = self.me();
+        let group = &mut self.data.groups[g];
+        if !std::mem::take(&mut group.restore_hold) {
+            return;
+        }
+        let line = |m: &Msg| m.status == Status::System && m.text == data::RESTORE_HOLD_LINE;
+        group.messages.retain(|m| !line(m));
+        let gone = std::mem::take(&mut group.pending_removals);
+        if !gone.is_empty() && group.is_admin() && group.main_admin() == Some(me) {
+            self.start_move(g, gone);
+        }
     }
 
     /// Admin: the group moves to a new queue without `gone`, members or
@@ -5254,6 +5324,7 @@ impl Engine {
     /// moderator. The list is complete, signed for the exact admin list and
     /// distributed with the same roster.
     pub fn make_moderator(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        self.held_check(g)?;
         let me = self.me();
         let group = self.data.groups.get(g).ok_or("no such group")?;
         if group.left || group.main_admin() != Some(me) {
@@ -5276,6 +5347,7 @@ impl Engine {
     /// ADR-042, amendment 5: the main admin takes the role back; the member
     /// stays in the group.
     pub fn remove_moderator(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        self.held_check(g)?;
         let me = self.me();
         let group = self.data.groups.get(g).ok_or("no such group")?;
         if group.left || group.main_admin() != Some(me) {
@@ -5768,6 +5840,7 @@ impl Engine {
 
     /// The admin sets group `g`'s disappearing timer: a new roster for all.
     pub fn set_group_timer(&mut self, g: usize, expires_in: Option<u32>) -> Result<(), String> {
+        self.held_check(g)?;
         self.main_check(g)
             .map_err(|_| "only the group's main admin sets the timer")?;
         let group = &self.data.groups[g];
@@ -5809,11 +5882,13 @@ impl Engine {
         let roster_no = group.roster.as_ref().map_or(0, |r| r.no);
         // Frames still unconfirmed are dropped first, so what follows goes out.
         self.stop_group_writes(g, true);
-        if admins.len() > 1 && admins.first() == Some(&me) {
+        // ADR-087: a group held after a restore is left here alone, in silence.
+        let speak = !std::mem::take(&mut self.data.groups[g].restore_hold);
+        if speak && admins.len() > 1 && admins.first() == Some(&me) {
             // ADR-042, section 4: our word, so the next admin can take over.
             let resign = self.core().sign_resign(&gid, roster_no);
             self.send_group_body(g, Body::GroupResign { group: gid, resign });
-        } else if admins.len() > 1 && admins.contains(&me) {
+        } else if speak && admins.len() > 1 && admins.contains(&me) {
             // A helper leaves the role first: the main admin moves the group.
             self.step_down(g)?;
         }
@@ -5823,7 +5898,9 @@ impl Engine {
         self.data.groups[g].erase_registers();
         self.data.groups[g].modlog.clear();
         self.data.groups[g].modlog_dropped = 0;
-        self.send_group_body(g, Body::GroupLeave { group: gid });
+        if speak {
+            self.send_group_body(g, Body::GroupLeave { group: gid });
+        }
         // The keys go once the goodbye is out (`flush_group`).
         self.flush_group(g);
         Ok(())
@@ -5835,6 +5912,7 @@ impl Engine {
         self.evict_group_keys(g);
         let group = &mut self.data.groups[g];
         group.left = true;
+        group.restore_hold = false;
         self.erase_group_pack(g);
         self.data.groups[g].erase_registers();
         self.core().group_forget(&self.data.groups[g].id);
@@ -6076,7 +6154,10 @@ impl Engine {
             }
             let group = &mut self.data.groups[g];
             group.asking.extend(&new);
-            if let (Some((group_id, token)), None) = (group.admin, group.moving.as_ref()) {
+            // ADR-087: a held group asks the relay once it is resumed.
+            if let (Some((group_id, token)), None, false) =
+                (group.admin, group.moving.as_ref(), group.restore_hold)
+            {
                 for _ in &new {
                     self.group_send(g, ClientFrame::AddReader { group_id, token });
                 }
@@ -6455,6 +6536,8 @@ impl Engine {
                     self.lose_group_access(g);
                     return self.persist_unit();
                 }
+                // ADR-087: the main admin's move is a newer roster too.
+                self.release_hold(g);
                 self.subscribe_group(g);
                 self.after_members_left(g, &gone);
                 self.flush_group(g);
@@ -6687,6 +6770,7 @@ impl Engine {
 
     /// ADR-042: the main admin makes member `who` an admin.
     pub fn make_admin(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        self.held_check(g)?;
         self.main_check(g)?;
         let group = &self.data.groups[g];
         let mut admins = group.admin_keys();
@@ -6711,6 +6795,7 @@ impl Engine {
     /// ADR-042: the main admin takes the role from helper `who`; the group
     /// moves, so the token they knew opens nothing.
     pub fn remove_admin(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        self.held_check(g)?;
         self.main_check(g)?;
         let mut admins = self.data.groups[g].admin_keys();
         if *who == self.me() || !admins.contains(who) {
@@ -6725,6 +6810,7 @@ impl Engine {
 
     /// ADR-042: a helper leaves the role; the main admin moves the group.
     pub fn step_down(&mut self, g: usize) -> Result<(), String> {
+        self.held_check(g)?;
         let me = self.me();
         let group = self.data.groups.get(g).ok_or("no such group")?;
         let mut admins = group.admin_keys();
@@ -6747,6 +6833,7 @@ impl Engine {
         who: &Ed25519Key,
         leave: bool,
     ) -> Result<(), String> {
+        self.held_check(g)?;
         self.main_check(g)?;
         let me = self.me();
         let group = &self.data.groups[g];
@@ -8755,5 +8842,37 @@ mod tests {
             assert_eq!(change.2, 30, "{context}");
             assert_eq!(change.3, target, "{context}");
         }
+    }
+
+    /// ADR-087: a group held after a restore is released by a roster of
+    /// another admin newer than its own, never by one of the same number.
+    #[tokio::test]
+    async fn only_a_newer_roster_of_another_admin_ends_a_hold() {
+        let dir = std::env::temp_dir().join(format!("termchat-group-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = bare_engine("held", 0, &dir);
+        let admin = Client::default();
+        let gid = [9; 16];
+        let me = e.core().identity();
+        let mut members = vec![
+            roster_member(&admin.identity(), 1, "admin"),
+            roster_member(&me, 2, "me"),
+        ];
+        e.data.groups.push(Group {
+            id: gid,
+            roster: Some(signed_roster(&admin, gid, 5, members.clone())),
+            restore_hold: true,
+            ..Group::default()
+        });
+        members.push(roster_member(&Client::default().identity(), 3, "new"));
+        e.take_roster(
+            0,
+            key(&admin),
+            signed_roster(&admin, gid, 5, members.clone()),
+        );
+        assert!(e.data.groups[0].restore_hold, "the same number");
+        e.take_roster(0, key(&admin), signed_roster(&admin, gid, 6, members));
+        assert!(!e.data.groups[0].restore_hold);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

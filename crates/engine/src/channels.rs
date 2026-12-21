@@ -576,6 +576,7 @@ impl Engine {
         channel: [u8; 16],
         reply: Option<proto::Ref>,
     ) -> Result<(), String> {
+        self.held_check(g)?;
         let group = self.data.groups.get(g).ok_or("no such group")?;
         if self.group_replies_only(g, channel)
             && !reply.is_some_and(|r| super::threads::valid_reply(&group.messages, channel, r.id))

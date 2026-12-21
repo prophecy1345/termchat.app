@@ -873,7 +873,7 @@ pub fn restore_with_device(
         }
         Err(CoreError::WrongPassword) => Err("wrong password".into()),
         Err(e) => Err(e.to_string()),
-        Ok((core, key, app)) => {
+        Ok((mut core, key, app)) => {
             let mut data = Data::from_json(&app).map_err(|e| e.to_string())?;
             // Even an older backup file whose flag predates the current
             // format is, by the fact of this restore, the owner's backup.
@@ -881,6 +881,7 @@ pub fn restore_with_device(
             // ADR-086: older backups still carry endpoints; none is written
             // or told to the relay again.
             data.forget_push();
+            data.reset_after_restore(&mut core)?;
             let app = data.to_json(&[]).map_err(|e| e.to_string())?;
             // ADR-070 amendment 1: the state gets its own DEK, so the backup
             // and its password do not open what is written after the restore.
@@ -3837,6 +3838,7 @@ impl Engine {
         let Some(c) = self.data.contacts.get_mut(i).filter(|c| !c.notes && !c.ai) else {
             return;
         };
+        self.data.changed_since_backup |= on;
         c.blocked = on;
         let key = c.key;
         if on {
@@ -3875,6 +3877,7 @@ impl Engine {
         if let Some(q) = self.data.contacts[i].mine.clone() {
             self.delete_queue(&key, &q);
         }
+        self.data.changed_since_backup = true;
         self.data.contacts.remove(i);
         if let Some(slot) = slot {
             self.core_at(slot).remove_contact(&key);
@@ -5103,6 +5106,7 @@ impl Engine {
         data::write_atomic(to, &bytes).map_err(|e| e.to_string())?;
         if count_now {
             self.data.backed_up = true;
+            self.data.changed_since_backup = false;
             self.persist();
         }
         Ok(())
