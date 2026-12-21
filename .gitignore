@@ -7,3 +7,4 @@
 termchat-relay.db
 termchat-relay.db-shm
 termchat-relay.db-wal
+termchat-reports.log

@@ -1,3 +1,14 @@
 target
 fuzz/target
 .git
+# A local relay run from the checkout: its queues and report texts never
+# reach a builder (Codex 2026-12-21 #7).
+termchat-relay.db*
+termchat-reports.log
+# Local drafts and tool state, kept out of git by .git/info/exclude only.
+PLAN.md
+CLAUDE.md
+press-releases
+codex
+.delta
+.claude
