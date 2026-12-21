@@ -3,13 +3,25 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.88.0
+
+Fixes from a third review of 0.87.4 (2026-12-21); the report is in
+`docs/security/review-2026-12-21c.md`.
 
 - **Groups:** a group's admin can no longer give a member a key that member
   did not sign. Each member proves their own key, and a member whose proof
   has not come yet shows as "waiting for <name>'s key" in the member list.
   Members on older versions stay unread in a group until they update
   (ADR-084).
+- **Linked devices:** a removed device no longer gets your notes, new
+  contacts or status, and what it still sends is dropped. A contact can no
+  longer pose as your main device. A new device whose proof does not check
+  out is not added to your list.
+- **Relay addresses:** a group join answer, a device's group grant and a
+  device's queue can no longer make the app connect to an address on your
+  own machine or network.
+- **Revoking:** revoking a group join code also stops requests that used it
+  before; revoking invites also ends introductions you gave.
 
 ## 0.87.4
 

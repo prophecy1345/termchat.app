@@ -28,8 +28,8 @@ android {
         targetSdk = 37
         // Written out for F-Droid's update checker, which reads them here;
         // checked against the workspace's Cargo.toml at the end of this file.
-        versionName = "0.87.4"
-        versionCode = 8704
+        versionName = "0.88.0"
+        versionCode = 8800
         if (forPlay) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }

@@ -1,0 +1,1 @@
+Security fixes: group members prove their own keys, so an admin cannot plant one; a removed device gets nothing more; a contact cannot pose as your main device; peer relay addresses are checked everywhere; revoking a code or invites stops what they started.
