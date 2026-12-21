@@ -9,7 +9,7 @@ mod group;
 pub mod signature;
 pub mod store;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig, SessionPickle};
@@ -526,8 +526,17 @@ impl Client {
         {
             self.seen.remove(oldest);
         }
+        // Audit 2026-12-21 C3: a flood from throwaway keys pushes out its
+        // own oldest entries first, never a contact's while a stranger's is left.
         if self.seen.len() >= MAX_SEEN {
-            self.seen.remove(0);
+            let ours: HashSet<Curve25519Key> = self
+                .contacts
+                .values()
+                .filter(|c| !c.member)
+                .map(|c| c.curve25519)
+                .collect();
+            let oldest = self.seen.iter().position(|s| !ours.contains(&s.sender));
+            self.seen.remove(oldest.unwrap_or(0));
         }
         self.seen.push(Seen {
             id,
@@ -1389,14 +1398,23 @@ mod tests {
         assert_eq!(c.seen.len(), MAX_SEEN_PER_SENDER + 1);
         assert_eq!(ids(&c)[..2], ["other", "1"]);
 
-        // The list as a whole is capped too, oldest first.
+        // The list as a whole is capped too, a stranger's oldest first: a
+        // contact's entry outlives the flood.
+        c.contacts.insert(
+            [9; 32],
+            Contact {
+                curve25519: [1; 32],
+                ..Default::default()
+            },
+        );
         for n in 0..MAX_SEEN {
             let mut sender = [3; 32];
             sender[..8].copy_from_slice(&(n as u64).to_le_bytes());
             c.remember(format!("s{n}"), sender);
         }
         assert_eq!(c.seen.len(), MAX_SEEN);
-        assert_eq!(c.seen[0].id, "s0");
+        assert_eq!(ids(&c)[..2], ["1", "2"], "the contact's entries stay");
+        assert!(!ids(&c).contains(&"other".to_string()));
     }
 
     #[test]
