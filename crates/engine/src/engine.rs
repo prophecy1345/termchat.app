@@ -6030,6 +6030,44 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn own_device_kinds_need_a_listed_and_confirmed_device() {
+        let (mut e, dir) = offline("own-kinds");
+        // A device removed from our list, or never on it: own, both screens once.
+        let mut laptop = contact(5, "laptop");
+        (laptop.own, laptop.link_ok, laptop.link_theirs) = (true, true, true);
+        e.data.contacts.push(laptop);
+        let i = e.data.contacts.len() - 1;
+        e.device_body(i, false, Body::DeviceLinked { proof: [9; 64] });
+        assert!(e.data.contacts[i].link_proof.is_empty(), "linked again");
+        e.device_body(i, false, Body::OwnGroupJoin { group: [7; 16] });
+        assert!(e.data.pending_group_joins.is_empty(), "joined for us");
+        // On a new device, before our person compared the fingerprint.
+        let primary = proto::Identity {
+            ed25519: [5; 32],
+            curve25519: [6; 32],
+            signature: [0; 64],
+        };
+        e.data.primary = Some(primary.clone());
+        e.data.contacts[i].link_ok = false;
+        let before = e.data.contacts.len();
+        let planted = proto::LinkedContact {
+            identity: proto::Identity {
+                ed25519: [8; 32],
+                ..primary
+            },
+            nickname: "Alice".into(),
+            petname: None,
+            verified: true,
+            understands: 0,
+            devices: None,
+            queues: Vec::new(),
+        };
+        e.device_body(i, false, Body::LinkedContact { contact: planted });
+        assert_eq!(e.data.contacts.len(), before, "contact planted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_mention_is_the_whole_nickname_in_any_case() {
         assert!(mentions("@Ann look", "ann"));

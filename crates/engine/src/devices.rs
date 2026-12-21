@@ -473,7 +473,11 @@ impl Engine {
                 // note on top would hide it until dismissed.
                 self.data.primary = Some(identity);
             }
-            Body::DeviceLinked { proof } if own && self.is_primary() => {
+            // Audit 2026-12-21 C1: said once per link; a device removed
+            // since says it in vain, it links again only by a new code.
+            Body::DeviceLinked { proof }
+                if own && self.is_primary() && !self.data.contacts[i].link_theirs =>
+            {
                 self.data.contacts[i].link_theirs = true;
                 self.data.contacts[i].link_proof = proof.to_vec();
                 self.finish_link(i);
@@ -524,7 +528,14 @@ impl Engine {
                 };
                 self.happened.push(Happened::Notice(note.into()));
             }
-            Body::LinkedContact { contact } if own && !self.is_primary() => {
+            // Only once our person compared the fingerprint and the primary's
+            // signed list names this device (audit 2026-12-21 C1).
+            Body::LinkedContact { contact }
+                if own
+                    && !self.is_primary()
+                    && self.data.contacts[i].link_ok
+                    && self.lists(&self.me()) =>
+            {
                 if self.data.contacts[i].key
                     == self.data.primary.as_ref().map_or([0; 32], |p| p.ed25519)
                 {
@@ -554,7 +565,8 @@ impl Engine {
             Body::Devices { list, queues } if !own => self.their_devices(i, list, queues),
             Body::SiblingQueue { device, queue } if own => self.sibling_queue(i, device, queue),
             // Another device of ours joined: take our own invite, now or when it comes.
-            Body::OwnGroupJoin { group } if own => {
+            // From a device our signed list names, never a removed one.
+            Body::OwnGroupJoin { group } if own && self.lists(&self.data.contacts[i].key) => {
                 match self
                     .data
                     .group_invites
