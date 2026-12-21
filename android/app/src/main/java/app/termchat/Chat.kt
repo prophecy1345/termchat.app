@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.AiFilePreviewView
+import app.termchat.engine.Account
+import app.termchat.engine.isImage
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.maxGroupDocumentBytes
@@ -98,6 +100,20 @@ internal fun readDocument(
         out.toByteArray()
     }
     return name to bytes
+}
+
+/** An AI attachment; an image is decoded by the isolated decoder only, never
+ *  in this process (audit 2026-12-21 F-2818). Off the main thread; [bytes] is
+ *  zeroed by the decoder for an image, by the caller otherwise. */
+internal fun prepareAi(context: android.content.Context, m: Model, a: Account, index: UInt, name: String, bytes: ByteArray): AiFilePreviewView {
+    if (!isImage(bytes.copyOf(minOf(12, bytes.size)))) return a.prepareAiFile(index, name, bytes)
+    val size = bytes.size.toULong()
+    val picture = DecoderSandbox.decode(context, bytes, m.imagePixels)
+    try {
+        return a.prepareAiPicture(index, name, size, picture)
+    } finally {
+        picture.rgba.fill(0)
+    }
 }
 
 /** Writes a received document where the user picked; off the main thread. */
@@ -235,7 +251,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             val (name, bytes) = readDocument(context, uri)
             try {
                 if (c.ai) {
-                    a.prepareAiFile(index, name, bytes)
+                    prepareAi(context, m, a, index, name, bytes)
                 } else {
                     a.sendFile(index, recipient, name, bytes)
                     null
@@ -1120,6 +1136,7 @@ internal fun ContactDialog(m: Model, c: ContactView, which: String, close: () ->
 @Composable
 internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) {
     val a = m.account ?: return done()
+    val context = LocalContext.current
     val send = { to: Place ->
         runCatching { a.forward(from, at, to) }
             .onSuccess { m.note = "forwarded" }
@@ -1186,7 +1203,7 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
                                     when (val what = a.forwardData(from, at)) {
                                         is ForwardData.File -> {
                                             try {
-                                                a.prepareAiFile(c.index, what.name, what.data)
+                                                prepareAi(context, m, a, c.index, what.name, what.data)
                                             } finally {
                                                 what.data.fill(0)
                                             }

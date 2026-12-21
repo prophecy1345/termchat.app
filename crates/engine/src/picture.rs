@@ -149,7 +149,44 @@ pub struct AiImage {
 /// An AI image is newly encoded pixels only: no metadata container survives.
 pub fn prepare_ai(bytes: &[u8]) -> Result<AiImage, String> {
     let img = decode_image(bytes, AI_INPUT, AI_SIDE, MAX_PIXELS, false)?;
-    let rgba = img.into_rgba8();
+    encode_ai(img.into_rgba8())
+}
+
+/// The same from pixels the Android isolated decoder made: premultiplied
+/// RGBA, at most `MAX_SHOWN` a side. Its answer is not trusted: the size is
+/// checked here, and the pixels are only shrunk and encoded, never decoded.
+pub fn prepare_ai_pixels(mut picture: Picture) -> Result<AiImage, String> {
+    const CANNOT: &str = "this image cannot be used";
+    let (w, h) = (picture.width, picture.height);
+    if w == 0 || h == 0 || w > MAX_SHOWN || h > MAX_SHOWN {
+        return Err(CANNOT.into());
+    }
+    let mut raw = picture.take_rgba();
+    unpremultiply(&mut raw);
+    // `from_raw` checks the length against the size.
+    let Some(rgba) = image::RgbaImage::from_raw(w, h, raw) else {
+        return Err(CANNOT.into());
+    };
+    let mut img = DynamicImage::ImageRgba8(rgba);
+    if w > AI_SIDE || h > AI_SIDE {
+        img = img.thumbnail(AI_SIDE, AI_SIDE);
+    }
+    encode_ai(img.into_rgba8())
+}
+
+fn unpremultiply(raw: &mut [u8]) {
+    for px in raw.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        if a == 0 || a == 255 {
+            continue;
+        }
+        for channel in &mut px[..3] {
+            *channel = ((u32::from(*channel) * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+}
+
+fn encode_ai(rgba: image::RgbaImage) -> Result<AiImage, String> {
     let opaque = rgba.pixels().all(|p| p.0[3] == u8::MAX);
     let mut out = Vec::new();
     if opaque {
@@ -268,6 +305,34 @@ mod tests {
         let out = image::load_from_memory(&prepared.bytes).unwrap();
         assert_eq!((out.width(), out.height()), (3, 2));
         assert!(prepare_ai(&png(1, 1)[..0]).is_err());
+    }
+
+    #[test]
+    fn ai_pixels_from_the_decoder_are_checked_shrunk_and_unpremultiplied() {
+        let pic = |w: u32, h: u32, rgba: Vec<u8>| Picture {
+            width: w,
+            height: h,
+            rgba: Zeroizing::new(rgba),
+        };
+        // Half-transparent red, premultiplied as the decoder sends it.
+        let prepared = prepare_ai_pixels(pic(1, 1, vec![128, 0, 0, 128])).unwrap();
+        assert_eq!(prepared.mime, "image/png");
+        let out = image::load_from_memory(&prepared.bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(out.get_pixel(0, 0).0, [255, 0, 0, 128]);
+
+        let wide = pic(MAX_SHOWN, 10, vec![255; MAX_SHOWN as usize * 10 * 4]);
+        let prepared = prepare_ai_pixels(wide).unwrap();
+        assert_eq!(prepared.mime, "image/jpeg");
+        let out = image::load_from_memory(&prepared.bytes).unwrap();
+        assert_eq!(out.width(), AI_SIDE);
+
+        // An answer that lies about its size is refused, not trusted.
+        assert!(prepare_ai_pixels(pic(2, 2, vec![0; 12])).is_err());
+        assert!(prepare_ai_pixels(pic(0, 1, Vec::new())).is_err());
+        let big = MAX_SHOWN + 1;
+        assert!(prepare_ai_pixels(pic(big, 1, vec![0; big as usize * 4])).is_err());
     }
 
     #[test]

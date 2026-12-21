@@ -372,12 +372,7 @@ impl Engine {
                 })
     }
 
-    pub fn prepare_ai_file(
-        &mut self,
-        i: usize,
-        name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<AiFilePreview, String> {
+    fn ai_file_target(&self, i: usize, name: &str) -> Result<(Ed25519Key, String), String> {
         let c = self.writable(i)?;
         if !c.ai {
             return Err("not an AI contact".into());
@@ -388,6 +383,16 @@ impl Engine {
         }
         let name = clean(name.trim());
         termchat_proto::check_file_name(&name).map_err(|_| "this file name cannot be sent")?;
+        Ok((key, name))
+    }
+
+    pub fn prepare_ai_file(
+        &mut self,
+        i: usize,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AiFilePreview, String> {
+        let (key, name) = self.ai_file_target(i, name)?;
         let bytes = Zeroizing::new(bytes);
         if bytes.is_empty() {
             return Err("the file is empty".into());
@@ -413,6 +418,38 @@ impl Engine {
                 .map_err(|_| "only UTF-8 text files are supported".to_string())?;
             text = Some(Zeroizing::new(value.to_string()));
         }
+        self.stage_ai_file(key, name, size, text, image)
+    }
+
+    /// Audit 2026-12-21 F-2818: an image the Android isolated decoder already
+    /// turned into pixels (premultiplied RGBA); `size` is the file's size.
+    /// Nothing encoded is decoded in this process.
+    pub fn prepare_ai_picture(
+        &mut self,
+        i: usize,
+        name: &str,
+        size: usize,
+        picture: crate::picture::Picture,
+    ) -> Result<AiFilePreview, String> {
+        let (key, name) = self.ai_file_target(i, name)?;
+        if size == 0 {
+            return Err("the file is empty".into());
+        }
+        if size > crate::picture::AI_INPUT {
+            return Err("images are at most 10 MiB".into());
+        }
+        let image = crate::picture::prepare_ai_pixels(picture)?;
+        self.stage_ai_file(key, name, size as u32, None, Some(image))
+    }
+
+    fn stage_ai_file(
+        &mut self,
+        key: Ed25519Key,
+        name: String,
+        size: u32,
+        text: Option<Zeroizing<String>>,
+        image: Option<crate::picture::AiImage>,
+    ) -> Result<AiFilePreview, String> {
         let output_mime = image.as_ref().map(|i| i.mime.to_string());
         let output_size = image.as_ref().map(|i| i.bytes.len());
         let token = getrandom::u64().map_err(|e| e.to_string())?;

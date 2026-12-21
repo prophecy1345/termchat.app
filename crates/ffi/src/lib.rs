@@ -251,6 +251,41 @@ fn picture(bytes: &[u8], max_pixels: u64) -> std::result::Result<Picture, String
     })
 }
 
+/// Whether a file starting with `head` (its first 12 bytes are enough) is an
+/// image: it then goes through the isolated decoder. Decodes nothing.
+#[uniffi::export]
+pub fn is_image(head: Vec<u8>) -> bool {
+    termchat_engine::picture::is_image(&head)
+}
+
+fn ai_preview_view(
+    e: &Engine,
+    i: usize,
+    preview: termchat_engine::engine::AiFilePreview,
+) -> Result<AiFilePreviewView> {
+    let c = e
+        .data
+        .contacts
+        .get(i)
+        .ok_or_else(|| String::from("no such chat"))?;
+    let settings = e
+        .ai_settings_at(i)
+        .ok_or_else(|| String::from("no such AI contact"))?;
+    let host = Engine::validate_ai_endpoint(&settings.base_url)
+        .map(|endpoint| endpoint.host)
+        .unwrap_or_else(|_| settings.base_url.clone());
+    Ok(AiFilePreviewView {
+        token: preview.token,
+        name: preview.name,
+        size: preview.size,
+        image: preview.image,
+        output_mime: preview.output_mime,
+        output_size: preview.output_size.and_then(|n| u32::try_from(n).ok()),
+        contact: e.name(c),
+        host,
+    })
+}
+
 /// Decode-only entry point for the isolated Android decoder: no account,
 /// engine state, storage or network is touched.
 #[uniffi::export]
@@ -3434,28 +3469,35 @@ impl Account {
         let _rt = runtime().enter();
         let mut e = self.lock();
         let i = usize::try_from(index).unwrap_or(usize::MAX);
+        // Audit 2026-12-21 F-2818: images go to `prepare_ai_picture` through
+        // the isolated decoder; this process decodes none.
+        if termchat_engine::picture::is_image(&bytes) {
+            return Err(String::from("this image cannot be used").into());
+        }
         let preview = e.prepare_ai_file(i, &name, bytes)?;
-        let c = e
-            .data
-            .contacts
-            .get(i)
-            .ok_or_else(|| String::from("no such chat"))?;
-        let settings = e
-            .ai_settings_at(i)
-            .ok_or_else(|| String::from("no such AI contact"))?;
-        let host = Engine::validate_ai_endpoint(&settings.base_url)
-            .map(|endpoint| endpoint.host)
-            .unwrap_or_else(|_| settings.base_url.clone());
-        Ok(AiFilePreviewView {
-            token: preview.token,
-            name: preview.name,
-            size: preview.size,
-            image: preview.image,
-            output_mime: preview.output_mime,
-            output_size: preview.output_size.and_then(|n| u32::try_from(n).ok()),
-            contact: e.name(c),
-            host,
-        })
+        ai_preview_view(&e, i, preview)
+    }
+
+    /// An AI image that the isolated decoder turned into `picture`; `size`
+    /// is the file's size in bytes.
+    pub fn prepare_ai_picture(
+        &self,
+        index: u32,
+        name: String,
+        size: u64,
+        picture: Picture,
+    ) -> Result<AiFilePreviewView> {
+        let _rt = runtime().enter();
+        let mut e = self.lock();
+        let i = usize::try_from(index).unwrap_or(usize::MAX);
+        let picture = termchat_engine::picture::Picture {
+            width: picture.width,
+            height: picture.height,
+            rgba: zeroize::Zeroizing::new(picture.rgba),
+        };
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        let preview = e.prepare_ai_picture(i, &name, size, picture)?;
+        ai_preview_view(&e, i, preview)
     }
 
     /// Drops a prepared AI attachment not confirmed by the user.
