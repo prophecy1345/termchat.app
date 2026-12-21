@@ -125,7 +125,7 @@ impl Engine {
         let takes = |c: &&Contact| c.own && !c.left && c.understands >= NOTES_LEVEL;
         c.filter(takes)
             .map(|c| c.key)
-            .filter(|k| self.has_session(k))
+            .filter(|k| self.lists(k) && self.has_session(k))
             .collect()
     }
 

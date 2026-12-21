@@ -348,7 +348,18 @@ async fn a_removed_device_hears_so_and_contacts_stop_writing_to_it() {
         e[0].remove_device(&alice).is_err(),
         "not the primary itself"
     );
+    let level = termchat_core::proto::NOTES_LEVEL;
+    pump(&mut e, |e| {
+        e[0].data
+            .contacts
+            .iter()
+            .any(|c| c.own && c.understands >= level)
+    })
+    .await;
+    assert!(e[0].notes_reach_a_device().is_some());
     e[0].remove_device(&laptop).unwrap();
+    // Audit 2026-12-21 X-d046dd9b7f: notes stop going to a removed device.
+    assert!(e[0].notes_reach_a_device().is_none());
     pump(&mut e, |e| {
         let i = e[2].index(&alice).unwrap();
         let c = &e[2].data.contacts[i];

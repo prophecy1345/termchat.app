@@ -152,7 +152,11 @@ impl Engine {
             && !c.notes
             && !c.ai
             && !c.blocked
-            && (c.own || (c.profile.is_none() && !self.is_request(&c.key)))
+            && if c.own {
+                self.lists(&c.key)
+            } else {
+                c.profile.is_none() && !self.is_request(&c.key)
+            }
     }
 
     /// What contact `i` is owed: our current write, if they have not had

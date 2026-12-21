@@ -267,6 +267,11 @@ impl Engine {
             Ok(s) => list.signature = s,
             Err(e) => return self.note(e.to_string()),
         }
+        // Audit 2026-12-21 X-e1c3a83d2d: a bad proof would drop every device
+        // at the next start; it never gets on the list.
+        if termchat_core::verify_devices(&list).is_err() {
+            return self.note("the new device sent a bad proof: link it again");
+        }
         self.data.devices = Some(list);
         self.tell_own_devices();
         self.hand_over(i);
@@ -320,7 +325,7 @@ impl Engine {
         };
         self.data.contacts[c].handed = true;
         let own: Vec<usize> = (0..self.data.contacts.len())
-            .filter(|&d| self.data.contacts[d].own)
+            .filter(|&d| self.data.contacts[d].own && self.lists(&self.data.contacts[d].key))
             .collect();
         for d in own {
             self.data.contacts[d].outbox.push(body.clone());
@@ -547,7 +552,12 @@ impl Engine {
                 let Some(c) = self.index(&contact) else {
                     return;
                 };
-                if queue.device != from || self.data.contacts[c].own {
+                // Audit 2026-12-21: a device on our list, to a relay a peer may name.
+                if queue.device != from
+                    || self.data.contacts[c].own
+                    || !self.lists(&from)
+                    || !self.peer_addr_ok(&queue.relay_url, queue.onion_url.as_deref())
+                {
                     return;
                 }
                 let addr = Addr {
