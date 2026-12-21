@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use termchat_engine::{DeviceWrapper, Engine, Setup, Unlocked};
 
@@ -13,9 +13,14 @@ const PASSWORD: &str = "correct horse battery staple violin";
 const NEW_PASSWORD: &str = "orange notebook river lantern cloud";
 const DURESS: &str = "yellow mountain coffee stone bridge";
 
+/// Two platform keys, each a number that changes when it is made again
+/// (ADR-088): a payload opens only under the key it names, while it lives.
 struct TestDevice {
     id: u8,
     deleted: AtomicBool,
+    keys: Mutex<([Option<u8>; 2], u8)>,
+    /// Tests: `forget` keeps the key, as a platform that failed to delete it.
+    keep_old: AtomicBool,
 }
 
 impl TestDevice {
@@ -23,29 +28,54 @@ impl TestDevice {
         Arc::new(Self {
             id,
             deleted: AtomicBool::new(false),
+            keys: Mutex::new(([None; 2], 0)),
+            keep_old: AtomicBool::new(false),
         })
     }
 }
 
 impl DeviceWrapper for TestDevice {
-    fn wrap(&self, _: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        if plaintext.len() != termchat_core::store::DEVICE_SLOTS {
+    fn wrap(&self, alias: u8, _: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        use termchat_core::store::{DEVICE_PLAIN, DEVICE_SLOTS};
+        if ![DEVICE_SLOTS, DEVICE_PLAIN].contains(&plaintext.len()) {
             return Err("bad test plaintext".into());
         }
-        let mut payload = vec![0; termchat_core::store::DEVICE_PAYLOAD];
+        let mut keys = self.keys.lock().unwrap();
+        let (slots, made) = &mut *keys;
+        let key = *slots[usize::from(alias)].get_or_insert_with(|| {
+            *made += 1;
+            *made
+        });
+        let mut payload = vec![0; 12 + plaintext.len() + 16];
         payload[0] = self.id;
-        payload[1..1 + plaintext.len()].copy_from_slice(plaintext);
+        payload[1] = key;
+        payload[2..2 + plaintext.len()].copy_from_slice(plaintext);
         Ok(payload)
     }
 
-    fn unwrap(&self, _: &[u8], payload: &[u8]) -> Result<Vec<u8>, String> {
-        if payload.len() != termchat_core::store::DEVICE_PAYLOAD || payload[0] != self.id {
+    fn unwrap(&self, alias: u8, _: &[u8], payload: &[u8]) -> Result<Vec<u8>, String> {
+        let key = self.keys.lock().unwrap().0[usize::from(alias)];
+        if payload.len() < 28 || payload[0] != self.id || key != Some(payload[1]) {
             return Err("foreign test device".into());
         }
-        Ok(payload[1..1 + termchat_core::store::DEVICE_SLOTS].to_vec())
+        Ok(payload[2..2 + payload.len() - 28].to_vec())
+    }
+
+    fn fresh(&self, alias: u8) -> Result<(), String> {
+        let mut keys = self.keys.lock().unwrap();
+        keys.1 += 1;
+        keys.0[usize::from(alias)] = Some(keys.1);
+        Ok(())
+    }
+
+    fn forget(&self, alias: u8) {
+        if !self.keep_old.load(Ordering::SeqCst) {
+            self.keys.lock().unwrap().0[usize::from(alias)] = None;
+        }
     }
 
     fn delete(&self) {
+        self.keys.lock().unwrap().0 = [None; 2];
         self.deleted.store(true, Ordering::SeqCst);
     }
 }
@@ -104,7 +134,7 @@ fn backed_up(d: &Path, device: Arc<TestDevice>) -> Box<Engine> {
     );
     drop(e);
     let e = open(unlock(d, PASSWORD, device).unwrap());
-    assert_eq!(version(d), 2);
+    assert_eq!(version(d), 3);
     e
 }
 
@@ -131,10 +161,10 @@ async fn v1_stays_without_a_backup_and_migrates_after_one() {
     assert_eq!(version(&d), 1);
     drop(e);
     let e = open(unlock(&d, PASSWORD, device.clone()).unwrap());
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     assert_eq!(
         std::fs::read(device_file(&d)).unwrap().len(),
-        termchat_core::store::DEVICE_FILE
+        termchat_core::store::DEVICE_FILE_V2
     );
     drop(e);
 
@@ -154,20 +184,42 @@ async fn v1_stays_without_a_backup_and_migrates_after_one() {
     let _ = std::fs::remove_dir_all(copy);
 }
 
+/// Copies of `state` and `state.device` of `d` into `to`, as someone with
+/// write access later would put them back.
+fn copy_files(d: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::copy(state(d), state(to)).unwrap();
+    std::fs::copy(device_file(d), device_file(to)).unwrap();
+}
+
+fn put_back(copy: &Path, d: &Path) {
+    std::fs::copy(state(copy), state(d)).unwrap();
+    std::fs::copy(device_file(copy), device_file(d)).unwrap();
+}
+
+/// ADR-088: a password or duress change takes a new seal; the files from
+/// before, put back, open with neither the old password nor the new one.
 #[tokio::test]
-async fn password_and_duress_changes_rewrite_only_the_device_file() {
+async fn password_and_duress_changes_take_a_new_seal() {
     let d = dir("rekey");
+    let copy = dir("rekey-copy");
     let device = TestDevice::new(1);
     let mut e = backed_up(&d, device.clone());
-    let before = std::fs::read(state(&d)).unwrap();
+    copy_files(&d, &copy);
 
     e.change_password(PASSWORD, NEW_PASSWORD).unwrap();
-    assert_eq!(std::fs::read(state(&d)).unwrap(), before);
     e.set_duress(NEW_PASSWORD, Some(DURESS)).unwrap();
-    assert_eq!(std::fs::read(state(&d)).unwrap(), before);
     drop(e);
-
     open(unlock(&d, NEW_PASSWORD, device.clone()).unwrap());
+    let now = dir("rekey-now");
+    copy_files(&d, &now);
+    put_back(&copy, &d);
+    for password in [PASSWORD, NEW_PASSWORD] {
+        assert!(unlock(&d, password, device.clone()).is_err(), "{password}");
+    }
+    assert!(state(&d).exists(), "a refused copy wipes nothing");
+    put_back(&now, &d);
+
     assert!(matches!(
         unlock(&d, DURESS, device.clone()).unwrap(),
         Unlocked::Wiped
@@ -175,6 +227,68 @@ async fn password_and_duress_changes_rewrite_only_the_device_file() {
     assert!(!state(&d).exists());
     assert!(!device_file(&d).exists());
     assert!(device.deleted.load(Ordering::SeqCst));
+    for x in [d, copy, now] {
+        let _ = std::fs::remove_dir_all(x);
+    }
+}
+
+/// ADR-088: a block takes a new seal at the next save; the files from before
+/// it open neither by password nor by resume. If the platform kept the old
+/// key (the control), the copy would open: that key is what protects.
+#[tokio::test]
+async fn a_copy_from_before_a_block_opens_nothing() {
+    for keep_old in [false, true] {
+        let d = dir(&format!("block-{keep_old}"));
+        let copy = dir(&format!("block-copy-{keep_old}"));
+        let device = TestDevice::new(1);
+        device.keep_old.store(keep_old, Ordering::SeqCst);
+        let mut e = backed_up(&d, device.clone());
+        copy_files(&d, &copy);
+        let blob = e.resume_blob();
+        e.block_in_group([9; 32], true);
+        assert!(e.persist());
+        drop(e);
+        put_back(&copy, &d);
+        let by_password = unlock(&d, PASSWORD, device.clone()).is_ok();
+        let by_resume = Engine::unlock_with_resume(&state(&d), &blob, Some(device.clone())).is_ok();
+        assert_eq!(
+            (by_password, by_resume),
+            (keep_old, keep_old),
+            "keep_old {keep_old}"
+        );
+        for x in [d, copy] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+}
+
+/// ADR-088: a crash after the staged device file, before or after the state:
+/// the next start opens the one that fits and settles the files.
+#[tokio::test]
+async fn a_crash_between_the_device_file_and_the_state_opens() {
+    let d = dir("crash");
+    let device = TestDevice::new(1);
+    drop(backed_up(&d, device.clone()));
+    let staged = d.join("state.device.new");
+    let mut e = open(unlock(&d, PASSWORD, device.clone()).unwrap());
+    let old_device = std::fs::read(device_file(&d)).unwrap();
+    e.block_in_group([9; 32], true);
+    assert!(e.persist());
+    drop(e);
+    let after = std::fs::read(state(&d)).unwrap();
+    let new_device = std::fs::read(device_file(&d)).unwrap();
+    // After the state, before the rename: the old name still holds the old file.
+    device.keep_old.store(true, Ordering::SeqCst);
+    std::fs::write(&staged, &new_device).unwrap();
+    std::fs::write(device_file(&d), &old_device).unwrap();
+    std::fs::write(state(&d), &after).unwrap();
+    drop(open(unlock(&d, PASSWORD, device.clone()).unwrap()));
+    assert!(!staged.exists(), "the staged file took the usual name");
+    // Before the state write: the state and its device file as they were,
+    // a staged file of a seal the state never took.
+    std::fs::write(&staged, &new_device).unwrap();
+    drop(open(unlock(&d, PASSWORD, device.clone()).unwrap()));
+    assert!(!staged.exists(), "the stale staged file went");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -196,7 +310,7 @@ async fn restore_migrates_immediately_on_the_new_device() {
     )
     .unwrap();
     open(unlocked);
-    assert_eq!(version(&target), 2);
+    assert_eq!(version(&target), 3);
     assert_eq!(
         termchat_core::store::state_version(&std::fs::read(source.join("backup")).unwrap())
             .unwrap(),
@@ -236,7 +350,7 @@ async fn a_linked_device_needs_no_backup_to_migrate() {
     assert!(e.persist());
     drop(e);
     open(unlock(&d, PASSWORD, device).unwrap());
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     assert!(device_file(&d).exists());
     let _ = std::fs::remove_dir_all(d);
 }
@@ -255,7 +369,7 @@ async fn a_staged_android_backup_does_not_migrate_until_confirmed() {
     assert!(e.persist());
     drop(e);
     open(unlock(&d, PASSWORD, device).unwrap());
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -263,14 +377,21 @@ async fn a_staged_android_backup_does_not_migrate_until_confirmed() {
 struct BrokenDevice(AtomicUsize);
 
 impl DeviceWrapper for BrokenDevice {
-    fn wrap(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+    fn wrap(&self, _: u8, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err("broken".into())
     }
 
-    fn unwrap(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+    fn unwrap(&self, _: u8, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
         Err("broken".into())
     }
+
+    fn fresh(&self, _: u8) -> Result<(), String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err("broken".into())
+    }
+
+    fn forget(&self, _: u8) {}
 
     fn delete(&self) {}
 }
@@ -314,7 +435,7 @@ async fn a_lost_device_key_offers_restore_but_a_wrong_password_does_not() {
     e.backup(&d.join("backup"), PASSWORD, None).unwrap();
     drop(e);
     drop(open(unlock(&d, PASSWORD, first.clone()).unwrap()));
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     assert_eq!(unlock_error(&d, "wrong", first.clone()), "wrong password");
     assert!(!termchat_engine::device_state_lost(&state(&d), &first_dyn));
 
@@ -338,7 +459,7 @@ async fn a_lost_device_key_offers_restore_but_a_wrong_password_does_not() {
         fresh.deleted.load(Ordering::SeqCst),
         "restore starts a fresh key"
     );
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     assert!(!termchat_engine::device_state_lost(&state(&d), &fresh_dyn));
     open(unlock(&d, PASSWORD, fresh).unwrap());
     let _ = std::fs::remove_dir_all(d);
@@ -384,9 +505,9 @@ fn key_of(d: &Path, password: &str) -> termchat_core::FileKey {
             .1;
     }
     let side = std::fs::read(device_file(d)).unwrap();
-    let payload = termchat_core::store::parse_device_file(&side).unwrap();
-    let slots = &payload[1..1 + termchat_core::store::DEVICE_SLOTS];
-    termchat_core::Client::load_device(password.as_bytes(), &file, slots)
+    let (_, payload) = termchat_core::store::parse_device_file(&side).unwrap();
+    let plain = &payload[2..2 + termchat_core::store::DEVICE_PLAIN];
+    termchat_core::Client::load_device(password.as_bytes(), &file, plain)
         .unwrap()
         .1
 }
@@ -420,7 +541,7 @@ async fn a_restore_does_not_keep_the_backups_dek() {
         )
         .unwrap(),
     );
-    assert_eq!(version(&target), 2);
+    assert_eq!(version(&target), 3);
     let restored = key_of(&target, PASSWORD);
     assert!(
         !knows(&backup_key, &restored),
@@ -445,7 +566,7 @@ async fn migration_takes_a_fresh_dek_and_keeps_the_old_for_records() {
     drop(e);
     let v1 = key_of(&d, PASSWORD);
     drop(open(unlock(&d, PASSWORD, device.clone()).unwrap()));
-    assert_eq!(version(&d), 2);
+    assert_eq!(version(&d), 3);
     let v2 = key_of(&d, PASSWORD);
     assert!(!knows(&v1, &v2), "a copy from before cannot read version 2");
     assert!(knows(&v2, &v1), "older records still open");

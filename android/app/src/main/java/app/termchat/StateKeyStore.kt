@@ -24,52 +24,52 @@ import java.io.IOException
 class StateKeyStore(context: Context) : StateWrapper {
     companion object {
         private const val STORE = "AndroidKeyStore"
-        private const val ALIAS = "termchat.state.v1"
+        // ADR-088: two keys; a new seal takes the free one, the old one goes.
+        private val ALIASES = arrayOf("termchat.state.v1", "termchat.state.v1b")
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
-        private const val PLAINTEXT_BYTES = 176
-        private const val PAYLOAD_BYTES = 204
+        // The slots alone (ADR-070), or the slots and the seal (ADR-088).
+        private val PLAINTEXT_BYTES = setOf(176, 192)
     }
 
     private val lock = Any()
     private val strongBox = context.packageManager
         .hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
 
-    override fun wrap(aad: ByteArray, plaintext: ByteArray): ByteArray? {
-        if (plaintext.size != PLAINTEXT_BYTES) return null
+    override fun wrap(alias: UByte, aad: ByteArray, plaintext: ByteArray): ByteArray? {
+        val size = plaintext.size
         return try {
+            if (size !in PLAINTEXT_BYTES) return null
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, key())
+            cipher.init(Cipher.ENCRYPT_MODE, key(name(alias) ?: return null))
             cipher.updateAAD(aad)
-            val body = try {
-                cipher.doFinal(plaintext)
-            } finally {
-                plaintext.fill(0)
-            }
+            val body = cipher.doFinal(plaintext)
             val iv = cipher.iv
-            if (iv.size != IV_BYTES || body.size != PLAINTEXT_BYTES + TAG_BITS / 8) {
+            if (iv.size != IV_BYTES || body.size != size + TAG_BITS / 8) {
                 null
             } else {
                 iv + body
             }
         } catch (_: Exception) {
             null
+        } finally {
+            plaintext.fill(0)
         }
     }
 
-    override fun unwrap(aad: ByteArray, payload: ByteArray): ByteArray? {
-        if (payload.size != PAYLOAD_BYTES) return null
+    override fun unwrap(alias: UByte, aad: ByteArray, payload: ByteArray): ByteArray? {
+        if (payload.size - IV_BYTES - TAG_BITS / 8 !in PLAINTEXT_BYTES) return null
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = payload.copyOfRange(0, IV_BYTES)
             val body = payload.copyOfRange(IV_BYTES, payload.size)
             // Decryption never creates a key: a missing alias is a lost state.
-            val key = existing() ?: return null
-            cipher.init(Cipher.DECRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(TAG_BITS, iv))
+            val key = existing(name(alias) ?: return null) ?: return null
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
             cipher.updateAAD(aad)
             val plain = cipher.doFinal(body)
-            if (plain.size != PLAINTEXT_BYTES) {
+            if (plain.size !in PLAINTEXT_BYTES) {
                 plain.fill(0)
                 null
             } else {
@@ -82,20 +82,43 @@ class StateKeyStore(context: Context) : StateWrapper {
         }
     }
 
-    override fun delete() {
+    override fun fresh(alias: UByte): Boolean = try {
+        val name = name(alias) ?: throw IOException("alias")
+        synchronized(lock) {
+            store().deleteEntry(name)
+            generateKey(name, strongBox, false)
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    override fun forget(alias: UByte) {
         try {
-            store().deleteEntry(ALIAS)
+            store().deleteEntry(name(alias) ?: return)
         } catch (_: Exception) {
-            // Best effort by design: wiping the files must not depend on the provider.
+            // Best effort: the next new seal replaces this key anyway.
         }
     }
 
+    override fun delete() {
+        for (name in ALIASES) {
+            try {
+                store().deleteEntry(name)
+            } catch (_: Exception) {
+                // Best effort by design: wiping the files must not depend on the provider.
+            }
+        }
+    }
+
+    private fun name(alias: UByte): String? = ALIASES.getOrNull(alias.toInt())
+
     private fun store(): KeyStore = KeyStore.getInstance(STORE).apply { load(null) }
 
-    private fun existing(): SecretKey? =
-        (store().getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    private fun existing(name: String): SecretKey? =
+        (store().getEntry(name, null) as? KeyStore.SecretKeyEntry)?.secretKey
 
-    private fun key(): SecretKey = synchronized(lock) { existing() ?: generateKey(ALIAS, strongBox, false) }
+    private fun key(name: String): SecretKey = synchronized(lock) { existing(name) ?: generateKey(name, strongBox, false) }
 }
 
 /**
@@ -155,7 +178,9 @@ class ResumeStore(context: Context, private val file: File) {
 
     /** Encrypts and writes [blob], then zeroes it. False (and nothing kept) on any failure. */
     fun save(blob: ByteArray): Boolean = try {
-        val key = existing() ?: generateKey(ALIAS, strongBox, true)
+        // ADR-088: a new key on every save, so an older resume file opens nothing.
+        store().deleteEntry(ALIAS)
+        val key = generateKey(ALIAS, strongBox, true)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(AAD)

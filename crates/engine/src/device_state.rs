@@ -4,14 +4,23 @@
 
 use super::*;
 
-/// The platform's small AEAD wrapper for the real password slots. `wrap`
+/// The platform's small AEAD wrapper for the real password slots, with two
+/// keys, `alias` 0 and 1 (ADR-088): a new seal takes a new key under the free
+/// alias, and the old one goes once the state no longer needs it. `wrap`
 /// returns `iv | ciphertext | tag`; `unwrap` reverses it. Implementations must
 /// not put plaintext or platform exception text that may contain it into an
 /// error. Errors are deliberately undifferentiated: the caller cannot repair
 /// a missing or foreign device key.
 pub trait DeviceWrapper: Send + Sync {
-    fn wrap(&self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String>;
-    fn unwrap(&self, aad: &[u8], payload: &[u8]) -> Result<Vec<u8>, String>;
+    /// Under key `alias`, made first if it does not exist.
+    fn wrap(&self, alias: u8, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String>;
+    /// Under key `alias`; never makes one.
+    fn unwrap(&self, alias: u8, aad: &[u8], payload: &[u8]) -> Result<Vec<u8>, String>;
+    /// Replaces key `alias` with a new one.
+    fn fresh(&self, alias: u8) -> Result<(), String>;
+    /// Deletes key `alias`, best effort.
+    fn forget(&self, alias: u8);
+    /// Deletes both keys, best effort, on every wipe.
     fn delete(&self);
 }
 
@@ -19,6 +28,11 @@ pub trait DeviceWrapper: Send + Sync {
 /// same replacement rule as the historical `.tmp` name.
 pub(crate) fn device_path(state: &Path) -> PathBuf {
     state.with_extension("device")
+}
+
+/// ADR-088: the next device file, written before the state that needs it.
+fn staged_path(state: &Path) -> PathBuf {
+    state.with_extension("device.new")
 }
 
 const UNAVAILABLE: &str = "state cannot be opened on this device; restore a backup";
@@ -48,52 +62,76 @@ fn device_error() -> StateOpenError {
     StateOpenError::Message(UNAVAILABLE.into())
 }
 
-/// Reads and opens either state format. The platform wrapper is used only for
-/// version 2 and only before the unchanged ADR-003 password logic runs.
+/// An opened state: its client, key, app data and (ADR-088) the platform key
+/// alias its device file is under.
+pub(crate) type Opened = (Client, FileKey, Zeroizing<String>, u8);
+
+/// Reads and opens any state format. The platform wrapper is used only for
+/// versions 2 and 3 and only before the unchanged ADR-003 password logic runs.
 pub(crate) fn load_state(
     path: &Path,
     password: &[u8],
     device: Option<&Arc<dyn DeviceWrapper>>,
-) -> Result<(Client, FileKey, Zeroizing<String>), StateOpenError> {
+) -> Result<Opened, StateOpenError> {
     let bytes = std::fs::read(path)
         .map_err(|e| StateOpenError::Message(format!("cannot read state: {e}")))?;
-    match store::state_version(&bytes).map_err(StateOpenError::Core)? {
-        1 => Client::load(password, &bytes).map_err(StateOpenError::Core),
-        2 => {
-            let slots = device_slots(path, &bytes, device).ok_or_else(device_error)?;
-            Client::load_device(password, &bytes, &slots).map_err(StateOpenError::Core)
+    let (core, key, app) = match store::state_version(&bytes).map_err(StateOpenError::Core)? {
+        1 => Client::load(password, &bytes).map_err(StateOpenError::Core)?,
+        _ => {
+            let (plain, alias) = device_plain(path, &bytes, device).ok_or_else(device_error)?;
+            let opened = Client::load_device(password, &bytes, &plain);
+            return opened
+                .map(|(c, k, a)| (c, k, a, alias))
+                .map_err(StateOpenError::Core);
         }
-        _ => Err(StateOpenError::Core(CoreError::CorruptState)),
-    }
+    };
+    Ok((core, key, app, 0))
 }
 
-/// ADR-083: opens either format with a resume blob, no password.
+/// ADR-083: opens any format with a resume blob, no password.
 pub(crate) fn load_resume(
     path: &Path,
     blob: &[u8],
     device: Option<&Arc<dyn DeviceWrapper>>,
-) -> Result<(Client, FileKey, Zeroizing<String>), String> {
+) -> Result<Opened, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read state: {e}"))?;
-    let slots = match store::state_version(&bytes).map_err(|e| e.to_string())? {
-        2 => Some(device_slots(path, &bytes, device).ok_or(UNAVAILABLE)?),
-        _ => None,
+    let plain = match store::state_version(&bytes).map_err(|e| e.to_string())? {
+        1 => None,
+        _ => Some(device_plain(path, &bytes, device).ok_or(UNAVAILABLE)?),
     };
-    Client::load_resume(&bytes, slots.as_ref().map(|s| s.as_slice()), blob)
-        .map_err(|e| e.to_string())
+    let alias = plain.as_ref().map_or(0, |(_, a)| *a);
+    let (core, key, app) =
+        Client::load_resume(&bytes, plain.as_ref().map(|(p, _)| p.as_slice()), blob)
+            .map_err(|e| e.to_string())?;
+    Ok((core, key, app, alias))
 }
 
-/// The real slots of version-2 `bytes`, or `None` when this device cannot
-/// give them back (no wrapper, missing or foreign side file, lost key).
-fn device_slots(
+/// What the platform wrapper gives back for `bytes`, and under which key, or
+/// `None` when this device cannot (no wrapper, missing or foreign side file,
+/// lost key). ADR-088: a crash between the staged device file and the state
+/// leaves two; the one of the state's seal wins and takes the usual name, the
+/// other goes.
+fn device_plain(
     path: &Path,
     bytes: &[u8],
     device: Option<&Arc<dyn DeviceWrapper>>,
-) -> Option<Zeroizing<Vec<u8>>> {
-    let blob = std::fs::read(device_path(path)).ok()?;
-    let payload = store::parse_device_file(&blob).ok()?;
+) -> Option<(Zeroizing<Vec<u8>>, u8)> {
+    let device = device?;
     let aad = store::device_aad(bytes).ok()?;
-    let slots = Zeroizing::new(device?.unwrap(&aad, payload).ok()?);
-    (slots.len() == store::DEVICE_SLOTS).then_some(slots)
+    let (main, staged) = (device_path(path), staged_path(path));
+    let fits = |file: &Path| {
+        let blob = std::fs::read(file).ok()?;
+        let (alias, payload) = store::parse_device_file(&blob).ok()?;
+        let plain = Zeroizing::new(device.unwrap(alias, &aad, payload).ok()?);
+        store::device_fits(bytes, &plain).then_some((plain, alias))
+    };
+    if let Some(found) = fits(&main) {
+        let _ = std::fs::remove_file(&staged);
+        return Some(found);
+    }
+    let found = fits(&staged)?;
+    let _ = std::fs::rename(&staged, &main);
+    Some(found)
 }
 
 /// Version-2 state this device can no longer open whatever the password: the
@@ -101,8 +139,8 @@ fn device_slots(
 /// restore over the existing state (ADR-070 §9); a wrong password never does.
 pub fn device_state_lost(path: &Path, device: &Arc<dyn DeviceWrapper>) -> bool {
     std::fs::read(path).is_ok_and(|bytes| {
-        matches!(store::state_version(&bytes), Ok(2))
-            && device_slots(path, &bytes, Some(device)).is_none()
+        matches!(store::state_version(&bytes), Ok(2 | 3))
+            && device_plain(path, &bytes, Some(device)).is_none()
     })
 }
 
@@ -129,14 +167,39 @@ impl Engine {
 
     /// Encrypts and writes the real slots of `key`, leaving the public state
     /// untouched. For version 2 this small write is the key-change commit.
-    pub(crate) fn write_device_file(&self, key: &FileKey) -> Result<(), String> {
+    fn write_device_file(&self, key: &FileKey, alias: u8, to: &Path) -> Result<(), String> {
         let wrapper = self.device.as_ref().ok_or(WRITE_FAILED)?;
         let aad = store::device_aad_for_key(key).map_err(|_| WRITE_FAILED)?;
         let payload = wrapper
-            .wrap(&aad, store::slots(key))
+            .wrap(alias, &aad, &store::device_plaintext(key))
             .map_err(|_| WRITE_FAILED)?;
-        let blob = store::device_file(&payload).map_err(|_| WRITE_FAILED)?;
-        write_exact_atomic(&device_path(&self.path), &blob).map_err(|_| WRITE_FAILED.to_string())
+        let blob = store::device_file(alias, &payload).map_err(|_| WRITE_FAILED)?;
+        write_exact_atomic(to, &blob).map_err(|_| WRITE_FAILED.to_string())
+    }
+
+    /// ADR-088: `base` (the key, or a changed one) under a new seal and a new
+    /// platform key; a copy of the files from before opens nothing after it.
+    /// The staged device file first, then the state, then the old key goes.
+    /// Until the state is written, nothing the state needs has changed.
+    pub(crate) fn reseal(&mut self, base: FileKey) -> Result<(), String> {
+        let wrapper = self.device.clone().ok_or(WRITE_FAILED)?;
+        let staged = staged_path(&self.path);
+        // Left by a rename that failed earlier: it is the live one now.
+        if staged.exists() {
+            return Err(WRITE_FAILED.into());
+        }
+        let key = store::new_seal(&base).map_err(|e| e.to_string())?;
+        let (old, next) = (self.device_alias, 1 - self.device_alias);
+        wrapper.fresh(next).map_err(|_| WRITE_FAILED)?;
+        self.write_device_file(&key, next, &staged)?;
+        let file = self.sealed(&key)?;
+        write_exact_atomic(&self.path, &file)?;
+        self.key = key;
+        self.device_alias = next;
+        if std::fs::rename(&staged, device_path(&self.path)).is_ok() {
+            wrapper.forget(old);
+        }
+        Ok(())
     }
 
     /// Migrates once when eligible. Failure deliberately does not block the
@@ -158,12 +221,17 @@ impl Engine {
         // Amendment 1: a fresh DEK, so a version-1 copy from before cannot
         // open the version-2 body; older spool records keep their key.
         let fresh = store::fresh_dek(&self.key, password).map_err(|e| e.to_string())?;
-        let key = store::device_key(&fresh).map_err(|e| e.to_string())?;
+        let device = store::device_key(&fresh).map_err(|e| e.to_string())?;
+        let key = store::new_seal(&device).map_err(|e| e.to_string())?;
         let file = self.sealed(&key)?;
         // The side file first: before the state rename the old version-1
         // state still opens and the extra file is harmless; after it, the
         // slots it needs are already there.
-        self.write_device_file(&key)?;
+        // A new platform key: one left from an earlier state opens nothing new.
+        (self.device.as_ref().ok_or(WRITE_FAILED)?)
+            .fresh(self.device_alias)
+            .map_err(|_| WRITE_FAILED)?;
+        self.write_device_file(&key, self.device_alias, &device_path(&self.path))?;
         write_exact_atomic(&self.path, &file)?;
         self.key = key;
         Ok(())

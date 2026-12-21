@@ -3526,6 +3526,8 @@ pub fn wipe(path: &Path) -> io::Result<()> {
         path.to_path_buf(),
         path.with_extension("tmp"),
         path.with_extension("device"),
+        // ADR-088: a staged device file left by a crash.
+        path.with_extension("device.new"),
         settings,
     ];
     files.extend(tmps_of(path));

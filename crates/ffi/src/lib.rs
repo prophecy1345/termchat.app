@@ -90,27 +90,54 @@ pub trait Listener: Send + Sync {
 /// platform failure, so key bytes never travel in exception text.
 #[uniffi::export(with_foreign)]
 pub trait StateWrapper: Send + Sync {
-    /// Encrypts `plaintext` with public `aad`; returns `iv | ciphertext | tag`.
-    fn wrap(&self, aad: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>>;
-    /// Reverses `wrap`; `None` for a missing, foreign or corrupt wrapper.
-    fn unwrap(&self, aad: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>>;
-    /// Deletes the platform key, best effort, on every wipe.
+    /// Encrypts `plaintext` with public `aad` under key `alias` (0 or 1, made
+    /// first if missing); returns `iv | ciphertext | tag`.
+    fn wrap(&self, alias: u8, aad: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>>;
+    /// Reverses `wrap` under key `alias`; `None` for a missing, foreign or
+    /// corrupt wrapper. Never makes a key.
+    fn unwrap(&self, alias: u8, aad: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>>;
+    /// ADR-088: replaces key `alias` with a new one; `false` on failure.
+    fn fresh(&self, alias: u8) -> bool;
+    /// ADR-088: deletes key `alias`, best effort.
+    fn forget(&self, alias: u8);
+    /// Deletes both platform keys, best effort, on every wipe.
     fn delete(&self);
 }
 
 struct ForeignDeviceWrapper(Arc<dyn StateWrapper>);
 
 impl termchat_engine::DeviceWrapper for ForeignDeviceWrapper {
-    fn wrap(&self, aad: &[u8], plaintext: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    fn wrap(
+        &self,
+        alias: u8,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> std::result::Result<Vec<u8>, String> {
         self.0
-            .wrap(aad.to_vec(), plaintext.to_vec())
+            .wrap(alias, aad.to_vec(), plaintext.to_vec())
             .ok_or_else(|| "device wrapper failed".into())
     }
 
-    fn unwrap(&self, aad: &[u8], payload: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    fn unwrap(
+        &self,
+        alias: u8,
+        aad: &[u8],
+        payload: &[u8],
+    ) -> std::result::Result<Vec<u8>, String> {
         self.0
-            .unwrap(aad.to_vec(), payload.to_vec())
+            .unwrap(alias, aad.to_vec(), payload.to_vec())
             .ok_or_else(|| "device wrapper failed".into())
+    }
+
+    fn fresh(&self, alias: u8) -> std::result::Result<(), String> {
+        match self.0.fresh(alias) {
+            true => Ok(()),
+            false => Err("device wrapper failed".into()),
+        }
+    }
+
+    fn forget(&self, alias: u8) {
+        self.0.forget(alias);
     }
 
     fn delete(&self) {
@@ -4064,22 +4091,26 @@ mod tests {
     struct TestWrap;
 
     impl StateWrapper for TestWrap {
-        fn wrap(&self, _: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>> {
-            if plaintext.len() != termchat_core::store::DEVICE_SLOTS {
-                return None;
-            }
-            let mut payload = vec![0; termchat_core::store::DEVICE_PAYLOAD];
+        // Not cryptography: one key for both aliases, enough for the ffi path.
+        fn wrap(&self, _: u8, _: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>> {
+            let mut payload = vec![0; 12 + plaintext.len() + 16];
             payload[0] = 1;
             payload[1..1 + plaintext.len()].copy_from_slice(&plaintext);
             Some(payload)
         }
 
-        fn unwrap(&self, _: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>> {
-            if payload.len() != termchat_core::store::DEVICE_PAYLOAD || payload[0] != 1 {
+        fn unwrap(&self, _: u8, _: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>> {
+            if payload.len() < 28 || payload[0] != 1 {
                 return None;
             }
-            Some(payload[1..1 + termchat_core::store::DEVICE_SLOTS].to_vec())
+            Some(payload[1..1 + payload.len() - 28].to_vec())
         }
+
+        fn fresh(&self, _: u8) -> bool {
+            true
+        }
+
+        fn forget(&self, _: u8) {}
 
         fn delete(&self) {}
     }

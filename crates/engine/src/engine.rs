@@ -366,6 +366,10 @@ pub struct Engine {
     key: FileKey,
     /// ADR-070: the platform wrapper of the real password slots, on Android.
     device: Option<Arc<dyn DeviceWrapper>>,
+    /// ADR-088: which of the wrapper's two keys the device file is under.
+    device_alias: u8,
+    /// ADR-088: the next save takes a new seal and a new platform key.
+    reseal_due: bool,
     pub data: Data,
     /// Slot 0 is the main identity, slot `n` is `data.profiles[n - 1]` (ADR-014).
     cores: Vec<Arc<Mutex<Client>>>,
@@ -1155,9 +1159,29 @@ impl Engine {
         blob: &[u8],
         device: Option<Arc<dyn DeviceWrapper>>,
     ) -> Result<Box<Self>, String> {
-        let (core, key, app) = device_state::load_resume(path, blob, device.as_ref())?;
+        let (core, key, app, alias) = device_state::load_resume(path, blob, device.as_ref())?;
         let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-        Self::open(core, key, data, path.to_owned(), device, None, true)
+        let mut engine = Self::open(core, key, data, path.to_owned(), device, None, true)?;
+        engine.sealed_at_unlock(alias);
+        Ok(engine)
+    }
+
+    /// ADR-088: every unlock takes a new seal, so a copy of the files taken
+    /// before it opens nothing.
+    fn sealed_at_unlock(&mut self, alias: u8) {
+        self.device_alias = alias;
+        if self.device.is_some() && store::key_version(&self.key) != 1 {
+            self.reseal_due = true;
+            self.persist();
+        }
+    }
+
+    /// ADR-087, ADR-088: a block, refusal or removal. A restore of the last
+    /// backup would undo it, and so would a copy of the files: the next save
+    /// takes a new seal.
+    pub(crate) fn revoked(&mut self) {
+        self.data.changed_since_backup = true;
+        self.reseal_due = true;
     }
 
     /// ADR-083: the open state's resume blob. It opens the state without the
@@ -1188,9 +1212,9 @@ impl Engine {
                 Err("wrong password".into())
             }
             Err(e) => Err(e.text()),
-            Ok((core, key, app)) => {
+            Ok((core, key, app, alias)) => {
                 let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-                Self::open(
+                let mut engine = Self::open(
                     core,
                     key,
                     data,
@@ -1198,8 +1222,9 @@ impl Engine {
                     device,
                     Some(password),
                     online,
-                )
-                .map(Unlocked::Open)
+                )?;
+                engine.sealed_at_unlock(alias);
+                Ok(Unlocked::Open(engine))
             }
         }
     }
@@ -1274,6 +1299,8 @@ impl Engine {
             saves: 0,
             saved_at: Instant::now(),
             save_failed: false,
+            device_alias: 0,
+            reseal_due: false,
             #[cfg(test)]
             broken_disk: false,
             #[cfg(test)]
@@ -1953,9 +1980,16 @@ impl Engine {
             self.release_acks();
             return true;
         }
-        let saved = self
-            .sealed(&self.key)
-            .and_then(|bytes| data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string()));
+        // ADR-088: on failure the seal stays and the save goes on as usual.
+        let resealed = std::mem::take(&mut self.reseal_due)
+            && store::key_version(&self.key) != 1
+            && self.reseal(self.key.clone()).is_ok();
+        let saved = match resealed {
+            true => Ok(()),
+            false => self.sealed(&self.key).and_then(|bytes| {
+                data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())
+            }),
+        };
         self.save_failed = saved.is_err();
         match &saved {
             Err(e) => self.note(format!("SAVE FAILED: {e}")),
@@ -3835,10 +3869,13 @@ impl Engine {
     /// so they cannot put a byte in it; unblocking makes a new one and tells
     /// them its address (ADR-023).
     pub fn block(&mut self, i: usize, on: bool) {
-        let Some(c) = self.data.contacts.get_mut(i).filter(|c| !c.notes && !c.ai) else {
+        if !self.data.contacts.get(i).is_some_and(|c| !c.notes && !c.ai) {
             return;
-        };
-        self.data.changed_since_backup |= on;
+        }
+        if on {
+            self.revoked();
+        }
+        let c = &mut self.data.contacts[i];
         c.blocked = on;
         let key = c.key;
         if on {
@@ -3877,7 +3914,7 @@ impl Engine {
         if let Some(q) = self.data.contacts[i].mine.clone() {
             self.delete_queue(&key, &q);
         }
-        self.data.changed_since_backup = true;
+        self.revoked();
         self.data.contacts.remove(i);
         if let Some(slot) = slot {
             self.core_at(slot).remove_contact(&key);
@@ -5171,13 +5208,10 @@ impl Engine {
     /// took it: after an error the next routine save must not switch the
     /// password (audit 2026-12-06, finding 1).
     fn save_under(&mut self, key: FileKey) -> Result<(), String> {
-        // ADR-070: in version 2 the public state header and body do not
-        // change for a password/duress operation. The re-encrypted side file
-        // is the commit point; writing it atomically is enough.
-        if store::key_version(&key) == 2 {
-            self.write_device_file(&key)?;
-            self.key = key;
-            return Ok(());
+        // ADR-088: on a device-bound state a password or duress change takes
+        // a new seal, so an old device file with the old slots opens nothing.
+        if store::key_version(&key) != 1 {
+            return self.reseal(key);
         }
         let old = std::mem::replace(&mut self.key, key);
         if self.persist() {

@@ -12,6 +12,12 @@
 //! ADR-070) keeps random public placeholders there; the real slots arrive
 //! separately from the device-bound wrapper. The public header is still the
 //! body AAD, so a password change rewrites only the wrapper, not the body.
+//!
+//! Version 3 (ADR-088) is version 2 with a 16-byte seal after the header:
+//! `header | seal | nonce | body`, the body sealed with `header | seal` as
+//! AAD. The same seal sits in the device-bound wrapper next to the slots, so
+//! a body opens only with the wrapper written for it. A new seal comes with a
+//! new platform key, and a copy of the files from before opens nothing.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -22,6 +28,9 @@ use crate::Error;
 
 const FORMAT_V1: u16 = 1;
 const FORMAT_V2: u16 = 2;
+const FORMAT_V3: u16 = 3;
+/// ADR-088: random bytes binding a version-3 body to its device file.
+pub const SEAL: usize = 16;
 const SALT: usize = 16;
 const NONCE: usize = 24;
 const WRAPPED: usize = 32 + 16;
@@ -35,6 +44,13 @@ pub const DEVICE_PAYLOAD: usize = 12 + DEVICE_SLOTS + 16;
 /// ADR-070: `version u8 = 1` plus the payload. Exact, so trailing bytes are invalid.
 pub const DEVICE_FILE: usize = 1 + DEVICE_PAYLOAD;
 const DEVICE_FILE_VERSION: u8 = 1;
+/// ADR-088: what the platform wraps for version 3, the slots and the seal.
+pub const DEVICE_PLAIN: usize = DEVICE_SLOTS + SEAL;
+/// ADR-088: `iv 12 | slots and seal | tag 16`.
+pub const DEVICE_PAYLOAD_V2: usize = 12 + DEVICE_PLAIN + 16;
+/// ADR-088: `version 2 | alias | payload`; the alias names which of the two
+/// platform keys wrapped it.
+pub const DEVICE_FILE_V2: usize = 2 + DEVICE_PAYLOAD_V2;
 const DEVICE_AAD: &[u8] = b"termchat-state-device-v1";
 /// What the duress slot wraps instead of a DEK. A real DEK is random, so it never matches.
 const DURESS: [u8; 32] = *b"termchat-duress-marker-v1\0\0\0\0\0\0\0";
@@ -61,7 +77,8 @@ impl KdfParams {
 #[derive(Clone)]
 pub struct FileKey {
     /// Public header and body AAD. In version 1 it carries the real slots;
-    /// in version 2 only their random public placeholders.
+    /// in versions 2 and 3 only their random public placeholders. Version 3
+    /// ends in its seal (ADR-088).
     header: Vec<u8>,
     /// The two real password slots. In version 2 they are secret: a copy is
     /// an offline password oracle, so they must not be written to `state`.
@@ -277,8 +294,49 @@ pub fn state_version(file: &[u8]) -> Result<u16, Error> {
     }
     match u16::from_le_bytes(arr(&file[..2])) {
         v @ (FORMAT_V1 | FORMAT_V2) => Ok(v),
+        FORMAT_V3 if file.len() >= HEADER + SEAL + NONCE + 16 => Ok(FORMAT_V3),
         _ => Err(Error::CorruptState),
     }
+}
+
+/// The header with its seal: everything before the nonce.
+fn header_len(version: u16) -> usize {
+    match version {
+        FORMAT_V3 => HEADER + SEAL,
+        _ => HEADER,
+    }
+}
+
+/// ADR-088: whether `plain`, from the platform wrapper, belongs to `file`:
+/// the bare slots for version 2, the slots and this file's seal for 3.
+pub fn device_fits(file: &[u8], plain: &[u8]) -> bool {
+    match state_version(file) {
+        Ok(FORMAT_V2) => plain.len() == DEVICE_SLOTS,
+        Ok(FORMAT_V3) => {
+            plain.len() == DEVICE_PLAIN && plain[DEVICE_SLOTS..] == file[HEADER..HEADER + SEAL]
+        }
+        _ => false,
+    }
+}
+
+/// ADR-088: the same key under a new seal, as version 3. Needs no password:
+/// the DEK and the slots stay. The caller writes the device file and then the
+/// state, as for a migration.
+pub fn new_seal(key: &FileKey) -> Result<FileKey, Error> {
+    if key_version(key) == FORMAT_V1 {
+        return Err(Error::CorruptState);
+    }
+    let mut sealed = key.clone();
+    sealed.header.truncate(HEADER);
+    sealed.header[..2].copy_from_slice(&FORMAT_V3.to_le_bytes());
+    sealed.header.extend_from_slice(&random::<SEAL>()?);
+    Ok(sealed)
+}
+
+/// What the platform wrapper keeps for this key: the slots, and in version 3
+/// its seal.
+pub fn device_plaintext(key: &FileKey) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new([key.slots.as_slice(), &key.header[HEADER..]].concat())
 }
 
 /// The KDF parameters of a state file, if its header is one this version
@@ -311,19 +369,22 @@ pub fn backup_params(file: &[u8]) -> Result<KdfParams, Error> {
 
 /// ADR-070: validate the fixed-size side file and return its platform payload
 /// (`iv | ciphertext | tag`). The platform AEAD itself lives outside core.
-pub fn parse_device_file(file: &[u8]) -> Result<&[u8], Error> {
-    if file.len() != DEVICE_FILE || file.first() != Some(&DEVICE_FILE_VERSION) {
-        return Err(Error::CorruptState);
+/// Version 1 always used platform key 0; version 2 names its key (ADR-088).
+pub fn parse_device_file(file: &[u8]) -> Result<(u8, &[u8]), Error> {
+    match file {
+        [DEVICE_FILE_VERSION, payload @ ..] if file.len() == DEVICE_FILE => Ok((0, payload)),
+        [2, alias @ (0 | 1), payload @ ..] if file.len() == DEVICE_FILE_V2 => Ok((*alias, payload)),
+        _ => Err(Error::CorruptState),
     }
-    Ok(&file[1..])
 }
 
-/// ADR-070: build the fixed-size side file around a platform payload.
-pub fn device_file(payload: &[u8]) -> Result<Vec<u8>, Error> {
-    if payload.len() != DEVICE_PAYLOAD {
+/// ADR-088: build the version-2 side file around a payload of platform key
+/// `alias` (0 or 1).
+pub fn device_file(alias: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
+    if payload.len() != DEVICE_PAYLOAD_V2 || alias > 1 {
         return Err(Error::CorruptState);
     }
-    Ok([&[DEVICE_FILE_VERSION], payload].concat())
+    Ok([&[2, alias], payload].concat())
 }
 
 /// The public AAD of the device-bound wrapper for this state file.
@@ -352,7 +413,7 @@ fn open_with_slots(
         return Err(Error::CorruptState);
     }
     let params = params(file)?;
-    let (header, rest) = file.split_at(HEADER);
+    let (header, rest) = file.split_at(header_len(state_version(file)?));
     let (nonce, body) = rest.split_at(NONCE);
 
     // Derive for both slots and decrypt the body exactly once on every path
@@ -408,24 +469,23 @@ pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>
     open_with_slots(password, file, &file[SLOTS_AT..HEADER])
 }
 
-/// Open version-2 device-bound state with the real slots returned by the
-/// platform wrapper. `slots` is exactly 176 bytes; malformed input is an error.
+/// Open version-2 or version-3 device-bound state with what the platform
+/// wrapper returned (`device_fits`); malformed input is an error.
 pub fn open_device(
     password: &[u8],
     file: &[u8],
-    slots: &[u8],
+    plain: &[u8],
 ) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
-    if state_version(file)? != FORMAT_V2 {
+    if !device_fits(file, plain) {
         return Err(Error::CorruptState);
     }
-    open_with_slots(password, file, slots)
+    open_with_slots(password, file, &plain[..DEVICE_SLOTS])
 }
 
 /// Decrypt a state body with an already unlocked key. Used for migration;
 /// the header must be the one this key seals under.
 pub fn open_body(key: &FileKey, file: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-    state_version(file)?;
-    let (header, rest) = file.split_at(HEADER);
+    let (header, rest) = file.split_at(header_len(state_version(file)?));
     let (nonce, body) = rest.split_at(NONCE);
     if header != key.header {
         return Err(Error::CorruptState);
@@ -456,17 +516,19 @@ pub fn resume_blob(key: &FileKey) -> Zeroizing<Vec<u8>> {
 }
 
 /// ADR-083: opens state with a resume blob, no password and no Argon2.
-/// `slots` are the device wrapper's real slots, required for version 2.
-/// A malformed blob, or one whose DEK does not open the body, is an error.
+/// `device` is what the wrapper returned, required for versions 2 and 3;
+/// in version 3 its seal must be the file's (ADR-088). A malformed blob, or
+/// one whose DEK does not open the body, is an error.
 pub fn open_resume(
     file: &[u8],
-    slots: Option<&[u8]>,
+    device: Option<&[u8]>,
     blob: &[u8],
 ) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
-    let slots = match (state_version(file)?, slots) {
+    let version = state_version(file)?;
+    let slots = match (version, device) {
         (FORMAT_V1, _) => &file[SLOTS_AT..HEADER],
-        (_, Some(slots)) => slots,
-        (_, None) => return Err(Error::CorruptState),
+        (_, Some(plain)) if device_fits(file, plain) => &plain[..DEVICE_SLOTS],
+        _ => return Err(Error::CorruptState),
     };
     let (real, dek) = match blob {
         [real @ (0 | 1), dek @ ..] if dek.len() == 32 => (usize::from(*real), dek),
@@ -476,7 +538,7 @@ pub fn open_resume(
         return Err(Error::CorruptState);
     }
     let key = FileKey {
-        header: file[..HEADER].to_vec(),
+        header: file[..header_len(version)].to_vec(),
         slots: Zeroizing::new(slots.to_vec()),
         dek: Zeroizing::new(dek.to_vec()),
         previous: Vec::new(),
@@ -818,16 +880,79 @@ mod tests {
 
     #[test]
     fn device_file_parser_is_exact_and_never_panics() {
-        let payload = vec![7; DEVICE_PAYLOAD];
-        let file = device_file(&payload).unwrap();
-        assert_eq!(file.len(), DEVICE_FILE);
-        assert_eq!(parse_device_file(&file).unwrap(), payload.as_slice());
-        assert!(device_file(&payload[..DEVICE_PAYLOAD - 1]).is_err());
-        assert!(device_file(&[payload.as_slice(), &[0]].concat()).is_err());
-        assert!(parse_device_file(&file[..DEVICE_FILE - 1]).is_err());
+        let payload = vec![7; DEVICE_PAYLOAD_V2];
+        let file = device_file(1, &payload).unwrap();
+        assert_eq!(file.len(), DEVICE_FILE_V2);
+        assert_eq!(parse_device_file(&file).unwrap(), (1, payload.as_slice()));
+        assert!(device_file(2, &payload).is_err());
+        assert!(device_file(0, &payload[..DEVICE_PAYLOAD_V2 - 1]).is_err());
+        assert!(device_file(0, &[payload.as_slice(), &[0]].concat()).is_err());
+        assert!(parse_device_file(&file[..DEVICE_FILE_V2 - 1]).is_err());
         assert!(parse_device_file(&[file.as_slice(), &[0]].concat()).is_err());
-        let mut wrong_version = file.clone();
-        wrong_version[0] = 2;
-        assert!(parse_device_file(&wrong_version).is_err());
+        let mut wrong_alias = file.clone();
+        wrong_alias[1] = 2;
+        assert!(parse_device_file(&wrong_alias).is_err());
+        // Version 1, written before ADR-088, is platform key 0.
+        let old = [&[1][..], &[7; DEVICE_PAYLOAD]].concat();
+        assert_eq!(parse_device_file(&old).unwrap().0, 0);
+        assert!(parse_device_file(&old[..DEVICE_FILE - 1]).is_err());
+        for version in [0, 3] {
+            let mut wrong = file.clone();
+            wrong[0] = version;
+            assert!(parse_device_file(&wrong).is_err());
+        }
+        for len in 0..4 {
+            assert!(parse_device_file(&file[..len]).is_err());
+        }
+    }
+
+    /// ADR-088: a body opens only with the device file of its own seal, by
+    /// password and by resume; the seal itself is under the body's AAD.
+    #[test]
+    fn adr_088_a_seal_binds_the_body_to_its_device_file() {
+        let key = create(b"main password", FAST).unwrap();
+        let v2 = device_key(&fresh_dek(&key, b"main password").unwrap()).unwrap();
+        let first = new_seal(&v2).unwrap();
+        let second = new_seal(&first).unwrap();
+        assert!(new_seal(&key).is_err(), "version 1 has nothing to bind to");
+        let (f1, f2) = (
+            seal(&first, b"one").unwrap(),
+            seal(&second, b"two").unwrap(),
+        );
+        let (p1, p2) = (device_plaintext(&first), device_plaintext(&second));
+        assert_eq!(state_version(&f2).unwrap(), FORMAT_V3);
+        assert_eq!(p1.len(), DEVICE_PLAIN);
+        assert_eq!(device_plaintext(&v2).len(), DEVICE_SLOTS);
+        let pw = b"main password";
+        assert_eq!(open_device(pw, &f1, &p1).unwrap().1.as_slice(), b"one");
+        assert_eq!(open_device(pw, &f2, &p2).unwrap().1.as_slice(), b"two");
+        assert!(
+            open_device(pw, &f1, &p2).is_err(),
+            "an old body, a new device file"
+        );
+        assert!(
+            open_device(pw, &f2, &p1).is_err(),
+            "a new body, an old device file"
+        );
+        assert!(open_device(pw, &f2, &p2[..DEVICE_SLOTS]).is_err());
+        let blob = resume_blob(&second);
+        assert!(open_resume(&f2, Some(&p2), &blob).is_ok());
+        assert!(open_resume(&f2, Some(&p1), &blob).is_err());
+        assert!(open_resume(&f1, Some(&p2), &blob).is_err());
+        // A seal swapped in the file together with the device file's still
+        // fails: it is under the AAD.
+        let mut forged = f1.clone();
+        forged[HEADER..HEADER + SEAL].copy_from_slice(&p2[DEVICE_SLOTS..]);
+        assert!(device_fits(&forged, &p2));
+        assert!(open_device(pw, &forged, &p2).is_err());
+        // The reopened key seals the same way.
+        let (back, _) = open_device(pw, &f2, &p2).unwrap();
+        assert_eq!(
+            open_body(&back, &seal(&back, b"three").unwrap())
+                .unwrap()
+                .as_slice(),
+            b"three"
+        );
+        assert!(state_version(&f2[..HEADER + SEAL + NONCE + 15]).is_err());
     }
 }

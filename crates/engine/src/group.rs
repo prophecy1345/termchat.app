@@ -4454,7 +4454,7 @@ impl Engine {
         } else {
             self.start_move(g, gone);
         }
-        self.data.changed_since_backup = true;
+        self.revoked();
         self.data.groups[g]
             .member_devices
             .retain(|(m, ..)| m != who);
