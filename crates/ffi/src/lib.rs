@@ -923,6 +923,8 @@ pub struct GroupView {
     pub own_muted_until: Option<u64>,
     /// Its link has not reached the relay yet (ADR-038).
     pub connecting: bool,
+    /// ADR-087: restored from a backup, it sends nothing until Resume.
+    pub held: bool,
 }
 
 /// One of our devices (ADR-028), the main one first.
@@ -2407,6 +2409,7 @@ impl Account {
                 icon: known_icon(x.icon.as_deref()),
                 own_muted_until: e.group_own_muted_until(g),
                 connecting: e.group_connecting(g),
+                held: x.restore_hold,
             })
             .collect()
     }
@@ -3175,6 +3178,11 @@ impl Account {
         Ok(self.with_group(group, |e, g| e.leave_group(g))??)
     }
 
+    /// ADR-087: the members were checked; a group held after a restore sends again.
+    pub fn resume_group(&self, group: u32) -> Result<()> {
+        Ok(self.with_group(group, |e, g| e.resume_group(g))??)
+    }
+
     /// Clears group `group`'s history on this device; what is on its way stays.
     pub fn clear_group_history(&self, group: u32) -> Result<()> {
         Ok(self.with_group(group, |e, g| e.clear_group_history(g))??)
@@ -3918,7 +3926,14 @@ impl Account {
     pub fn backup_saved(&self) {
         let mut e = self.lock();
         e.data.backed_up = true;
+        e.data.changed_since_backup = false;
         e.persist();
+    }
+
+    /// ADR-087: blocks, refusals or removals since the last backup, which a
+    /// restore of it would undo; the backup screen says so.
+    pub fn changed_since_backup(&self) -> bool {
+        self.lock().data.changed_since_backup
     }
 
     /// ADR-083: opens this state without the password. Store it only under
