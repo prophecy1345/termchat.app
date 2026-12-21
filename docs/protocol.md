@@ -505,6 +505,8 @@ fingerprint as one specific person: ~2^99 tries.
 | All queues | 10 GiB (`--max-queue-gib`); past it only queues under 1 MiB take more, up to a tenth over (ADR-030 §7) |
 | Queues younger than 7 days | 2 GiB together; past it a young queue over 1 MiB takes no more (ADR-055) |
 | `Report` per connection | 10 per day |
+| `Report` per queue | 3 per day |
+| `Report` per IP, all queues | 10 and 64 KiB of text per day; all onion clients together 100 and 640 KiB (ADR-085) |
 | Full channel to an online client | the relay drops the connection; the client reconnects and gets the queue (ADR-007) |
 
 Counters live in memory only. Strangers reach only an invite queue, so there is

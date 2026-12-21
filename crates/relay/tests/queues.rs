@@ -1114,6 +1114,73 @@ async fn reports_are_limited_per_queue_across_connections() {
     let _ = std::fs::remove_file(&journal);
 }
 
+/// ADR-085: new queues and connections do not refill one address's report
+/// budget, in reports or in bytes.
+#[tokio::test]
+async fn reports_are_limited_per_address_across_queues() {
+    let journal = std::env::temp_dir().join(format!("termchat-reports-ip-{}", std::process::id()));
+    let _ = std::fs::remove_file(&journal);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    let config = Config {
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        db: None,
+        reports: Some(journal.clone()),
+        limits: Limits {
+            queues_per_ip: Rate::per(100.0, 3600.0),
+            reports_per_ip: Rate::per(4.0, 86_400.0),
+            report_bytes_per_ip: Rate::per(25.0, 86_400.0),
+            ..Limits::default()
+        },
+    };
+    tokio::spawn(termchat_relay::serve(listener, None, config));
+    // 10 bytes each: the byte budget (25) stops the third, the count (4) is not reached.
+    for text in ["0123456789", "0123456789", "0123456789", "x"] {
+        let mut w = Ws::new(&url).await;
+        let q = w.create().await;
+        w.send(ClientFrame::Report {
+            recv_id: q.recv_id,
+            token: q.token,
+            text: text.into(),
+        })
+        .await;
+        assert_eq!(w.recv().await, ServerFrame::Reported);
+    }
+    let kept = std::fs::read_to_string(&journal).unwrap_or_default();
+    assert_eq!(
+        kept.lines().count(),
+        3,
+        "two of 10 bytes, then the short one"
+    );
+    // The count stops the next, however short.
+    let mut w = Ws::new(&url).await;
+    let q = w.create().await;
+    w.send(ClientFrame::Report {
+        recv_id: q.recv_id,
+        token: q.token,
+        text: "y".into(),
+    })
+    .await;
+    assert_eq!(w.recv().await, ServerFrame::Reported);
+    let kept = std::fs::read_to_string(&journal).unwrap_or_default();
+    assert_eq!(kept.lines().count(), 4);
+    w.send(ClientFrame::Report {
+        recv_id: q.recv_id,
+        token: q.token,
+        text: "z".into(),
+    })
+    .await;
+    assert_eq!(w.recv().await, ServerFrame::Reported);
+    let kept = std::fs::read_to_string(&journal).unwrap_or_default();
+    assert_eq!(
+        kept.lines().count(),
+        4,
+        "the fifth report is past the count"
+    );
+    let _ = std::fs::remove_file(&journal);
+}
+
 /// ADR-030, §7: a relay filled up by a few large queues still takes writes
 /// to small ones, up to a tenth over its cap.
 #[tokio::test]

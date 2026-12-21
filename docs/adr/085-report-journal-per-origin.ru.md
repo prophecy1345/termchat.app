@@ -1,6 +1,6 @@
 # ADR-085: журнал жалоб считается по источнику
 
-Статус: **предложено** (2026-12-21), ждёт владельца. English version: [085-report-journal-per-origin.md](085-report-journal-per-origin.md). Дополняет [ADR-022](022-review-hardening.ru.md) §2 (журнал жалоб) и [ADR-030](030-keys-by-someones-word.ru.md) §7 (жалобы на очередь). Опирается на [ADR-006](006-abuse-and-reports.ru.md) (жалобы) и [ADR-005](005-relay-storage.ru.md) (что хранит relay). Закрывает находку F-8931 [ревью 2026-12-21](../security/review-2026-12-21.md).
+Статус: **принято** (владелец, 2026-12-21: бюджет как предложен; предупреждение на 80 %, без ротации). English version: [085-report-journal-per-origin.md](085-report-journal-per-origin.md). Дополняет [ADR-022](022-review-hardening.ru.md) §2 (журнал жалоб) и [ADR-030](030-keys-by-someones-word.ru.md) §7 (жалобы на очередь). Опирается на [ADR-006](006-abuse-and-reports.ru.md) (жалобы) и [ADR-005](005-relay-storage.ru.md) (что хранит relay). Закрывает находку F-8931 [ревью 2026-12-21](../security/review-2026-12-21.md).
 
 ## Контекст
 

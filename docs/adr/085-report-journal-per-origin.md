@@ -1,6 +1,6 @@
 # ADR-085: the report journal is charged to the origin
 
-Status: **proposed** (2026-12-21), waits for the owner. Русская версия: [085-report-journal-per-origin.ru.md](085-report-journal-per-origin.ru.md). Amends [ADR-022](022-review-hardening.md) §2 (report journal) and [ADR-030](030-keys-by-someones-word.md) §7 (reports per queue). Builds on [ADR-006](006-abuse-and-reports.md) (reports) and [ADR-005](005-relay-storage.md) (what the relay keeps). Closes finding F-8931 of the [2026-12-21 review](../security/review-2026-12-21.md).
+Status: **accepted** (owner, 2026-12-21: the budget as proposed; a warning at 80 %, no rotation). Русская версия: [085-report-journal-per-origin.ru.md](085-report-journal-per-origin.ru.md). Amends [ADR-022](022-review-hardening.md) §2 (report journal) and [ADR-030](030-keys-by-someones-word.md) §7 (reports per queue). Builds on [ADR-006](006-abuse-and-reports.md) (reports) and [ADR-005](005-relay-storage.md) (what the relay keeps). Closes finding F-8931 of the [2026-12-21 review](../security/review-2026-12-21.md).
 
 ## Context
 

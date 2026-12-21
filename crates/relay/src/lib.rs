@@ -96,6 +96,13 @@ pub struct Limits {
     /// Review 2026-11c, finding 9: a reconnect refills the connection's budget,
     /// a queue's does not.
     pub reports_per_queue: Rate,
+    /// ADR-085: reports and their text bytes from one IP, over all its
+    /// queues and connections; in memory only.
+    pub reports_per_ip: Rate,
+    pub report_bytes_per_ip: Rate,
+    /// ADR-085: the same for all onion clients together.
+    pub onion_reports: Rate,
+    pub onion_report_bytes: Rate,
 }
 
 /// Token bucket: `burst` at once, then `per_sec` on average.
@@ -167,6 +174,10 @@ impl Default for Limits {
             young_queue_bytes: 2 << 30,
             reports_per_connection: Rate::per(10.0, DAY),
             reports_per_queue: Rate::per(3.0, DAY),
+            reports_per_ip: Rate::per(10.0, DAY),
+            report_bytes_per_ip: Rate::per(64.0 * 1024.0, DAY),
+            onion_reports: Rate::per(100.0, DAY),
+            onion_report_bytes: Rate::per(640.0 * 1024.0, DAY),
         }
     }
 }
@@ -191,6 +202,14 @@ impl Limits {
         match o {
             Origin::Ip(_) => self.queues_per_ip,
             Origin::Onion => self.onion_queues,
+        }
+    }
+
+    /// ADR-085: (reports, text bytes).
+    fn reports(&self, o: Origin) -> (Rate, Rate) {
+        match o {
+            Origin::Ip(_) => (self.reports_per_ip, self.report_bytes_per_ip),
+            Origin::Onion => (self.onion_reports, self.onion_report_bytes),
         }
     }
 }
@@ -218,6 +237,7 @@ pub async fn serve_with_metrics(
         mem: HashMap::new(),
         connections: HashMap::new(),
         creations: HashMap::new(),
+        reporters: HashMap::new(),
         ingress: HashMap::new(),
         puzzles: Puzzles::default(),
         next_conn: 0,
@@ -287,6 +307,8 @@ struct Relay {
     mem: HashMap<QueueId, QueueMem>,
     connections: HashMap<Origin, usize>,
     creations: HashMap<Origin, Bucket>,
+    /// ADR-085: (reports, text bytes) per origin; forgotten once full again.
+    reporters: HashMap<Origin, (Bucket, Bucket)>,
     /// ADR-060: bytes per direct IP; forgotten once full again.
     ingress: HashMap<IpAddr, Bucket>,
     puzzles: Puzzles,
@@ -479,6 +501,12 @@ async fn cleanup(shared: Arc<Shared>) {
                 let rate = limits.queues(*origin);
                 b.refill(rate, now);
                 b.tokens < rate.burst
+            });
+            relay.reporters.retain(|origin, (n, bytes)| {
+                let (rn, rb) = limits.reports(*origin);
+                n.refill(rn, now);
+                bytes.refill(rb, now);
+                n.tokens < rn.burst || bytes.tokens < rb.burst
             });
             relay.ingress.retain(|_, b| {
                 b.refill(limits.bytes_per_ip, now);
@@ -1060,6 +1088,7 @@ fn handle(
                     .or_insert_with(|| QueueMem::new(limits, now))
                     .reports
                     .take(limits.reports_per_queue, now)
+                && reported(relay, limits, origin, text.len(), now)
                 && let Some(path) = &shared.config.reports
                 && let Err(e) = journal(path, &text)
             {
@@ -1110,8 +1139,16 @@ fn journal(path: &std::path::Path, text: &str) -> std::io::Result<()> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let line = serde_json::json!({ "at": at, "text": text });
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    // ADR-085: the operator hears before it is full.
+    if size >= MAX_JOURNAL / 10 * 8 {
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!("report journal is 80% full ({size} of {MAX_JOURNAL} bytes)");
+        }
+    }
     // ADR-022: past the cap a report's text is not kept.
-    if std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_JOURNAL) {
+    if size >= MAX_JOURNAL {
         static WARNED: AtomicBool = AtomicBool::new(false);
         if !WARNED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
@@ -1138,6 +1175,25 @@ fn new_queue(relay: &mut Relay) -> Result<ServerFrame, ErrorCode> {
         send_id,
         token,
     })
+}
+
+/// ADR-085: one more report of `len` text bytes from `origin`, if its
+/// budget allows; a report over either budget takes from neither.
+fn reported(relay: &mut Relay, limits: &Limits, origin: Origin, len: usize, now: Instant) -> bool {
+    let (rn, rb) = limits.reports(origin);
+    let (n, bytes) = relay
+        .reporters
+        .entry(origin)
+        .or_insert_with(|| (Bucket::full(rn, now), Bucket::full(rb, now)));
+    n.refill(rn, now);
+    bytes.refill(rb, now);
+    let len = len as f64;
+    if n.tokens < 1.0 || bytes.tokens < len {
+        return false;
+    }
+    n.tokens -= 1.0;
+    bytes.tokens -= len;
+    true
 }
 
 fn created(relay: &mut Relay, limits: &Limits, origin: Origin, now: Instant) -> bool {
