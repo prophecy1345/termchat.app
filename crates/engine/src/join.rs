@@ -165,7 +165,19 @@ impl Engine {
         };
         let before = self.data.group_join_codes.len();
         self.zeroize_codes(|c| c.group != id);
-        let gone = self.data.group_join_codes.len() != before;
+        // Audit 2026-12-21 X-e6c2bc9399: a request that spent the code before
+        // the revoke stops too, unless its applicant is on the roster already.
+        let roster: Vec<_> = self.data.groups[g]
+            .members()
+            .iter()
+            .map(|m| m.ed25519)
+            .collect();
+        let (lapsed, keep) = std::mem::take(&mut self.data.join_admissions)
+            .into_iter()
+            .partition(|a| a.group == id && !roster.contains(&a.applicant));
+        self.data.join_admissions = keep;
+        let gone = self.data.group_join_codes.len() != before || !lapsed.is_empty();
+        self.lapse_admissions(lapsed);
         if gone {
             self.persist();
         }
@@ -238,8 +250,16 @@ impl Engine {
             if live { keep.push(a) } else { lapsed.push(a) }
         }
         self.data.join_admissions = keep;
+        changed |= !lapsed.is_empty();
+        self.lapse_admissions(lapsed);
+        if changed {
+            self.persist();
+        }
+    }
+
+    /// Join admissions that end unanswered: the applicant leaves no trace.
+    fn lapse_admissions(&mut self, lapsed: Vec<data::JoinAdmission>) {
         for a in lapsed {
-            changed = true;
             if let Some(g) = self.data.groups.iter().position(|x| x.id == a.group) {
                 self.data.groups[g].asking.retain(|k| *k != a.applicant);
                 self.data.groups[g]
@@ -253,9 +273,6 @@ impl Engine {
                 }
             }
             self.evict_joiner(&a.applicant);
-        }
-        if changed {
-            self.persist();
         }
     }
 

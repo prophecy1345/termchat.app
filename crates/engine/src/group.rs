@@ -647,6 +647,11 @@ impl Engine {
             .get(n)
             .cloned()
             .ok_or("no such invite")?;
+        // Audit 2026-12-21: a join answer or device grant names the relay as
+        // an invite does, and is checked as one.
+        if !self.peer_addr_ok(&inv.relay_url, inv.onion_url.as_deref()) {
+            return Err("the group's relay address is not one we connect to".into());
+        }
         verify_roster(&inv.roster).map_err(|_| "the invite's roster is not signed by its admin")?;
         // ADR-042: with admin lists, the inviter and the roster's signer are
         // admins on the last one, and every admin is a member. The inviter

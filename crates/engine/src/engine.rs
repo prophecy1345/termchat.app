@@ -1872,6 +1872,9 @@ impl Engine {
     /// Every one-time invite handed out so far stops working, incognito ones too.
     pub fn revoke_invites(&mut self) -> usize {
         let mut n = std::mem::take(&mut self.data.invites.once).len();
+        // Audit 2026-12-21 X-a4c3eced0f: an introduction's code is an invite
+        // too (its code was in `once`, counted above).
+        (self.data.intros).retain(|x| !matches!(x.part, data::IntroPart::Granted { .. }));
         let waiting = self.waiting();
         for key in &waiting {
             self.retire(key);
@@ -2930,6 +2933,10 @@ impl Engine {
             if self.index(&v).is_some_and(|o| self.data.contacts[o].own) {
                 // ADR-030: only a copy that names the chat whose queue it came
                 // in; a bare one, or one for another chat, a relay moved here.
+                // A device off our list writes nothing (audit 2026-12-21).
+                if !self.lists(&v) {
+                    return self.persist();
+                }
                 match got.body {
                     Body::Copy { contact, body } if contact == k => {
                         if let Some(i) = self.index(&k) {
@@ -3161,7 +3168,7 @@ impl Engine {
                 self.happened.push(alert(false));
             }
             // ADR-046: notes come only from our own devices.
-            Body::Note { body } if self.data.contacts[i].own => {
+            Body::Note { body } if self.data.contacts[i].own && self.lists(&sender) => {
                 return self.own_note(*body, observe);
             }
             Body::Note { .. } => return self.persist(),
@@ -3230,6 +3237,9 @@ impl Engine {
             }
             // ADR-030: copies come only from our own devices, handled above.
             Body::Copy { .. } => return self.persist(),
+            // Audit 2026-12-21 X-4b504b18c8: only the message that spent our
+            // link code links; a stranger let in by an invite cannot.
+            Body::DeviceLink { .. } if known.is_some() => return self.persist(),
             // ADR-028: devices of one identity.
             body @ (Body::DeviceLink { .. }
             | Body::DeviceLinked { .. }
