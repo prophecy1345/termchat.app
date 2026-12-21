@@ -55,3 +55,19 @@ When a roster entry with a **valid** proof names a Curve25519 key that differs f
 
 1. Accept the plan, with level 24 in the next minor release (0.88.0)?
 2. "Waiting for <name>'s key" for a member without a proof: is that wording right, in the group's member list only (no banner, rule 18)?
+
+## Amendment 1 (2026-12-21, accepted by the owner): proofs in a kind of their own
+
+Section 5 does not work on the wire. Bodies are postcard, which has no optional fields: an old `GroupJoin` or roster fails to decode in the new reader (`DeserializeUnexpectedEnd`), and a roster with `proof` in each entry breaks old readers the same way. So `RosterMember` and `GroupJoin` stay as they are, and proofs travel in one new kind:
+
+- `GroupProofs { group, proofs: Vec<Identity> }`. Each entry is a signed `Identity` (`"termchat-id-v1" || curve25519`, section 1), at most `MAX_GROUP_MEMBERS`, one per Ed25519 key. It needs no admin signature: each entry proves itself.
+- **Admin.** An admin follows every roster it sends into the group with `GroupProofs` for the members whose proofs it holds. An admin that gets a valid proof it did not hold sends `GroupProofs` into the group again.
+- **Join code.** The admin keeps the signed `Identity` of `GroupJoinRequest` (unchanged from section 2).
+- **Invite to a contact.** The joiner sends `GroupProofs` with its own `Identity` to the inviter over the chat, next to `GroupJoin`. The admin keeps it only for the sender, for a group it administers, when the sender is invited, joining or listed, and only with the key the admin holds for the sender.
+- **Members listed before this change.** A member listed without a valid proof sends `GroupProofs` with its own `Identity` into the group once per group per run, when the group's link comes up. Every reader that can read it keeps it; an admin passes it on to the rest.
+- **A code joiner's linked device** (ADR-078, amendment 1) gets the group's proofs from its primary, next to the forwarded grant: it knows no member otherwise.
+- **Readers** keep a proof only when it verifies and matches a current roster entry exactly, wherever it came from: in the group or one to one. Every member keeps them, so a new main admin (ADR-042) already holds every proof; a handover carries nothing new.
+- **Levels.** Clients below 24 skip the unknown kind, in a group and in a chat (ADR-025, ADR-030 amendment 1). Groups with an admin below 24 get no proofs: their members wait for that admin to update, never take a planted key.
+- **Cost.** 96 bytes per member in each `GroupProofs` (32 members: 3 KiB, well inside one group message), one extra group message per roster.
+
+Sections 1 to 4 stand, with "`RosterMember.proof`" read as "the roster entry's proof in `GroupProofs`" and "`GroupJoin.proof`" as "the joiner's `GroupProofs`".
