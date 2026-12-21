@@ -4987,6 +4987,18 @@ impl Engine {
             .iter()
             .any(|held| *held == (sender, body.clone()))
         {
+            // Audit 2026-12-21 C4: two each, so one member cannot push out
+            // a moderator's action that waits for its list.
+            let theirs = group
+                .pending_mod
+                .iter()
+                .filter(|(s, _)| *s == sender)
+                .count();
+            if theirs >= 2
+                && let Some(oldest) = group.pending_mod.iter().position(|(s, _)| *s == sender)
+            {
+                group.pending_mod.remove(oldest);
+            }
             group.pending_mod.push((sender, body));
             while group.pending_mod.len() > 16 {
                 group.pending_mod.remove(0);
@@ -6801,6 +6813,28 @@ mod tests {
             password: "correct horse battery staple violin",
         };
         (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
+    }
+
+    #[tokio::test]
+    async fn one_member_cannot_push_out_held_moderator_actions() {
+        let (mut e, dir) = offline_engine("hold-mod");
+        e.data.groups.push(Group::default());
+        let delete = |n: u8| Body::ModDelete {
+            target: proto::Ref {
+                id: u64::from(n),
+                theirs: true,
+            },
+            author: [n; 32],
+            list_no: 5,
+        };
+        assert!(e.hold_mod(0, [1; 32], delete(1)), "a moderator's, early");
+        for n in 0..20 {
+            assert!(e.hold_mod(0, [2; 32], delete(10 + n)));
+        }
+        let held = &e.data.groups[0].pending_mod;
+        assert_eq!(held.len(), 3);
+        assert_eq!(held[0], ([1; 32], delete(1)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn member(byte: u8) -> RosterMember {

@@ -584,8 +584,23 @@ fn addr_ok(relay_url: &str, onion_url: Option<&str>) -> bool {
     relay_url_ok(relay_url) && onion_url.is_none_or(onion_url_ok)
 }
 
+/// This machine by its address: all of 127/8, `::1`, the unspecified and
+/// IPv4-mapped forms, and `localhost` with its subdomains (audit 2026-12-21 C4).
+/// shortcut: a DNS name that resolves here still passes; check the resolved address at connect if one shows up.
 fn loopback(url: &str) -> bool {
-    ws_host(url).is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1"))
+    let Some(host) = ws_host(url) else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    let ip = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => v6.to_ipv4_mapped().map_or(v6.into(), Into::into),
+        Ok(ip) => ip,
+        Err(_) => return false,
+    };
+    ip.is_loopback() || ip.is_unspecified()
 }
 
 impl Engine {
@@ -2385,16 +2400,15 @@ impl Engine {
                 token,
             } => {
                 // Any waiting owner can take it: a queue is not bound to one.
-                let owner = match self.links.get_mut(link) {
-                    Some(l) => {
-                        l.create_wait = CREATE_WAIT;
-                        match (l.creating.is_empty(), l.refused.is_empty()) {
-                            (false, _) => l.creating.remove(0),
-                            (true, false) => l.refused.remove(0),
-                            (true, true) => who,
-                        }
-                    }
-                    None => who,
+                // Audit 2026-12-21 C4: a queue nobody here asked for is not ours.
+                let Some(l) = self.links.get_mut(link) else {
+                    return;
+                };
+                l.create_wait = CREATE_WAIT;
+                let owner = match (l.creating.is_empty(), l.refused.is_empty()) {
+                    (false, _) => l.creating.remove(0),
+                    (true, false) => l.refused.remove(0),
+                    (true, true) => return,
                 };
                 let q = Queue {
                     relay_url: link.relay.clone(),
@@ -6066,6 +6080,48 @@ mod tests {
         e.device_body(i, false, Body::LinkedContact { contact: planted });
         assert_eq!(e.data.contacts.len(), before, "contact planted");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_queue_nobody_asked_for_is_not_taken() {
+        let (mut e, dir) = offline("unasked-queue");
+        e.data.push_person(contact(1, "Alice"));
+        let key = e.data.contacts[0].key;
+        let link = Link {
+            who: key,
+            relay: "wss://elsewhere.example/".into(),
+        };
+        let created = ServerFrame::QueueCreated {
+            recv_id: [1; 16],
+            send_id: [2; 16],
+            token: [3; 32],
+        };
+        e.on_frame(&link, created, &mut |_, _| {});
+        assert!(e.data.contacts[0].mine.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_machine_is_known_by_any_of_its_names() {
+        for url in [
+            "wss://localhost/",
+            "wss://LocalHost./",
+            "wss://a.localhost/",
+            "wss://127.0.0.2:443/",
+            "wss://0.0.0.0/",
+            "wss://[::1]/",
+            "wss://[::]/",
+            "wss://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(loopback(url), "{url}");
+        }
+        for url in [
+            "wss://relay.termchat.app/",
+            "wss://10.0.0.1/",
+            "wss://[2001:db8::1]/",
+        ] {
+            assert!(!loopback(url), "{url}");
+        }
     }
 
     #[test]

@@ -12,6 +12,10 @@ fn cache() -> &'static Mutex<HashMap<u64, Option<i32>>> {
 /// The local offset east of UTC in minutes at `ts`, or `None` when the
 /// platform command cannot say. The command runs without a shell.
 pub fn utc_offset_at(ts: u64) -> Option<i32> {
+    // Audit 2026-12-21 C4: offsets change on quarter hours, so the command
+    // sees, and the cache keeps, only the quarter hour: a peer's exact times
+    // neither start a process each nor show in another user's process list.
+    let ts = ts / 900 * 900;
     if let Some(hit) = cache().lock().ok()?.get(&ts) {
         return *hit;
     }
