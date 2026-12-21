@@ -2,7 +2,7 @@
 //! check it, and each device talks over sessions of its own.
 #![allow(clippy::unwrap_used)] // test-only file
 
-use termchat_core::proto::{Body, Device, DeviceList};
+use termchat_core::proto::{Body, Device, DeviceList, Identity};
 use termchat_core::{Client, Error, verify_devices};
 
 fn text(s: &str) -> Body {
@@ -210,4 +210,53 @@ fn a_device_on_a_list_must_have_signed_itself() {
     let elsewhere = device_of(&laptop, &victor.identity().ed25519);
     let list = sign(vec![device_of(&phone, &me), elsewhere]);
     assert_eq!(verify_devices(&list), Err(Error::BadSignature));
+}
+
+/// ADR-084: only a member's own proof stores its key; a proven key replaces
+/// a member entry, never a peer's key.
+#[test]
+fn a_proven_member_key_replaces_a_member_entry_but_not_a_peer() {
+    let mut me = Client::default();
+    let bob = Client::default();
+    let mallory = Client::default();
+    let b = bob.identity();
+    let m = mallory.identity();
+    let forged = [
+        // Mallory's key under Bob's name, with Mallory's signature.
+        Identity {
+            ed25519: b.ed25519,
+            ..m.clone()
+        },
+        // Mallory's key under Bob's name, with Bob's signature over his own.
+        Identity {
+            curve25519: m.curve25519,
+            ..b.clone()
+        },
+        Identity {
+            signature: [0; 64],
+            ..b.clone()
+        },
+        Identity {
+            signature: {
+                let mut s = b.signature;
+                s[0] ^= 1;
+                s
+            },
+            ..b.clone()
+        },
+    ];
+    for f in &forged {
+        assert!(me.add_proven_member(f).is_err());
+        assert_eq!(me.curve_of(&b.ed25519), None);
+    }
+    // A planted member entry from before ADR-084 yields to Bob's proof.
+    me.add_member(b.ed25519, m.curve25519).unwrap();
+    assert_eq!(me.add_proven_member(&b), Ok(true));
+    assert_eq!(me.curve_of(&b.ed25519), Some(b.curve25519));
+    assert_eq!(me.add_proven_member(&b), Ok(false));
+    // A peer (here by our primary's word) keeps its key against a proof.
+    let mut peer = Client::default();
+    peer.add_from_primary(b.ed25519, m.curve25519);
+    assert_eq!(peer.add_proven_member(&b), Err(Error::SenderMismatch));
+    assert_eq!(peer.curve_of(&b.ed25519), Some(m.curve25519));
 }
