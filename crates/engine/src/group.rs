@@ -404,8 +404,8 @@ impl Engine {
         self.group_send_scoped(g, frame, Some(session))
     }
 
-    /// Reads our reader of group `g`, and asks the relay to wake us for it
-    /// when a push endpoint is set (ADR-012): a reader is a queue like any.
+    /// Reads our reader of group `g`; once subscribed, the relay hears its
+    /// push endpoint or none (ADR-012, ADR-086): a reader is a queue like any.
     fn subscribe_group(&mut self, g: usize) {
         let group = &self.data.groups[g];
         let Some(r) = group.reader.clone() else {
@@ -414,8 +414,6 @@ impl Engine {
         // Until the relay's key count says the backlog is out.
         self.group_read.remove(&group.id);
         self.group_subscribing.insert(group.id);
-        let group = &self.data.groups[g];
-        let push = group.push.clone();
         self.group_send(
             g,
             ClientFrame::Subscribe {
@@ -423,16 +421,6 @@ impl Engine {
                 token: r.token,
             },
         );
-        if push.is_some() {
-            self.group_send(
-                g,
-                ClientFrame::SetPush {
-                    recv_id: r.recv_id,
-                    token: r.token,
-                    endpoint: push,
-                },
-            );
-        }
     }
 
     /// The UnifiedPush endpoint for group `id`'s reader, or none (ADR-012).
@@ -440,9 +428,16 @@ impl Engine {
         let Some(g) = self.data.groups.iter().position(|g| g.id == *id) else {
             return;
         };
-        self.data.groups[g].push = endpoint.clone();
+        self.data.groups[g].push = endpoint;
         self.persist();
-        if let Some(r) = self.data.groups[g].reader.clone() {
+        self.tell_group_push(g);
+    }
+
+    /// Tells the relay our reader's endpoint, or none (ADR-086).
+    fn tell_group_push(&mut self, g: usize) {
+        let group = &self.data.groups[g];
+        if let Some(r) = group.reader.clone() {
+            let endpoint = group.push.clone();
             self.group_send(
                 g,
                 ClientFrame::SetPush {
@@ -2873,6 +2868,9 @@ impl Engine {
             }
             ServerFrame::Subscribed { .. } => {
                 self.group_subscribing.remove(&self.data.groups[g].id);
+                // ADR-086: `None` too, so a missed "off" reaches the relay;
+                // only once subscribed, so a refused reader is refused once.
+                self.tell_group_push(g);
             }
             ServerFrame::Error { code, .. } => self.note(format!("group: {}", why(code))),
             _ => {}

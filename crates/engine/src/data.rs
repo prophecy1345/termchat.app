@@ -2305,6 +2305,16 @@ impl Data {
         for ai in &mut self.ai_contacts {
             ai.key = None;
         }
+        self.forget_push();
+    }
+
+    /// ADR-086: push endpoints belong to this device's distributor, not to
+    /// the account; a backup or a restore carries none.
+    pub fn forget_push(&mut self) {
+        self.push = None;
+        self.profiles.iter_mut().for_each(|p| p.push = None);
+        self.contacts.iter_mut().for_each(|c| c.push = None);
+        self.groups.iter_mut().for_each(|g| g.push = None);
     }
 
     /// One received chunk for contact `i` (ADR-017): in order, one file per
@@ -3530,7 +3540,15 @@ pub fn remember_backup(state: &Path, backup: &Path, bytes: &[u8]) -> io::Result<
     let Some(id) = file_id(bytes) else {
         return Ok(());
     };
-    let backup = fs::canonicalize(backup)?;
+    // Before the file is written (Codex 2026-12-21 #4) only its folder exists.
+    let backup = match fs::canonicalize(backup) {
+        Ok(p) => p,
+        Err(_) => {
+            let name = backup.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = backup.parent().filter(|p| !p.as_os_str().is_empty());
+            fs::canonicalize(parent.unwrap_or(Path::new(".")))?.join(name)
+        }
+    };
     // Encoded: a newline in the name must not split the line (audit 2026-12-07, finding 1).
     let path = B64.encode(backup.to_string_lossy().as_bytes());
     let line = format!("{} {B64_PATH}{path}\n", B64.encode(id));

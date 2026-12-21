@@ -876,6 +876,10 @@ pub fn restore_with_device(
             // Even an older backup file whose flag predates the current
             // format is, by the fact of this restore, the owner's backup.
             data.backed_up = true;
+            // ADR-086: older backups still carry endpoints; none is written
+            // or told to the relay again.
+            data.forget_push();
+            let app = data.to_json(&[]).map_err(|e| e.to_string())?;
             // ADR-070 amendment 1: the state gets its own DEK, so the backup
             // and its password do not open what is written after the restore.
             // The duress slot carries over. A backup holds no documents, so
@@ -1601,10 +1605,6 @@ impl Engine {
                 recv_id: q.recv_id,
                 token: q.token,
             });
-        }
-        // The relay may have lost it, or this is a restored backup.
-        if self.push_mut(&who).is_some_and(|p| p.is_some()) {
-            self.tell_push(&who);
         }
     }
 
@@ -2422,6 +2422,13 @@ impl Engine {
             ServerFrame::Subscribed { recv_id } => {
                 if let Some(l) = self.links.get_mut(link) {
                     l.subscribing.retain(|q| *q != recv_id);
+                }
+                // ADR-086: this device's value, `None` too: the relay may have
+                // missed an "off" or kept an endpoint of a restored backup.
+                // Only once subscribed: a lost queue's second refusal would be
+                // taken for the next pending subscribe's.
+                if let Some(owner) = self.owner_of(&recv_id) {
+                    self.tell_push(&owner);
                 }
             }
             ServerFrame::KeyCount {
@@ -5073,13 +5080,17 @@ impl Engine {
             .without_sessions()
             .save(&key, &app)
             .map_err(|e| e.to_string())?;
+        // Codex 2026-12-21 #4: listed for the wipe before the file exists, so
+        // no copy is ever out of its reach; a wipe erases only a file whose
+        // id matches, so a listed path that never got written harms nothing.
+        data::remember_backup(&self.path, to, &bytes)
+            .map_err(|e| format!("no backup written: a wipe could not find it ({e})"))?;
         data::write_atomic(to, &bytes).map_err(|e| e.to_string())?;
         if count_now {
             self.data.backed_up = true;
             self.persist();
         }
-        data::remember_backup(&self.path, to, &bytes)
-            .map_err(|e| format!("backup written, but a wipe will not know it: {e}"))
+        Ok(())
     }
 
     fn check_current(&self, current: &str) -> Result<(), String> {
@@ -6417,6 +6428,54 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("state")).unwrap(), before);
         assert!(e.needs_backup());
         assert!(store::open(pw.as_bytes(), &before).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Codex 2026-12-21 #4: a backup the wipe could not find is never
+    /// written, and does not count as made.
+    #[tokio::test]
+    async fn a_backup_is_listed_for_the_wipe_before_it_exists() {
+        let (mut e, dir) = offline("backup-listed");
+        let to = dir.join("copy");
+        let pw = "other mellow canyon pebble drift";
+        // A folder where the list goes: writing it fails.
+        std::fs::create_dir_all(dir.join("backups").join("x")).unwrap();
+        assert!(e.backup(&to, pw, None).is_err());
+        assert!(!to.exists());
+        assert!(e.needs_backup());
+        std::fs::remove_dir_all(dir.join("backups")).unwrap();
+        e.backup(&to, pw, None).unwrap();
+        assert!(to.exists() && !e.needs_backup());
+        data::wipe(&dir.join("state")).unwrap();
+        assert!(!to.exists(), "the listed copy goes with a wipe");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-086: a backup made before it still holds endpoints; the restore
+    /// neither keeps them nor writes them to the new state.
+    #[tokio::test]
+    async fn an_older_backup_restores_without_push_endpoints() {
+        let (mut e, dir) = offline("restore-push");
+        let n = e.notes().unwrap();
+        e.data.push = Some("https://push.invalid/me".into());
+        e.data.contacts[n].push = Some("https://push.invalid/notes".into());
+        let pw = "other mellow canyon pebble drift";
+        let key = create_file_key(pw.as_bytes(), KdfParams::DEFAULT).unwrap();
+        let app = e.data.to_json(&[]).unwrap();
+        let bytes = e.core().without_sessions().save(&key, &app).unwrap();
+        let backup = dir.join("old-backup");
+        std::fs::write(&backup, bytes).unwrap();
+        let state = dir.join("restored");
+        let no_push =
+            |e: &Engine| e.data.push.is_none() && e.data.contacts.iter().all(|c| c.push.is_none());
+        match restore(&state, &backup, pw.as_bytes()).unwrap() {
+            Unlocked::Open(r) => assert!(no_push(&r)),
+            Unlocked::Wiped => panic!("wiped"),
+        }
+        match Engine::unlock(&state, pw.as_bytes()).unwrap() {
+            Unlocked::Open(r) => assert!(no_push(&r), "the written state holds none"),
+            Unlocked::Wiped => panic!("wiped"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
