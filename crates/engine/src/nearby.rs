@@ -30,6 +30,7 @@ use termchat_core::proto::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use zeroize::Zeroizing;
@@ -42,16 +43,18 @@ const MAX_PER_ADDRESS: usize = 2;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Silence this long means the phone left.
 const IDLE: Duration = Duration::from_secs(60);
-/// Frames a contact may send at once, and then in a second: the relay would
-/// pace them too. All that waited for us fits in one burst.
-const FRAME_BURST: u32 = 512;
-const FRAMES_PER_SECOND: u32 = 20;
+/// What a contact may send at once, and then in a second, over all their
+/// connections: the relay would pace them too. An envelope counts one, any
+/// other frame a quarter, so all that waited for us fits in one burst.
+const BURST: f64 = 300.0;
+const PER_SECOND: f64 = 5.0;
 /// Addresses tried for one phone.
 pub const MAX_ADDRS: usize = 4;
 
 /// Ties a socket, by its number, to the network a phone was found on. Without
 /// it Android would call a phone on a Wi-Fi with no internet over mobile data.
-pub type Bind = Arc<dyn Fn(i32) + Send + Sync>;
+/// `false`: it could not, and nothing may be sent.
+pub type Bind = Arc<dyn Fn(i32) -> bool + Send + Sync>;
 
 /// What the handshake needs to know of one contact.
 #[derive(Clone)]
@@ -103,9 +106,26 @@ pub enum NearEvent {
     },
 }
 
+/// What each contact may still send now, and when that was counted.
+pub type Pace = Arc<Mutex<BTreeMap<Ed25519Key, (f64, Instant)>>>;
+
+/// How long to wait after `frame` from `who`.
+fn pace(all: &Pace, who: Ed25519Key, frame: &NearFrame) -> Duration {
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    let (left, counted) = all.entry(who).or_insert((BURST, Instant::now()));
+    *left = (*left + counted.elapsed().as_secs_f64() * PER_SECOND).min(BURST);
+    *counted = Instant::now();
+    *left -= match frame {
+        NearFrame::Envelope(_) => 1.0,
+        _ => 0.25,
+    };
+    Duration::from_secs_f64((-*left / PER_SECOND).clamp(0.0, 30.0))
+}
+
 /// Where a link's events go; `wake` says so on the engine's own channel.
 #[derive(Clone)]
 pub struct Out {
+    pub pace: Pace,
     pub events: mpsc::Sender<NearEvent>,
     pub wake: mpsc::Sender<crate::RelayEvent>,
     pub wake_with: crate::RelayEvent,
@@ -331,6 +351,18 @@ async fn answer(
     Ok((peer.who, tls.into()))
 }
 
+/// Keys of no one: nobody holds the other half of the pin.
+fn nobody() -> Option<Peer> {
+    let ((secret, _), (_, pin)) = (new_key()?, new_key()?);
+    Some(Peer {
+        who: [0; 32],
+        secret,
+        pin,
+        show: [0; 16],
+        expect: Vec::new(),
+    })
+}
+
 /// We come to the phone at `addr`, showing `peers` (at most a hello's worth).
 async fn call(
     addr: SocketAddr,
@@ -343,8 +375,8 @@ async fn call(
         SocketAddr::V6(_) => TcpSocket::new_v6()?,
     };
     #[cfg(unix)]
-    if let Some(bind) = bind {
-        bind(std::os::fd::AsRawFd::as_raw_fd(&socket));
+    if bind.is_some_and(|bind| !bind(std::os::fd::AsRawFd::as_raw_fd(&socket))) {
+        return Err(no());
     }
     #[cfg(not(unix))]
     let _ = bind;
@@ -363,12 +395,16 @@ async fn call(
         return Err(no());
     }
     (tags.iter_mut().zip(&places)).for_each(|(to, (tag, _))| *to = *tag);
+    let nobody = nobody().ok_or_else(no)?;
     stream.write_all(&near_hello(&tags)).await?;
     let n = usize::from(stream.read_u8().await?);
-    let peer = places.get(n).and_then(|(_, p)| *p).ok_or_else(no)?;
-    let config = client_config(peer).map_err(io::Error::other)?;
+    let (_, known) = places.get(n).ok_or_else(no)?;
+    // A stranger who picks filler gets the same TLS as one who picks a
+    // contact's tag, or picking each would count the contacts.
+    let config = client_config(known.unwrap_or(&nobody)).map_err(io::Error::other)?;
     let name = ServerName::IpAddress(addr.ip().into());
     let tls = TlsConnector::from(config).connect(name, stream).await?;
+    let peer = known.ok_or_else(no)?;
     Ok((peer.who, tls.into()))
 }
 
@@ -382,15 +418,8 @@ async fn talk(who: Ed25519Key, stream: TlsStream<TcpStream>, out: &Out) {
     }
     let (mut from, mut to) = tokio::io::split(stream);
     let read = async {
-        let mut left = f64::from(FRAME_BURST);
-        let mut counted = Instant::now();
         while let Ok(Ok(frame)) = timeout(IDLE, read_frame(&mut from)).await {
-            let new = counted.elapsed().as_secs_f64() * f64::from(FRAMES_PER_SECOND);
-            left = (left + new).min(f64::from(FRAME_BURST)) - 1.0;
-            counted = Instant::now();
-            if left < 0.0 {
-                tokio::time::sleep(Duration::from_secs(1) / FRAMES_PER_SECOND).await;
-            }
+            tokio::time::sleep(pace(&out.pace, who, &frame)).await;
             if frame != NearFrame::Ping && !out.send(NearEvent::Frame { who, id, frame }).await {
                 return;
             }
@@ -465,10 +494,12 @@ impl Drop for Place {
     }
 }
 
-/// Takes connections until aborted.
+/// Takes connections until aborted, and its connections end with it.
 pub async fn listen(listener: TcpListener, book: SharedBook, out: Out) {
     let strangers = Strangers::default();
+    let mut tasks = JoinSet::new();
     loop {
+        while tasks.try_join_next().is_some() {}
         let Ok((stream, from)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
@@ -476,7 +507,7 @@ pub async fn listen(listener: TcpListener, book: SharedBook, out: Out) {
         let place = Place::take(&strangers, from.ip()).filter(|_| local(from.ip()));
         let Some(place) = place else { continue };
         let (book, out) = (Arc::clone(&book), out.clone());
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let known = timeout(HANDSHAKE, answer(stream, &book)).await;
             drop(place);
             if let Ok(Ok((who, stream))) = known {
@@ -612,9 +643,10 @@ mod tests {
         assert_eq!(seen, [NEAR_HELLO_BYTES; 3]);
     }
 
-    /// A contact who sends without end is held to the pace.
+    /// A contact who sends without end is held to the pace, also with a new
+    /// connection for every burst.
     #[tokio::test]
-    async fn frames_are_paced() {
+    async fn frames_are_paced_over_all_connections() {
         let (alice, bob) = two();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -628,26 +660,87 @@ mod tests {
             who: [0; 32],
             relay: String::new(),
         };
-        let wake_with = (nowhere, crate::Event::Nearby);
         let out = Out {
+            pace: Pace::default(),
             events,
             wake,
-            wake_with,
+            wake_with: (nowhere, crate::Event::Nearby),
         };
         tokio::spawn(listen(listener, book, out));
-        let (_, mut tls) = call(addr, None, &[alice], &filler()).await.unwrap();
-        let have = NearFrame::Have(Vec::new());
         let start = Instant::now();
-        for _ in 0..FRAME_BURST + 200 {
-            write_frame(&mut tls, &have).await.unwrap();
+        let have = NearFrame::Have(Vec::new());
+        for _ in 0..4 {
+            let alone = std::slice::from_ref(&alice);
+            let (_, mut tls) = call(addr, None, alone, &filler()).await.unwrap();
+            for _ in 0..600 {
+                write_frame(&mut tls, &have).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
         let mut frames = 0;
         while let Ok(ev) = heard.try_recv() {
             frames += u32::from(matches!(ev, NearEvent::Frame { .. }));
         }
-        let most = FRAME_BURST + FRAMES_PER_SECOND * (start.elapsed().as_secs() as u32 + 2);
-        assert!((FRAME_BURST..=most).contains(&frames), "{frames} of {most}");
+        let most = (BURST + PER_SECOND * (start.elapsed().as_secs_f64() + 1.0)) * 4.0;
+        assert!(
+            (1200.0..=most).contains(&f64::from(frames)),
+            "{frames} of {most}"
+        );
+        // An envelope costs more than a word about them.
+        let all = Pace::default();
+        let envelope = NearFrame::Envelope(termchat_core::proto::Envelope {
+            version: 2,
+            olm_type: 1,
+            body: Vec::new(),
+        });
+        for _ in 0..BURST as u32 {
+            assert_eq!(pace(&all, [1; 32], &envelope), Duration::ZERO);
+        }
+        assert!(pace(&all, [1; 32], &envelope) > Duration::ZERO);
+        assert_eq!(pace(&all, [2; 32], &envelope), Duration::ZERO);
+    }
+
+    /// A stranger answers with place `n` of our sorted tags; whether TLS begins.
+    async fn tls_begins_at(n: usize, contact: Peer) -> bool {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stranger = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; NEAR_HELLO_BYTES];
+            stream.read_exact(&mut hello).await.unwrap();
+            let tags = read_near_hello(&hello).unwrap();
+            let mut sorted = tags;
+            sorted.sort_unstable();
+            let place = tags.iter().position(|t| *t == sorted[n]).unwrap();
+            stream.write_all(&[place as u8]).await.unwrap();
+            stream.read_u8().await.is_ok()
+        };
+        let (contact, filler) = ([contact], filler());
+        let (refused, begins) = tokio::join!(call(addr, None, &contact, &filler), stranger);
+        assert!(refused.is_err());
+        begins
+    }
+
+    #[tokio::test]
+    async fn filler_and_contacts_look_alike_to_a_stranger() {
+        let (alice, _) = two();
+        for n in 0..NEAR_HELLO_TAGS {
+            assert!(tls_begins_at(n, alice.clone()).await, "place {n}");
+        }
+    }
+
+    /// Android could not tie the socket to the network: nothing is sent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unbound_socket_does_not_connect() {
+        let (alice, _) = two();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bind: Bind = Arc::new(|_| false);
+        let called = call(addr, Some(&bind), &[alice], &filler()).await;
+        assert!(called.is_err());
+        let came = timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(came.is_err(), "it connected anyway");
     }
 
     #[test]

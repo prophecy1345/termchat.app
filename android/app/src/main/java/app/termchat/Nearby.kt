@@ -3,7 +3,9 @@ package app.termchat
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -14,9 +16,14 @@ import android.os.ParcelFileDescriptor
 import app.termchat.engine.Account
 import app.termchat.engine.SocketBinder
 import java.net.Inet4Address
+import java.net.NetworkInterface
 
 /** The only thing the local network hears (ADR-091): that an app of this name is here. */
 private const val TYPE = "_termchat._tcp"
+
+/** Announcements waiting to be looked up, and how long one lookup may take. */
+private const val MAX_WAITING = 64
+private const val RESOLVE_MS = 10_000L
 
 /**
  * ADR-091: announces this phone on the local network and looks for others.
@@ -30,10 +37,11 @@ class Nearby(context: Context, private val account: Account) {
     // Android 13 none at all.
     private val multicast = context.getSystemService(WifiManager::class.java)
         .createMulticastLock("termchat:nearby").apply { setReferenceCounted(false) }
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var running = false
     /** Android resolves one announcement at a time. */
     private val waiting = ArrayDeque<NsdServiceInfo>()
-    private var resolving = false
+    private var resolving: NsdManager.ResolveListener? = null
 
     fun start() {
         val service = account.nearbyStart()
@@ -52,6 +60,7 @@ class Nearby(context: Context, private val account: Account) {
         if (!running) return
         running = false
         waiting.clear()
+        giveUp()
         // Either may have failed to start; Android throws for those.
         runCatching { nsd.unregisterService(announced) }
         runCatching { nsd.stopServiceDiscovery(seen) }
@@ -67,8 +76,14 @@ class Nearby(context: Context, private val account: Account) {
     }
 
     private val seen = object : NsdManager.DiscoveryListener {
-        override fun onServiceFound(info: NsdServiceInfo) = later { waiting.addLast(info); next() }
-        override fun onServiceLost(info: NsdServiceInfo) = later { account.nearbyGone(info.serviceName) }
+        override fun onServiceFound(info: NsdServiceInfo) = later {
+            if (waiting.size < MAX_WAITING) waiting.addLast(info)
+            next()
+        }
+        override fun onServiceLost(info: NsdServiceInfo) = later {
+            waiting.removeAll { it.serviceName == info.serviceName }
+            account.nearbyGone(info.serviceName)
+        }
         override fun onDiscoveryStarted(type: String) {}
         override fun onDiscoveryStopped(type: String) {}
         override fun onStartDiscoveryFailed(type: String, error: Int) {}
@@ -79,43 +94,85 @@ class Nearby(context: Context, private val account: Account) {
     private fun later(go: () -> Unit) { main.post { if (running) go() } }
 
     private fun next() {
-        if (resolving) return
+        if (resolving != null) return
         val info = waiting.removeFirstOrNull() ?: return
-        resolving = true
-        // The newer call that follows changes needs Android 14; a phone that
-        // moves is announced again.
-        @Suppress("DEPRECATION")
-        nsd.resolveService(info, object : NsdManager.ResolveListener {
+        val listener = object : NsdManager.ResolveListener {
             override fun onServiceResolved(found: NsdServiceInfo) = done { tell(found) }
             override fun onResolveFailed(info: NsdServiceInfo, error: Int) = done {}
             private fun done(go: () -> Unit) {
                 main.post {
-                    resolving = false
-                    if (running) { go(); next() }
+                    // Late, after the time was up or a stop: another one may run.
+                    if (resolving !== this) return@post
+                    resolving = null
+                    go()
+                    next()
                 }
             }
-        })
+        }
+        resolving = listener
+        // Android sets no end to it: a phone that left would stop the search.
+        main.postDelayed({ if (resolving === listener) { giveUp(); next() } }, RESOLVE_MS)
+        // The newer call that follows changes needs Android 14; a phone that
+        // moves is announced again.
+        @Suppress("DEPRECATION")
+        nsd.resolveService(info, listener)
+    }
+
+    private fun giveUp() {
+        val listener = resolving ?: return
+        resolving = null
+        if (Build.VERSION.SDK_INT >= 34) runCatching { nsd.stopServiceResolution(listener) }
     }
 
     private fun tell(found: NsdServiceInfo) {
         @Suppress("DEPRECATION")
         val hosts = if (Build.VERSION.SDK_INT >= 34) found.hostAddresses else listOfNotNull(found.host)
-        val network = if (Build.VERSION.SDK_INT >= 33) found.network?.networkHandle?.toULong() else null
+        val named = if (Build.VERSION.SDK_INT >= 33) found.network else null
         // The engine listens on IPv4 only.
-        val addrs = hosts.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
-        account.nearbyFound(found.serviceName, addrs, found.port.toUShort(), network, Binder)
+        for (host in hosts.filterIsInstance<Inet4Address>().take(4)) {
+            val network = named ?: wifiWith(host)
+            // On neither: only a guest of our own hotspot goes without a network.
+            if (network == null && !onHotspot(host)) continue
+            val addr = host.hostAddress ?: continue
+            account.nearbyFound(found.serviceName, listOf(addr), found.port.toUShort(), network?.networkHandle?.toULong(), Binder)
+            return
+        }
+    }
+
+    /** The Wi-Fi whose own addresses include [host]. */
+    @Suppress("DEPRECATION")
+    private fun wifiWith(host: Inet4Address): Network? = connectivity.allNetworks.firstOrNull { n ->
+        val caps = connectivity.getNetworkCapabilities(n)
+        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            connectivity.getLinkProperties(n)?.linkAddresses.orEmpty().any { near(it.address, it.prefixLength, host) }
+    }
+
+    /** [host] is on an interface of ours that belongs to no network: the hotspot. */
+    @Suppress("DEPRECATION")
+    private fun onHotspot(host: Inet4Address): Boolean {
+        val networks = connectivity.allNetworks.mapNotNull { connectivity.getLinkProperties(it)?.interfaceName }
+        return runCatching {
+            NetworkInterface.getNetworkInterfaces().asSequence()
+                .filter { it.isUp && !it.isLoopback && it.name !in networks }
+                .any { i -> i.interfaceAddresses.any { near(it.address, it.networkPrefixLength.toInt(), host) } }
+        }.getOrDefault(false)
+    }
+
+    private fun near(ours: java.net.InetAddress, prefix: Int, host: Inet4Address): Boolean {
+        if (ours !is Inet4Address || prefix !in 1..32) return false
+        fun bits(a: Inet4Address) = a.address.fold(0) { n, b -> (n shl 8) or (b.toInt() and 0xff) }
+        return (bits(ours) xor bits(host)) ushr (32 - prefix) == 0
     }
 
     /** On a Wi-Fi with no internet Android would call the phone over mobile data. */
     private object Binder : SocketBinder {
-        override fun bind(network: ULong, socket: Int) {
-            // A copy of the descriptor for the same socket: closing it leaves the engine's open.
-            runCatching {
-                ParcelFileDescriptor.fromFd(socket).use {
-                    Network.fromNetworkHandle(network.toLong()).bindSocket(it.fileDescriptor)
-                }
+        // A copy of the descriptor for the same socket: closing it leaves the engine's open.
+        override fun bind(network: ULong, socket: Int) = runCatching {
+            ParcelFileDescriptor.fromFd(socket).use {
+                Network.fromNetworkHandle(network.toLong()).bindSocket(it.fileDescriptor)
             }
-        }
+        }.isSuccess
     }
 
     companion object {

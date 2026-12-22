@@ -6,8 +6,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
-    <!-- ADR-091, nearby: hearing announcements on the Wi-Fi, and from
+    <!-- ADR-091, nearby: which network a phone was found on, hearing
+         announcements on the Wi-Fi, and from
          Android 17 on using the local network, asked for when it is turned on. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <application

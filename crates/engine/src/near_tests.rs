@@ -480,6 +480,46 @@ async fn a_lost_confirmation_costs_one_repeat_nobody_sees() {
     assert!(!e[1].happened.iter().any(broken), "the repeat is silent");
 }
 
+/// A phone linked to another device stops, and says nothing on the network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_does_not_announce_itself() {
+    let net = Net::new("secondary").await;
+    let mut e = vec![net.engine("phone"), net.engine("tablet")];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    e[1].set_nearby(true);
+    let (_, port) = e[1].nearby_start().unwrap();
+    let code = e[1].link_code().unwrap();
+    let at_phone = e[0].add_device(&code).unwrap();
+    pump(&mut e, |e| e[1].pending_link().is_some()).await;
+    let at_tablet = e[1].pending_link().unwrap();
+    e[1].confirm_link(at_tablet);
+    e[0].confirm_link(at_phone);
+    pump(&mut e, |e| {
+        !e[1].is_primary() && std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    })
+    .await;
+    assert!(e[1].nearby_start().is_err());
+}
+
+/// A contact who sends us another's overheard tags does not take their place.
+#[tokio::test]
+async fn overheard_tags_are_refused() {
+    let (mut a, b) = apart("stolen");
+    let mallory = a
+        .data
+        .push_person(super::super::tests::contact(4, "mallory"));
+    let bobs = a.data.contacts[0].near.theirs.clone().unwrap();
+    a.near_heard(mallory, [3; 32], bobs.first_day, bobs.tags.clone());
+    assert!(a.data.contacts[mallory].near.theirs.is_none());
+    let i = a.index(&b.me()).unwrap();
+    a.near_heard(i, [4; 32], bobs.first_day, bobs.tags);
+    assert_eq!(
+        a.data.contacts[i].near.theirs.as_ref().unwrap().key,
+        [4; 32]
+    );
+    erase([&a, &b]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_contact_leaves_no_link() {
     let net = Net::new("deleted").await;
@@ -636,6 +676,13 @@ async fn tags_last_and_overlap_and_backups_hold_none() {
     ours.renew().unwrap();
     assert_eq!((tag(&ours, day), tag(&ours, day + 11)), (now, last));
     assert_eq!(ours.days_left(), TAG_DAYS as u32);
+    // Made while the clock was a year ahead: today has a tag again.
+    ours.first_day += 400;
+    assert!(tag(&ours, day).is_none());
+    ours.renew().unwrap();
+    assert!(tag(&ours, day).is_some() && tag(&ours, day + 31).is_some());
+    assert_eq!(ours.days_left(), TAG_DAYS as u32);
+    let now = tag(&ours, day);
     // Long past its days: all new.
     ours.first_day -= 300;
     ours.renew().unwrap();

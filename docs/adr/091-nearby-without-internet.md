@@ -59,7 +59,7 @@ So nobody can meet for the first time without internet in this slice: it takes a
 1. A phone listens on a random TCP port and announces it with the system `NsdManager` (mDNS): type `_termchat._tcp`, a random name for every run. No nickname, no fingerprint, no tags.
 2. Of two phones, the one with the smaller name opens the connection.
 3. It sends exactly 64 tags: today's tags for its contacts, mixed with random filler. The filler stays the same all day, or repeats would show the number of contacts. With more than 64 contacts, recent chats go first and the rest on the next try.
-4. The other phone looks for a tag it knows (today, yesterday or tomorrow). None: it closes without a word. One found: it answers with its number.
+4. The other phone looks for a tag it knows (today, yesterday or tomorrow). None: it closes without a word. One found: it answers with its number. If a stranger names a filler, we begin the same TLS with keys of no one, so trying each place does not count the contacts.
 5. Then TLS 1.3 with both sides checked. Each accepts **only** this contact's `tls_key`. The tag merely says which key to expect; TLS proves who it is.
 
 An overheard tag therefore opens nothing: TLS fails without the private key.
@@ -74,7 +74,7 @@ No new crate enters the tree: `ring` becomes a direct dependency (it comes with 
 
 ### 6. Exchange and confirmation
 
-- For contacts with `Near` on, the engine keeps sent envelopes in the encrypted state until the contact confirms them or 14 days pass (as long as the relay keeps them). At most 200 per contact.
+- For contacts with `Near` on, the engine keeps sent envelopes in the encrypted state until the contact confirms them or 14 days pass (as long as the relay keeps them). At most 200 per contact, making room from those the relay already took. When 200 wait for both paths, newer messages stay queued behind them.
 - Each side says what it has: for each Olm session the highest `seq` and the list of missing ones. `core` already counts them. What is lacking goes from oldest to newest. This settles the skipped keys, those of group keys too, which travel by another queue. (The proposal had digests of envelopes: they would not have seen group keys.)
 - The receiver confirms an envelope only after saving it to disk, as with the relay today.
 - **An envelope confirmed nearby does not go to the relay.** The relay never learns of that message. Copies for linked devices go through the relay as today.
@@ -100,8 +100,8 @@ The app targets SDK 37. Android 17 requires [`ACCESS_LOCAL_NETWORK`](https://dev
 
 ### 10. Limits
 
-- We connect to and accept only local network addresses (private, link-local, ULA). Otherwise a forged mDNS announcement could send the phone out to the internet past Tor.
-- Before TLS: 5 seconds, at most 8 connections at once, at most 2 from one address. Frames have a size limit, as at the relay, and come at 20 a second at most after a burst of 512.
+- We connect to and accept only local network addresses (private, link-local, ULA). Otherwise a forged mDNS announcement could send the phone out to the internet past Tor. On Android the socket is also tied to the Wi-Fi the phone was found on; if that fails, nothing is sent.
+- Before TLS: 5 seconds, at most 8 connections at once, at most 2 from one address. Frames have a size limit, as at the relay, and a contact's envelopes are taken at 5 a second after a burst of 300, however often they reconnect.
 - Every frame parser gets negative tests and fuzzing (rule 4).
 
 ## Wi-Fi Direct: the second slice

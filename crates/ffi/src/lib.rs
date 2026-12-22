@@ -27,6 +27,8 @@ uniffi::setup_scaffolding!();
 /// How often the relay's events are taken in.
 /// Polling, 200 ms of latency; await the channel if that shows.
 const POLL: Duration = Duration::from_millis(200);
+/// Relay events taken in before others may have the engine.
+const BATCH: usize = 16;
 /// A document named by its id that no message holds any more.
 const GONE: &str = "this file is gone";
 
@@ -109,7 +111,8 @@ pub trait StateWrapper: Send + Sync {
 /// nearby may be on a Wi-Fi with no internet beside mobile data.
 #[uniffi::export(with_foreign)]
 pub trait SocketBinder: Send + Sync {
-    fn bind(&self, network: u64, socket: i32);
+    /// `false` when it could not: then nothing is sent.
+    fn bind(&self, network: u64, socket: i32) -> bool;
 }
 
 /// ADR-091: what to announce on the local network.
@@ -1405,22 +1408,26 @@ impl Account {
         let engine = Arc::new(Mutex::new(engine));
         let shared = Arc::clone(&engine);
         let poll = runtime().spawn(async move {
-            let mut ticks = 0u32;
+            let mut ticked = std::time::Instant::now();
             loop {
-                let (events, changed) = {
+                let (events, changed, more) = {
                     let mut e = shared.lock().unwrap_or_else(PoisonError::into_inner);
                     let mut changed = false;
-                    while let Ok(ev) = e.events.try_recv() {
+                    // A few at a time: the screen, a lock and a wipe wait for
+                    // the same engine (review of ADR-091).
+                    for _ in 0..BATCH {
+                        let Ok(ev) = e.events.try_recv() else { break };
                         e.on_relay(ev);
                         changed = true;
                     }
-                    ticks = ticks.wrapping_add(1);
-                    if ticks.is_multiple_of(5) {
+                    let more = !e.events.is_empty();
+                    if ticked.elapsed() >= 5 * POLL {
+                        ticked = std::time::Instant::now();
                         changed |= tick_changed(&mut e);
                     }
                     let happened = std::mem::take(&mut e.happened);
                     let events: Vec<Event> = happened.into_iter().map(|h| event(&e, h)).collect();
-                    (events, changed)
+                    (events, changed, more)
                 };
                 let changed = changed || !events.is_empty();
                 for ev in events {
@@ -1429,7 +1436,8 @@ impl Account {
                 if changed {
                     listener.on_change();
                 }
-                tokio::time::sleep(POLL).await;
+                let wait = if more { Duration::from_millis(1) } else { POLL };
+                tokio::time::sleep(wait).await;
             }
         });
         Arc::new(Self { engine, poll })

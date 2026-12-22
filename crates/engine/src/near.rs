@@ -5,10 +5,11 @@
 
 use super::*;
 use crate::data::{Kept, NearOurs, NearTheirs};
-use crate::nearby::{self, Bind, NearEvent, Peer, SharedBook, Spot};
+use crate::nearby::{self, Bind, NearEvent, Pace, Peer, SharedBook, Spot};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use std::net::SocketAddr;
 use termchat_core::proto::{NEAR_HELLO_TAGS, NEAR_LEVEL, NearFrame, NearHave, NearTag};
+use tokio::task::JoinSet;
 
 /// Days of tags in one `Near`; a new one goes when about half are left.
 const TAG_DAYS: usize = 32;
@@ -41,6 +42,8 @@ pub(super) struct Nearby {
     telling: BTreeMap<u64, Ed25519Key>,
     /// Contacts whose messages stay queued until there is room to keep them.
     pub(super) behind: BTreeSet<Ed25519Key>,
+    /// What each contact may still send: a new connection starts no new count.
+    pace: Pace,
     /// The envelope being read came nearby, not from the relay.
     pub(super) receiving: bool,
     tx: Sender<NearEvent>,
@@ -53,6 +56,8 @@ struct Run {
     port: u16,
     book: SharedBook,
     listening: tokio::task::AbortHandle,
+    /// Our calls to other phones; they end with it.
+    calls: JoinSet<()>,
 }
 
 impl Drop for Run {
@@ -90,6 +95,7 @@ impl Nearby {
             found: BTreeMap::new(),
             telling: BTreeMap::new(),
             behind: BTreeSet::new(),
+            pace: Pace::default(),
             receiving: false,
             tx,
             rx,
@@ -140,6 +146,10 @@ impl NearOurs {
     /// works until the new one arrives.
     fn renew(&mut self) -> Option<()> {
         let first = today().saturating_sub(1);
+        // Made while the clock was ahead: no tag for today.
+        if self.first_day > first {
+            self.tags.clear();
+        }
         let past = (first.saturating_sub(self.first_day) as usize).min(self.tags.len());
         self.tags.drain(..past);
         self.first_day = first;
@@ -187,6 +197,9 @@ impl Engine {
         if !self.near.on {
             return Err("nearby is off in the settings".into());
         }
+        if !self.is_primary() {
+            return Err("nearby works on your main device".into());
+        }
         if self.near.run.is_none() {
             let mut name = [0; 8];
             getrandom::fill(&mut name).map_err(|e| e.to_string())?;
@@ -202,6 +215,7 @@ impl Engine {
                 port,
                 book,
                 listening: listening.abort_handle(),
+                calls: JoinSet::new(),
             });
             self.near_book();
         }
@@ -254,6 +268,7 @@ impl Engine {
             relay: String::new(),
         };
         nearby::Out {
+            pace: Arc::clone(&self.near.pace),
             events: self.near.tx.clone(),
             wake: self.events_tx.clone(),
             wake_with: (nowhere, Event::Nearby),
@@ -504,8 +519,13 @@ impl Engine {
         }
     }
 
+    /// Called once for every event, so the callers keep their own pace; a few
+    /// more than one, for those whose call was cut off with their connection.
     pub(super) fn near_events(&mut self, observe: &mut dyn FnMut(Ed25519Key, &str)) {
-        while let Ok(ev) = self.near.rx.try_recv() {
+        for _ in 0..4 {
+            let Ok(ev) = self.near.rx.try_recv() else {
+                return;
+            };
             match ev {
                 NearEvent::Up { who, id, tx } => {
                     // Without a link of ours the task lets go by itself.
@@ -594,6 +614,15 @@ impl Engine {
         if !self.near_person(i) {
             return;
         }
+        // Random tags do not meet by chance: these were overheard from another
+        // contact, to stand in their place.
+        let others = self.data.contacts.iter().enumerate();
+        let taken = (others.filter(|(o, _)| *o != i))
+            .filter_map(|(_, c)| c.near.theirs.as_ref())
+            .any(|t| t.tags.iter().any(|t| tags.contains(t)));
+        if taken {
+            return;
+        }
         let n = &mut self.data.contacts[i].near;
         let before = n.theirs.take().map(|t| t.key);
         if tags.is_empty() {
@@ -680,7 +709,9 @@ impl Engine {
                     n.ours = NearOurs::new();
                     n.ours.is_some()
                 }
-                Some(o) if o.days_left() < RENEW_DAYS => o.renew().is_some(),
+                Some(o) if o.days_left() < RENEW_DAYS || o.first_day > today() => {
+                    o.renew().is_some()
+                }
                 Some(_) => false,
             };
             if new {
@@ -713,6 +744,10 @@ impl Engine {
         // The relay brought something meanwhile, in a chat or a group.
         for key in self.near.links.keys().copied().collect::<Vec<_>>() {
             self.near_have(&key);
+        }
+        if self.near.run.is_some() && !self.is_primary() {
+            // Linked to another device meanwhile.
+            self.nearby_stop();
         }
         if self.near.run.is_some() {
             self.near_book();
@@ -760,7 +795,10 @@ impl Engine {
 
     fn near_dial(&mut self) {
         let out = self.out();
-        let Some(run) = &self.near.run else { return };
+        let Some(run) = &mut self.near.run else {
+            return;
+        };
+        while run.calls.try_join_next().is_some() {}
         // Nobody to look for: say nothing to anyone.
         if (run.book.lock().unwrap_or_else(PoisonError::into_inner))
             .peers
@@ -773,7 +811,7 @@ impl Engine {
             if !f.busy && f.next <= t {
                 f.busy = true;
                 let (spot, book) = (f.spot.clone(), Arc::clone(&run.book));
-                tokio::spawn(nearby::dial(name.clone(), spot, book, f.turn, out.clone()));
+                (run.calls).spawn(nearby::dial(name.clone(), spot, book, f.turn, out.clone()));
             }
         }
     }

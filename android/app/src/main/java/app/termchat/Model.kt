@@ -156,7 +156,8 @@ class Model(private val context: Context) : Listener {
     /** Announced and looking only while the app can answer: in front, or staying connected. */
     fun nearbySync() {
         val a = account
-        val run = a != null && nearbyOn && (visible || stay) && Nearby.allowed(context)
+        // A device linked to another one takes no part (ADR-091).
+        val run = a != null && nearbyOn && (visible || stay) && Nearby.allowed(context) && a.isPrimary()
         if (run == (nearby != null)) return
         nearby?.stop()
         nearby = if (run) Nearby(context, a).also { n ->
@@ -312,7 +313,7 @@ class Model(private val context: Context) : Listener {
         }
     }.let {}
 
-    override fun onChange() = main.post { version++; syncPush(); armReminder() }.let {}
+    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync() }.let {}
 
     /** PLAN Q4: when the reminders come due, kept plain like the lock time, so a
      *  locked app can ring each in turn. Times only: never which chat or what. */

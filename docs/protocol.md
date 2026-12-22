@@ -232,7 +232,8 @@ NearHave { session: [u8; 16], last: u64, settled: u64, missing: Vec<u64> }
 - What `Have` covers is delivered: it does not go to the relay. What was sent
   nearby and is not covered within 3 s goes there too, and the reader drops
   the repeat by its digest (ADR-030, amendment 2).
-- A contact's frames are read at 20 a second after a burst of 512.
+- A contact's envelopes are read at 5 a second after a burst of 300, over all
+  their connections; other frames count a quarter.
 
 ## 6. Envelope
 
