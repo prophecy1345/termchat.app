@@ -88,7 +88,7 @@ No new crate enters the tree: `ring` becomes a direct dependency (it comes with 
 
 - In the chat header, while the link is up: "nearby".
 - A message taken by the contact's phone nearby gets the usual "sent" mark; "delivered" comes with ADR-041.
-- A mark for the path of each message is a separate item, H2.
+- A message that went from phone to phone has a small mark of two phones, on both of them (H2). One that came by the relay has none. The mark lives in memory only and is gone once the app is locked or restarted: the state on disk does not say when two people were in one place. It does not say that the relay never had the message: one that waited there and then came nearby has the mark too.
 
 ### 8. When it works
 

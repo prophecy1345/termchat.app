@@ -482,16 +482,20 @@ impl Engine {
                     .any(|h| h.session == session && seq <= h.last && !h.missing.contains(&seq))
             })
         };
-        let kept = &self.data.contacts[i].near.kept;
-        let taken: Vec<(u64, Option<u64>)> = (kept.iter().filter(|k| got(k)))
-            .map(|k| (k.client_id, k.msg))
+        let c = &self.data.contacts[i];
+        // Lacking when we sent it on this link; the relay may have it too.
+        let link = self.near.links.get(&c.key);
+        let here = |k: &Kept| (k.seq).is_some_and(|s| link.is_some_and(|l| l.sent.contains(&s)));
+        let taken: Vec<(u64, Option<u64>, bool)> = (c.near.kept.iter().filter(|k| got(k)))
+            .map(|k| (k.client_id, k.msg, here(k)))
             .collect();
-        for (client_id, _) in &taken {
+        for (client_id, ..) in &taken {
             self.answered(*client_id);
         }
         let c = &mut self.data.contacts[i];
         for m in c.messages.iter_mut().filter(|m| m.mine) {
-            let theirs = |(id, msg): &(u64, Option<u64>)| match m.status {
+            m.nearby |= (taken.iter()).any(|(_, msg, here)| *here && msg.is_some() && m.id == *msg);
+            let theirs = |(id, msg, _): &(u64, Option<u64>, bool)| match m.status {
                 Status::Sending(sending) => sending == *id,
                 // Theirs after all, though the relay had refused it.
                 Status::Failed(_) => msg.is_some() && m.id == *msg,
@@ -509,7 +513,7 @@ impl Engine {
         if !taken.is_empty() {
             self.persist();
         }
-        for (client_id, _) in taken {
+        for (client_id, ..) in taken {
             self.goodbye_done(Some(client_id));
         }
         self.near_send(i);

@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.92.0
+
+- **Which messages went nearby** (Android). A small icon of two phones beside
+  the time marks a message that went from phone to phone. It is not saved, so
+  the phone keeps no record of when two people were in one place: lock or
+  restart the app and the icons are gone.
+
 ## 0.91.0
 
 - **Nearby, without the internet** (Android, ADR-091). Two contacts on the

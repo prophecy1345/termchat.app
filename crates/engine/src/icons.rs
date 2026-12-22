@@ -35,10 +35,12 @@ pub enum Icon {
     Link,
     Quote,
     List,
+    /// Two phones and a link: a message that needed no relay (ADR-091).
+    Nearby,
 }
 
 /// All of them, in the order `ICONS` lists their names.
-pub const ALL: [Icon; 25] = [
+pub const ALL: [Icon; 26] = [
     Icon::Pin,
     Icon::Document,
     Icon::Warning,
@@ -64,6 +66,7 @@ pub const ALL: [Icon; 25] = [
     Icon::Link,
     Icon::Quote,
     Icon::List,
+    Icon::Nearby,
 ];
 
 /// The side of the square every icon is centred in.
@@ -97,6 +100,7 @@ impl Icon {
             Icon::Link => "link",
             Icon::Quote => "quote",
             Icon::List => "list",
+            Icon::Nearby => "nearby",
         }
     }
 
@@ -287,6 +291,15 @@ impl Icon {
                 "....1....", //
                 "....1....", //
                 "....1....", //
+            ],
+            Icon::Nearby => &[
+                "111.....111", //
+                "1.1.....1.1", //
+                "1.1.....1.1", //
+                "1.1.111.1.1", //
+                "1.1.....1.1", //
+                "1.1.....1.1", //
+                "111.....111", //
             ],
             Icon::Dot => &[
                 ".111.", //

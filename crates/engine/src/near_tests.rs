@@ -297,6 +297,16 @@ async fn a_chat_without_the_internet_never_reaches_the_relay() {
     for (x, k) in [(0, b), (1, a)] {
         whole(&e[x], k);
         assert_eq!(texts(&e[x], k).len(), 9);
+        let c = chat(&e[x], k);
+        assert!(
+            c.messages
+                .iter()
+                .filter(|m| m.id.is_some())
+                .all(|m| m.nearby)
+        );
+        // The state file does not say when they were in one place.
+        let saved = serde_json::to_value(&c.messages).unwrap().to_string();
+        assert!(!saved.contains("nearby"));
     }
 
     // Side by side with the internet on: the same.
@@ -309,8 +319,16 @@ async fn a_chat_without_the_internet_never_reaches_the_relay() {
     e[1].nearby_stop();
     pump(&mut e, |e| !e[0].nearby_with(&b)).await;
     e[0].send(0, "from afar").unwrap();
-    pump(&mut e, |e| texts(&e[1], a).contains(&"from afar")).await;
+    pump(&mut e, |e| {
+        texts(&e[1], a).contains(&"from afar") && all_sent(&e[0], b)
+    })
+    .await;
     assert!(net.envelopes().await > before);
+    for (x, k) in [(0, b), (1, a)] {
+        let m = &chat(&e[x], k).messages;
+        let near = |t: &str| m.iter().find(|m| m.text == t).unwrap().nearby;
+        assert!(near("still nearby") && !near("from afar"));
+    }
     whole(&e[1], a);
 }
 
@@ -336,6 +354,12 @@ async fn what_waits_on_the_relay_comes_first() {
     let mut want: Vec<&str> = want.iter().map(String::as_str).collect();
     want.push("last");
     assert_eq!(texts(&e[1], a), want);
+    // The relay had taken them, but this is how they came.
+    let near = |x: &Engine, k| {
+        let mut m = chat(x, k).messages.iter().filter(|m| m.id.is_some());
+        m.all(|m| m.nearby)
+    };
+    pump(&mut e, |e| near(&e[0], b) && near(&e[1], a)).await;
     net.on(&e);
     pump(&mut e, linked).await;
     settle(&mut e).await;

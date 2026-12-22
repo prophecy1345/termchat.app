@@ -3600,6 +3600,7 @@ impl Engine {
                     at,
                     expires_at: expires_in.map(|s| at + u64::from(s)),
                     status: Status::Received,
+                    nearby: self.near.receiving,
                     file: None,
                     poll: None,
                     event: None,
@@ -3633,6 +3634,7 @@ impl Engine {
                     at,
                     expires_at: Some(at + u64::from(ttl)),
                     status: Status::Received,
+                    nearby: self.near.receiving,
                     // Not for `termchat recv`: a script would only get the word "Secret".
                     unfetched: false,
                     id: Some(id),

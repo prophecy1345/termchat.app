@@ -758,6 +758,8 @@ pub struct MessageView {
     /// Ours: on a device of theirs, and seen by them (ADR-041).
     pub delivered: bool,
     pub read: bool,
+    /// It went from phone to phone, in this run (ADR-091).
+    pub nearby: bool,
     /// Its text, or a received document still here, can go to another chat.
     pub forwardable: bool,
     /// PLAN Q4: it can carry a reminder: not deleted, not disappearing.
@@ -1719,6 +1721,7 @@ fn msg_view(
         pointable: m.id.is_some() && !m.deleted && m.status != Status::System && m.once.is_none(),
         delivered: m.delivered,
         read: m.read,
+        nearby: m.nearby,
         forwardable: m.forwardable().is_some(),
         remindable: !m.deleted && m.expires_at.is_none(),
         edited: m.edited,

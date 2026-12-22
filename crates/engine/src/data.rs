@@ -1786,6 +1786,10 @@ pub struct Msg {
     pub group_local: bool,
     #[serde(skip)]
     pub group_accepted_at: Option<std::time::Instant>,
+    /// It went from phone to phone (ADR-091). Never saved: a chat on disk
+    /// does not say when two people were in one place.
+    #[serde(skip)]
+    pub nearby: bool,
     /// Who wrote it, in a group (ADR-027); a chat has two sides and no need.
     #[serde(default)]
     pub author: Option<Ed25519Key>,
