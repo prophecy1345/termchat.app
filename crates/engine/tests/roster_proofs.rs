@@ -2,6 +2,7 @@
 //! the 2026-12-21 review), through a real relay.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use std::panic::Location;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -41,18 +42,23 @@ fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
     Engine::setup(&dir.join(name), &setup).unwrap()
 }
 
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
+/// Two 15 s waits for a member's key (`RECLAIM_AFTER`) fit in the deadline.
+#[track_caller]
+fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) -> impl Future<Output = ()> {
+    let step = Location::caller();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    async move {
+        while !done(e) {
+            assert!(Instant::now() < deadline, "timed out: {step}");
+            for x in e.iter_mut() {
+                while let Ok(ev) = x.events.try_recv() {
+                    x.on_relay(ev);
+                }
+                x.tick();
+                x.happened.clear();
             }
-            x.tick();
-            x.happened.clear();
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
