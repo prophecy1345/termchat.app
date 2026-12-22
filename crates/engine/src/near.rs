@@ -633,9 +633,10 @@ impl Engine {
             }
             if !self.near_person(i) {
                 changed |= !self.data.contacts[i].near.is_empty();
-                self.data.contacts[i].near = data::Near::default();
-                let key = self.data.contacts[i].key;
-                self.near.links.remove(&key);
+                let near = std::mem::take(&mut self.data.contacts[i].near);
+                for k in near.kept.iter().filter(|k| !k.relayed) {
+                    self.set_status(k.client_id, Status::Failed("not sent".into()));
+                }
                 continue;
             }
             let on = self.near.on;
@@ -668,6 +669,13 @@ impl Engine {
         if changed {
             self.persist();
         }
+        // Deleted, blocked, or one side turned it off: the task closes its end.
+        let ready: BTreeSet<Ed25519Key> = (0..self.data.contacts.len())
+            .filter(|&i| self.near.links.contains_key(&self.data.contacts[i].key))
+            .filter(|&i| self.near_ready(i))
+            .map(|i| self.data.contacts[i].key)
+            .collect();
+        self.near.links.retain(|key, _| ready.contains(key));
         // The relay brought something meanwhile, in a chat or a group.
         for key in self.near.links.keys().copied().collect::<Vec<_>>() {
             self.near_have(&key);

@@ -481,6 +481,17 @@ async fn a_lost_confirmation_costs_one_repeat_nobody_sees() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_contact_leaves_no_link() {
+    let net = Net::new("deleted").await;
+    let mut e = friends(&net).await;
+    let b = e[1].me();
+    meet(&mut e).await;
+    e[1].delete(0);
+    let gone = |e: &[Box<Engine>]| e[1].near.links.is_empty() && !e[0].nearby_with(&b);
+    pump(&mut e, gone).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn off_blocked_and_incognito_contacts_get_no_link() {
     let net = Net::new("refused").await;
     let mut e = friends(&net).await;
@@ -495,9 +506,19 @@ async fn off_blocked_and_incognito_contacts_get_no_link() {
     assert!(e[0].near.found.is_empty());
 
     meet(&mut e).await;
+    // What waits for someone we block does not say "sending" for ever.
+    net.off();
+    pump(&mut e, offline).await;
+    e[0].near.links.clear();
+    e[0].send(0, "too late").unwrap();
     e[0].block(0, true);
     pump(&mut e, |e| !e[0].nearby_with(&b) && !e[1].nearby_with(&a)).await;
     assert!(chat(&e[0], b).near.is_empty());
+    let m = row(&e[0], b, "too late");
+    let status = &chat(&e[0], b).messages[m].status;
+    assert!(matches!(status, Status::Failed(_)), "{status:?}");
+    net.on(&e);
+    pump(&mut e, linked).await;
     announce(&mut e);
     settle(&mut e).await;
     assert!(!e[1].nearby_with(&a), "a blocked contact came back");
