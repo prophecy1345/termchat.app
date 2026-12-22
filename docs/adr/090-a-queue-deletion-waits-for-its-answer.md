@@ -1,6 +1,6 @@
 # ADR-090: a queue deletion waits for the relay's answer
 
-Status: **proposed**. Русская версия: [090-a-queue-deletion-waits-for-its-answer.ru.md](090-a-queue-deletion-waits-for-its-answer.ru.md). Amends [ADR-023](023-anonymous-queues.md) (blocking is deleting the queue). For finding X-db92 of the [review of 2026-12-21](../security/review-2026-12-21c.md).
+Status: **implemented** in 0.90.0 (accepted by the owner, 2026-12-22, as proposed). Русская версия: [090-a-queue-deletion-waits-for-its-answer.ru.md](090-a-queue-deletion-waits-for-its-answer.ru.md). Amends [ADR-023](023-anonymous-queues.md) (blocking is deleting the queue). For finding X-db92 of the [review of 2026-12-21](../security/review-2026-12-21c.md).
 
 ## Context
 
@@ -49,7 +49,3 @@ Tests, each failing without its fix:
 - a retry uses a connection of its own, also with one shared connection for all contacts;
 - a report sent before a block still arrives;
 - a backup holds no pending deletion, and an entry older than 90 days goes.
-
-## Question for the owner
-
-Accept the plan as proposed?

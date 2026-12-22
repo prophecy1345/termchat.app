@@ -1,6 +1,6 @@
 # ADR-089: a page belongs to the source that opened it
 
-Status: **implemented**, not released yet (accepted by the owner, 2026-12-22: the plan as proposed; a second `termchat hook` separates sources, no token per route). Русская версия: [089-a-page-belongs-to-its-source.ru.md](089-a-page-belongs-to-its-source.ru.md). Amends [ADR-039](039-alert-webhooks.md) §3 (limits, answers) and [ADR-040](040-paging.md) §2 and §3 (keys, the 64-page cap). For findings X-84e4, X-d09e and X-e6fb of the [review of 2026-12-21](../security/review-2026-12-21c.md).
+Status: **implemented** in 0.90.0 (accepted by the owner, 2026-12-22: the plan as proposed; a second `termchat hook` separates sources, no token per route). Русская версия: [089-a-page-belongs-to-its-source.ru.md](089-a-page-belongs-to-its-source.ru.md). Amends [ADR-039](039-alert-webhooks.md) §3 (limits, answers) and [ADR-040](040-paging.md) §2 and §3 (keys, the 64-page cap). For findings X-84e4, X-d09e and X-e6fb of the [review of 2026-12-21](../security/review-2026-12-21c.md).
 
 ## Context
 

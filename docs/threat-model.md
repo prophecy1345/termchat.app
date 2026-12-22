@@ -52,7 +52,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
    token, which the relay keeps only as a hash (ADR-023).
 7. **Spam:** strangers reach only an invite queue, and their first message lands
    in "requests". A contact's queue takes only that contact; blocking deletes
-   it. The relay rate-limits writes per queue and new queues per IP. A group
+   it. If the relay does not answer, the app asks again until it does, for up
+   to 90 days (ADR-090); until then the blocked contact can cause empty
+   wake-ups. The relay rate-limits writes per queue and new queues per IP. A group
    write is paced once per group, then stored for each reader within its
    quota (ADR-075).
 8. **Exhausting one-time prekeys:** a fallback key on the invite queue and a
