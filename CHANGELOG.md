@@ -11,6 +11,7 @@ the desktop app.
   confirmed. Off by default: Settings, Security, Nearby, on both phones.
   Texts between two people for now; documents and groups wait for the relay.
   Others on that Wi-Fi can see that the phone has termchat.app.
+  Reviewed before release: `docs/security/review-2026-12-22.md`.
 
 ## 0.90.1
 
