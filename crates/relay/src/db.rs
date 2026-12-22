@@ -76,8 +76,11 @@ pub struct Db {
     conn: Connection,
     /// Sum of queued envelope sizes, kept here instead of summing on every send.
     queue_bytes: u64,
-    /// ADR-055 B: bytes in queues younger than `young_queue_age`; recounted by `cleanup`.
+    /// ADR-055 B: bytes in queues created after `young_since`; recounted by `cleanup`.
     young_bytes: u64,
+    young_since: i64,
+    /// Both sums as they were when the open transaction began.
+    before: Option<(u64, u64)>,
     /// Last envelope id handed out. SQLite alone gives `max(id) + 1`, so an
     /// emptied queue starts again at 1, and a connection that already got
     /// ids up to N in its subscribe pages would skip the live ones (lib.rs).
@@ -171,6 +174,9 @@ impl Db {
             conn,
             queue_bytes: queue_bytes as u64,
             young_bytes: 0,
+            // Nothing is young before the first recount.
+            young_since: i64::MAX,
+            before: None,
             last_id: last_id as u64,
         })
     }
@@ -227,19 +233,30 @@ impl Db {
 
     /// Forgets the queue with its prekeys and envelopes.
     pub fn delete(&mut self, recv_id: &QueueId) -> Result<()> {
-        let freed: i64 = self
-            .conn
-            .query_row(
-                "SELECT bytes FROM queues WHERE recv_id = ?",
-                [recv_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
+        let freed = self.stored("recv_id = ?2", params![self.young_since, recv_id])?;
         self.conn
             .execute("DELETE FROM queues WHERE recv_id = ?", [recv_id])?;
-        self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
+        self.freed(freed);
         Ok(())
+    }
+
+    /// Bytes in the queues `which` names, and how many of them in young
+    /// queues; `?1` is `young_since`.
+    fn stored(&self, which: &str, params: impl rusqlite::Params) -> Result<(u64, u64)> {
+        self.conn.query_row(
+            &format!(
+                "SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(bytes) FILTER (WHERE created_at > ?1), 0)
+                 FROM queues WHERE {which}"
+            ),
+            params,
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )
+    }
+
+    /// (All, young) bytes went.
+    fn freed(&mut self, (all, young): (u64, u64)) {
+        self.queue_bytes = self.queue_bytes.saturating_sub(all);
+        self.young_bytes = self.young_bytes.saturating_sub(young);
     }
 
     /// Adds one-time keys (keeping the newest `keep`) and replaces the fallback key.
@@ -356,22 +373,15 @@ impl Db {
         self.young_bytes
     }
 
-    /// An envelope went into a young queue.
-    pub fn count_young(&mut self, size: u64) {
-        self.young_bytes += size;
-    }
-
     /// Bytes in queues created after `since`, from each queue's kept byte
     /// count, not its envelopes (audit 2026-12-06b, finding 9).
-    /// shortcut: deliveries are not taken off between recounts (every 10
-    /// minutes), so the count errs high; on a relay moving more than the pool
-    /// (2 GiB) through young queues in 10 minutes, subtract on `delete` instead.
     pub fn recount_young(&mut self, since: i64) -> Result<()> {
         self.young_bytes = self.conn.query_row(
             "SELECT COALESCE(SUM(bytes), 0) FROM queues WHERE created_at > ?",
             [since],
             |r| r.get::<_, i64>(0),
         )? as u64;
+        self.young_since = since;
         Ok(())
     }
 
@@ -380,20 +390,35 @@ impl Db {
     }
 
     /// One transaction around several writes (a group's fan-out).
-    pub fn begin(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN")
+    pub fn begin(&mut self) -> Result<()> {
+        self.conn.execute_batch("BEGIN")?;
+        self.before = Some((self.queue_bytes, self.young_bytes));
+        Ok(())
     }
 
-    pub fn commit(&self) -> Result<()> {
-        self.conn.execute_batch("COMMIT")
+    pub fn commit(&mut self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")?;
+        self.before = None;
+        Ok(())
     }
 
-    /// Undoes an open transaction; nothing to undo is fine.
-    pub fn rollback(&self) {
+    /// Undoes an open transaction and what it added to the sums; nothing to
+    /// undo is fine.
+    pub fn rollback(&mut self) {
         let _ = self.conn.execute_batch("ROLLBACK");
+        if let Some((all, young)) = self.before.take() {
+            (self.queue_bytes, self.young_bytes) = (all, young);
+        }
     }
 
-    pub fn enqueue(&mut self, queue: &QueueId, envelope: &Envelope, now: i64) -> Result<u64> {
+    /// `young`: into a young queue (ADR-055 B).
+    pub fn enqueue(
+        &mut self,
+        queue: &QueueId,
+        envelope: &Envelope,
+        now: i64,
+        young: bool,
+    ) -> Result<u64> {
         let size = envelope.body.len();
         let id = self.last_id + 1;
         self.conn.execute(
@@ -402,6 +427,9 @@ impl Db {
         )?;
         self.last_id = id;
         self.queue_bytes += size as u64;
+        if young {
+            self.young_bytes += size as u64;
+        }
         Ok(id)
     }
 
@@ -439,15 +467,18 @@ impl Db {
 
     /// Deletes a delivered envelope, only from the queue it was in.
     pub fn ack(&mut self, queue: &QueueId, id: u64) -> Result<()> {
-        let size: Option<i64> = self
+        let gone: Option<(i64, bool)> = self
             .conn
             .query_row(
-                "DELETE FROM messages WHERE id = ? AND queue = ? RETURNING size",
-                params![id as i64, queue],
-                |r| r.get(0),
+                "DELETE FROM messages WHERE id = ?1 AND queue = ?2 RETURNING size,
+                 EXISTS (SELECT 1 FROM queues WHERE recv_id = ?2 AND created_at > ?3)",
+                params![id as i64, queue, self.young_since],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        self.queue_bytes = self.queue_bytes.saturating_sub(size.unwrap_or(0) as u64);
+        if let Some((size, young)) = gone {
+            self.freed((size as u64, if young { size as u64 } else { 0 }));
+        }
         Ok(())
     }
 
@@ -534,13 +565,9 @@ impl Db {
 
     /// Forgets the group and every reader with what waits for them.
     pub fn delete_group(&mut self, id: &QueueId) -> Result<()> {
-        let freed: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(bytes), 0) FROM queues WHERE grp = ?",
-            [id],
-            |r| r.get(0),
-        )?;
+        let freed = self.stored("grp = ?2", params![self.young_since, id])?;
         self.conn.execute("DELETE FROM groups WHERE id = ?", [id])?;
-        self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
+        self.freed(freed);
         Ok(())
     }
 
@@ -600,11 +627,17 @@ impl Db {
     /// so old ciphertext does not linger in the file.
     pub fn expire_groups(&mut self, now: i64, idle_ttl: i64) -> Result<()> {
         // A quiet group lives on while any reader still comes by.
-        self.conn.execute(
-            "DELETE FROM groups WHERE last_seen < ?1 AND NOT EXISTS
-                 (SELECT 1 FROM queues WHERE grp = groups.id AND last_seen >= ?1)",
-            [now - idle_ttl],
-        )?;
+        let gone = self
+            .conn
+            .prepare(
+                "SELECT id FROM groups WHERE last_seen < ?1 AND NOT EXISTS
+                     (SELECT 1 FROM queues WHERE grp = groups.id AND last_seen >= ?1)",
+            )?
+            .query_map([now - idle_ttl], |r| r.get(0))?
+            .collect::<Result<Vec<QueueId>>>()?;
+        for id in &gone {
+            self.delete_group(id)?;
+        }
         Ok(())
     }
 
@@ -716,12 +749,46 @@ mod tests {
         let mut db = Db::open(None).unwrap();
         queue(&db, 1, 0);
         queue(&db, 2, 10 * DAY);
-        db.enqueue(&[1; 16], &env(), 10 * DAY).unwrap();
-        db.enqueue(&[2; 16], &env(), 10 * DAY).unwrap();
-        db.enqueue(&[2; 16], &env(), 10 * DAY).unwrap();
+        db.enqueue(&[1; 16], &env(), 10 * DAY, false).unwrap();
+        db.enqueue(&[2; 16], &env(), 10 * DAY, false).unwrap();
+        db.enqueue(&[2; 16], &env(), 10 * DAY, false).unwrap();
         db.recount_young(3 * DAY).unwrap();
         assert_eq!(db.young_queue_bytes(), 200);
         assert_eq!(db.queue_stats(&[2; 16]).unwrap(), (2, 200, 10 * DAY));
+    }
+
+    /// Review 2026-12-21c: what leaves leaves both sums at once, also with a
+    /// whole group or a transaction undone, not at the next recount or restart.
+    #[test]
+    fn both_sums_follow_every_way_out() {
+        let mut db = Db::open(None).unwrap();
+        let group = [9; 16];
+        db.create_group(&group, &[8; 16], &[9; 32], 0).unwrap();
+        queue(&db, 1, 0);
+        queue(&db, 2, 10 * DAY);
+        db.create(&[3; 16], &[103; 16], &[3; 32], 10 * DAY, Some(&group))
+            .unwrap();
+        db.recount_young(3 * DAY).unwrap();
+        let sums = |db: &Db| (db.total_queue_bytes(), db.young_queue_bytes());
+        let mut ids = Vec::new();
+        for (n, young) in [(1, false), (2, true), (2, true), (3, true)] {
+            ids.push(db.enqueue(&[n; 16], &env(), 0, young).unwrap());
+        }
+        assert_eq!(sums(&db), (400, 300));
+        db.begin().unwrap();
+        db.enqueue(&[2; 16], &env(), 0, true).unwrap();
+        db.rollback();
+        assert_eq!(sums(&db), (400, 300));
+        db.rollback();
+        db.ack(&[2; 16], ids[1]).unwrap();
+        db.ack(&[1; 16], ids[0]).unwrap();
+        db.ack(&[1; 16], ids[0]).unwrap();
+        assert_eq!(sums(&db), (200, 200));
+        db.delete(&[2; 16]).unwrap();
+        assert_eq!(sums(&db), (100, 100));
+        // The group goes with its reader's envelope.
+        db.expire_groups(200 * DAY, 90 * DAY).unwrap();
+        assert_eq!(sums(&db), (0, 0));
     }
 
     /// Audit 2026-11-30d, finding 7: one call gives back many pages, not one.
@@ -737,7 +804,7 @@ mod tests {
             ..env()
         };
         for _ in 0..100 {
-            db.enqueue(&[1; 16], &big, 0).unwrap();
+            db.enqueue(&[1; 16], &big, 0, false).unwrap();
         }
         db.delete(&[1; 16]).unwrap();
         let free = |db: &Db| -> i64 {
@@ -761,7 +828,7 @@ mod tests {
             queue(&db, 1, 0);
             db.publish(&[1; 16], &[key(1), key(2)], Some(&key(9)), 100)
                 .unwrap();
-            db.enqueue(&[1; 16], &env(), 0).unwrap();
+            db.enqueue(&[1; 16], &env(), 0, false).unwrap();
         }
         let mut db = Db::open(Some(&path)).unwrap();
         assert!(db.owns(&[1; 16], &[1; 32]).unwrap());
@@ -841,8 +908,8 @@ mod tests {
         queue(&db, 2, 0);
         queue(&db, 3, 0);
         for _ in 0..5 {
-            db.enqueue(&[2; 16], &env(), 0).unwrap();
-            db.enqueue(&[3; 16], &env(), 0).unwrap();
+            db.enqueue(&[2; 16], &env(), 0, false).unwrap();
+            db.enqueue(&[3; 16], &env(), 0, false).unwrap();
         }
         let (mut seen, mut after) = (Vec::new(), 0);
         loop {
@@ -896,8 +963,8 @@ mod tests {
         let mut db = Db::open(None).unwrap();
         queue(&db, 1, 0);
         queue(&db, 2, 0);
-        db.enqueue(&[2; 16], &env(), 0).unwrap();
-        db.enqueue(&[2; 16], &env(), 13 * DAY).unwrap();
+        db.enqueue(&[2; 16], &env(), 0, false).unwrap();
+        db.enqueue(&[2; 16], &env(), 13 * DAY, false).unwrap();
         db.touch(&[2; 16], 80 * DAY).unwrap();
 
         expire(&mut db, 15 * DAY, 14 * DAY, 90 * DAY);
@@ -920,8 +987,8 @@ mod tests {
             db.push(&[2; 16]).unwrap().as_deref(),
             Some("https://ntfy.sh/up1")
         );
-        db.enqueue(&[2; 16], &env(), 0).unwrap();
-        db.enqueue(&[1; 16], &env(), 0).unwrap();
+        db.enqueue(&[2; 16], &env(), 0, false).unwrap();
+        db.enqueue(&[1; 16], &env(), 0, false).unwrap();
         db.delete(&[2; 16]).unwrap();
         assert!(!db.owns(&[2; 16], &[2; 32]).unwrap());
         assert_eq!(db.recv_id(&[102; 16]).unwrap(), None);
@@ -1011,9 +1078,9 @@ mod tests {
         let mut db = Db::open(Some(&path)).unwrap();
         queue(&db, 1, 0);
         queue(&db, 2, 0);
-        let first = db.enqueue(&[1; 16], &env(), 0).unwrap();
-        db.enqueue(&[1; 16], &env(), DAY).unwrap();
-        db.enqueue(&[2; 16], &env(), DAY).unwrap();
+        let first = db.enqueue(&[1; 16], &env(), 0, false).unwrap();
+        db.enqueue(&[1; 16], &env(), DAY, false).unwrap();
+        db.enqueue(&[2; 16], &env(), DAY, false).unwrap();
         // Back to version 4: no counters, no triggers.
         db.conn
             .execute_batch(
@@ -1037,7 +1104,7 @@ mod tests {
             assert_eq!((n, b), full(&db, &q));
             assert_eq!(n, 0);
         }
-        db.enqueue(&[2; 16], &env(), 16 * DAY).unwrap();
+        db.enqueue(&[2; 16], &env(), 16 * DAY, false).unwrap();
         db.delete(&[2; 16]).unwrap();
         assert_eq!(db.queue_stats(&[2; 16]).unwrap(), (0, 0, 0));
         assert_eq!(db.total_queue_bytes(), 0);
@@ -1052,7 +1119,7 @@ mod tests {
         db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
         db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
             .unwrap();
-        db.enqueue(&[9; 16], &env(), 0).unwrap();
+        db.enqueue(&[9; 16], &env(), 0, false).unwrap();
         assert!(db.total_queue_bytes() > 0);
         // No message for 91 days, but its reader came by yesterday.
         db.touch(&[9; 16], 90 * day).unwrap();

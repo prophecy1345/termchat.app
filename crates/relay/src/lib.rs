@@ -971,8 +971,6 @@ fn handle(
                 match admit(relay, limits, reader, &envelope, now, true) {
                     Ok(Ok(relay_id)) => stored.push((reader, relay_id)),
                     Ok(Err(code)) => refused = Some(code),
-                    // shortcut: the in-memory byte counts keep a rolled-back
-                    // write until restart; only on a database error.
                     Err(e) => {
                         relay.db.rollback();
                         return Err(e);
@@ -1269,10 +1267,7 @@ fn admit(
     {
         return Ok(Err(ErrorCode::QueueFull));
     }
-    let relay_id = db(relay.db.enqueue(&to, envelope, unix))?;
-    if young {
-        relay.db.count_young(size);
-    }
+    let relay_id = db(relay.db.enqueue(&to, envelope, unix, young))?;
     relay.stats.envelopes += 1;
     relay.stats.envelope_bytes += size;
     Ok(Ok(relay_id))

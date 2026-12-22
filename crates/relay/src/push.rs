@@ -44,8 +44,7 @@ fn public(ip: IpAddr) -> bool {
             Some(v4) => public_v4(v4),
             None => {
                 let first = v6.segments()[0];
-                !(v6.is_loopback()
-                    || v6.is_unspecified()
+                !(v6.segments()[..6] == [0; 6] // ::1, ::, and IPv4 inside ::a.b.c.d
                     || v6.is_multicast()
                     || first & 0xfe00 == 0xfc00 // unique local
                     || first & 0xffc0 == 0xfe80 // link-local
@@ -186,6 +185,10 @@ mod tests {
             "0.0.0.0",
             "255.255.255.255",
             "::1",
+            "::",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::a00:1",
             "fd00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
