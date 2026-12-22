@@ -9,8 +9,8 @@ use crate::data::{
 };
 use std::sync::atomic::Ordering;
 use termchat_core::proto::{
-    AdminList, Envelope, EventUpdate, GroupId, ModeratorList, OLM_TYPE_MEGOLM, ReaderGrant, Ref,
-    Roster, RosterMember, SecretBytes,
+    AdminList, Envelope, EventUpdate, GroupId, ModeratorList, OLM_TYPE_MEGOLM, OLM_TYPE_PRE_KEY,
+    ReaderGrant, Ref, Roster, RosterMember, SecretBytes,
 };
 use termchat_core::{check_admin_change, verify_moderators};
 use zeroize::Zeroizing;
@@ -3119,6 +3119,17 @@ impl Engine {
         }
         // A session key from a member, or an admin's word to us alone, over Olm.
         let got = self.core().decrypt_on_reader(envelope);
+        // CI 2026-12-22: refused before anything of it was used up, so it
+        // reads later (`replay_pending_keys`). The newest are kept.
+        if matches!(got, Err(termchat_core::Error::UnknownSender))
+            && envelope.olm_type == OLM_TYPE_PRE_KEY
+        {
+            let early = &mut self.data.groups[g].early_keys;
+            if early.len() >= MAX_PENDING_KEYS {
+                early.remove(0);
+            }
+            early.push(envelope.clone());
+        }
         if let Ok(r) = got {
             let restart = self.restart_of(&r);
             match r.body {
@@ -4409,9 +4420,12 @@ impl Engine {
         }
     }
 
-    /// Keys that came before the roster or device list that names their
-    /// sender; those still unnamed wait again.
+    /// Keys that came before the roster, proof or device list that names
+    /// their sender; those still unnamed wait again.
     fn replay_pending_keys(&mut self, g: usize) {
+        for envelope in std::mem::take(&mut self.data.groups[g].early_keys) {
+            self.group_receive(g, &envelope);
+        }
         let gid = self.data.groups[g].id;
         let pending = std::mem::take(&mut self.data.groups[g].pending_keys);
         for (sender, key) in pending {
@@ -6528,6 +6542,7 @@ impl Engine {
                 let group = &mut self.data.groups[g];
                 group.waiting_for_move = false;
                 group.early.clear();
+                group.early_keys.clear();
                 for (_, _, readers) in &mut group.member_devices {
                     // Grants on the old queue do not identify devices on the new one.
                     readers.clear();
@@ -7093,6 +7108,69 @@ mod tests {
             password: "correct horse battery staple violin",
         };
         (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
+    }
+
+    /// CI 2026-12-22: Carol's group key reached Bob's reader before the proof
+    /// of who she is (ADR-084) and was dropped; she never sends it again.
+    #[tokio::test]
+    async fn a_key_that_comes_before_its_senders_proof_waits() {
+        let dir = std::env::temp_dir().join(format!("termchat-early-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bob = bare_engine("bob", 0, &dir);
+        let (admin, mut carol) = (Client::default(), Client::default());
+        let (gid, id) = ([9; 16], bob.core().identity());
+        let rows = vec![
+            roster_member(&admin.identity(), 1, "admin"),
+            roster_member(&id, 2, "bob"),
+            roster_member(&carol.identity(), 3, "carol"),
+        ];
+        let me = bob.me();
+        let mut group = Group {
+            id: gid,
+            relay_url: "ws://127.0.0.1:9/".into(),
+            ..Group::default()
+        };
+        group.set_roster(signed_roster(&admin, gid, 1, rows), &me);
+        bob.data.groups.push(group);
+        bob.start_group_session(0);
+        bob.know_members(0);
+        assert!(bob.data.groups[0].waiting.contains(&key(&carol)));
+
+        let session_key = carol.group_start(gid, now()).unwrap().to_vec();
+        carol.add_contact(&id).unwrap();
+        let claimed = bob.core().one_time_keys(1).remove(0);
+        carol.start_session(&me, &claimed).unwrap();
+        let body = Body::GroupKey {
+            group: gid,
+            key: SecretBytes(session_key),
+        };
+        let handed = carol.encrypt(&me, body).unwrap();
+        let said = Envelope {
+            version: proto::VERSION,
+            olm_type: OLM_TYPE_MEGOLM,
+            body: carol
+                .group_encrypt(
+                    gid,
+                    Body::Message {
+                        id: 1,
+                        sent_at: now(),
+                        expires_in: None,
+                        reply_to: None,
+                        text: "carol here".into(),
+                    },
+                )
+                .unwrap(),
+        };
+        bob.group_receive(0, &handed);
+        bob.group_receive(0, &said);
+        let heard = |e: &Engine| {
+            let messages = &e.data.groups[0].messages;
+            messages.iter().any(|m| m.text == "carol here")
+        };
+        assert!(!heard(&bob), "read without a proof");
+        bob.take_proofs(0, vec![carol.identity()]);
+        assert!(heard(&bob));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

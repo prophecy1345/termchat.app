@@ -1720,6 +1720,9 @@ impl Inner {
 /// A group's own handle, chosen by its admin (ADR-027).
 pub type GroupId = [u8; 16];
 
+/// `Envelope::olm_type` of a message that starts an Olm session.
+pub const OLM_TYPE_PRE_KEY: u8 = 0;
+
 /// `Envelope::olm_type` of a group message: Megolm, not Olm (ADR-027).
 pub const OLM_TYPE_MEGOLM: u8 = 2;
 

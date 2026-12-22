@@ -523,6 +523,10 @@ pub struct Group {
     pub waiting_for_move: bool,
     /// Group messages that came before their sender's key, to read later.
     pub early: Vec<Vec<u8>>,
+    /// Envelopes to our reader from a member not known yet: their roster or
+    /// proof (ADR-084) has still to come, and they do not send again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub early_keys: Vec<proto::Envelope>,
     /// ADR-028: each member's device list, as they signed it, and the reader
     /// made for each of their linked devices.
     pub member_devices: Vec<MemberDevices>,
@@ -2304,6 +2308,7 @@ impl Data {
             // Audit 2026-12-21 C6: waiting ciphertext with the keys to read it,
             // and who reacted to what, are conversation too.
             g.early.clear();
+            g.early_keys.clear();
             g.pending_keys.clear();
             g.reactions.clear();
             g.unreadable = 0;

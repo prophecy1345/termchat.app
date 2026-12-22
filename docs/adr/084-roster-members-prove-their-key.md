@@ -29,6 +29,8 @@ Safety numbers do not show it: they are built from the Ed25519 key alone. The at
 
 ### 3. Readers check before they store
 
+(Since 0.90.1 an envelope to our reader from a member still waiting for a proof is kept, up to 32 per group, and read once the proof comes. Until then it was dropped, and that member's messages stayed unread until their next key.)
+
 `know_members` checks each entry's proof before `add_member`. An entry without a valid proof is not stored in the core: its messages do not read, as with a mismatched key today, and the group shows "waiting for <name>'s key". A roster is not refused as a whole for one missing proof, so groups keep working while old members update.
 
 ### 4. A conflicting key is shown, not swallowed
