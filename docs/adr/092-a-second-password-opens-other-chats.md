@@ -1,6 +1,6 @@
 # ADR-092: a second password opens other chats (Android)
 
-Status: **proposed 2026-12-22**, waiting for the owner (questions below). No code yet. Русская версия: [092-a-second-password-opens-other-chats.ru.md](092-a-second-password-opens-other-chats.ru.md). PLAN H4. Builds on [ADR-003](003-duress-password.md) (two slots; it left this option for later), [ADR-070](070-android-keystore.md) and [ADR-088](088-an-old-copy-of-the-state-does-not-open.md) (state bound to the phone), [ADR-083](083-stay-connected-resume.md) ("stay connected"), [ADR-086](086-push-endpoints-stay-on-the-device.md) (push).
+Status: **postponed**: the owner chose option B, "travel mode" (2026-12-22, question 1); option A is neither accepted nor rejected. No code. Option B: the [guide](../guide/travel.md) and [ADR-093](093-moved-asks-about-the-backup.md). Русская версия: [092-a-second-password-opens-other-chats.ru.md](092-a-second-password-opens-other-chats.ru.md). PLAN H4. Builds on [ADR-003](003-duress-password.md) (two slots; it left this option for later), [ADR-070](070-android-keystore.md) and [ADR-088](088-an-old-copy-of-the-state-does-not-open.md) (state bound to the phone), [ADR-083](083-stay-connected-resume.md) ("stay connected"), [ADR-086](086-push-endpoints-stay-on-the-device.md) (push).
 
 ## Context
 

@@ -150,6 +150,7 @@ the same pages are in [docs/guide](docs/guide/):
 - [Terminal](docs/guide/terminal.md) · [Desktop app](docs/guide/desktop.md) ·
   [Android](docs/guide/android.md) · [Tor and bridges](docs/guide/tor.md)
 - [Backups, locking, wiping](docs/guide/safety.md) ·
+  [Travelling](docs/guide/travel.md) ·
   [Settings and data](docs/guide/settings.md) ·
   [Scripts and servers](docs/guide/scripts.md) ·
   [Run a relay](docs/self-host.md) · [If something goes wrong](docs/guide/trouble.md)

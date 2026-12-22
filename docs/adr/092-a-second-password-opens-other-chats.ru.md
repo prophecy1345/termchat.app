@@ -1,6 +1,6 @@
 # ADR-092: второй пароль открывает другую переписку (Android)
 
-Статус: **предложено 2026-12-22**, ждёт владельца (вопросы внизу). Кода нет. English version: [092-a-second-password-opens-other-chats.md](092-a-second-password-opens-other-chats.md). PLAN H4. Опирается на [ADR-003](003-duress-password.ru.md) (два слота; там этот вариант отложен «на потом»), [ADR-070](070-android-keystore.ru.md) и [ADR-088](088-an-old-copy-of-the-state-does-not-open.ru.md) (состояние, привязанное к телефону), [ADR-083](083-stay-connected-resume.ru.md) («stay connected»), [ADR-086](086-push-endpoints-stay-on-the-device.ru.md) (push).
+Статус: **отложено**: владелец выбрал вариант Б, «режим поездки» (2026-12-22, вопрос 1); вариант А не принят и не отвергнут. Кода нет. Вариант Б: [руководство](../guide/travel.ru.md) и [ADR-093](093-moved-asks-about-the-backup.ru.md). English version: [092-a-second-password-opens-other-chats.md](092-a-second-password-opens-other-chats.md). PLAN H4. Опирается на [ADR-003](003-duress-password.ru.md) (два слота; там этот вариант отложен «на потом»), [ADR-070](070-android-keystore.ru.md) и [ADR-088](088-an-old-copy-of-the-state-does-not-open.ru.md) (состояние, привязанное к телефону), [ADR-083](083-stay-connected-resume.ru.md) («stay connected»), [ADR-086](086-push-endpoints-stay-on-the-device.ru.md) (push).
 
 ## Контекст
 

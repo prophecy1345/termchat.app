@@ -150,6 +150,7 @@ irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/ins
 - [Терминал](docs/guide/terminal.ru.md) · [Приложение для компьютера](docs/guide/desktop.ru.md) ·
   [Android](docs/guide/android.ru.md) · [Tor и мосты](docs/guide/tor.ru.md)
 - [Копии, блокировка, стирание](docs/guide/safety.ru.md) ·
+  [Поездка](docs/guide/travel.ru.md) ·
   [Настройки и данные](docs/guide/settings.ru.md) ·
   [Скрипты и серверы](docs/guide/scripts.ru.md) ·
   [Свой relay](docs/self-host.ru.md) · [Если что-то не так](docs/guide/trouble.ru.md)

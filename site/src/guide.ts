@@ -20,6 +20,7 @@ export const sections: Section[] = [
   { slug: "android", title: { en: "Android", ru: "Android" } },
   { slug: "tor", title: { en: "Tor and bridges", ru: "Tor и мосты" } },
   { slug: "safety", title: { en: "Backups, locking, wiping", ru: "Копии, блокировка, стирание" } },
+  { slug: "travel", title: { en: "Travelling", ru: "Поездка" } },
   { slug: "settings", title: { en: "Settings and data", ru: "Настройки и данные" } },
   { slug: "ai", title: { en: "AI contact", ru: "AI-контакт" } },
   { slug: "scripts", title: { en: "Scripts and servers", ru: "Скрипты и серверы" } },

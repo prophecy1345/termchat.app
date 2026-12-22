@@ -13,6 +13,7 @@ These pages say how to use it, step by step. Each section stands on its own; the
 
 - New here: [Install](install.md), then [First run](first-run.md), then [Contacts](contacts.md).
 - Moving to a new device, or worried about losing it: [Backups, locking, wiping](safety.md).
+- A trip where your phone may be searched: [Travelling](travel.md).
 - Messages from a server or a script: [Scripts and servers](scripts.md).
 - An explicit, local-only AI pseudo-contact: [AI contact](ai.md).
 - Your own server for your friends: [Run a relay](../self-host.md).
