@@ -1,0 +1,1 @@
+Someone who asks to be a contact again and again shows once. Blocking also stops a group join request on its way, and a blocked or deleted contact can no longer keep waking your phone if the relay was out of reach. You are told when a report could not go out. Removed devices no longer use up the room for new ones.

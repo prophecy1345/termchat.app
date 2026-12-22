@@ -3,7 +3,10 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.90.0
+
+Fixes from the third review of 2026-12-21, now closed; the report is in
+`docs/security/review-2026-12-21c.md`.
 
 - **On-call pages from webhooks** (ADR-089). A page belongs to the hook and
   route that opened it, so another hook's token can no longer close it, join
@@ -19,6 +22,9 @@ the desktop app.
   could not go out.
 - **Blocking** also stops a group join request already on its way, and
   nothing that still waited goes to a contact you blocked or who left.
+- **A deleted queue stays deleted** (ADR-090). If the relay was out of reach
+  when you blocked or removed someone, the app asks again until the relay
+  answers; before, they could keep waking your phone for up to 90 days.
 - **Linked devices:** removed devices and links nobody finished no longer
   use up the room for four devices.
 - **New version notices** come from your own relay only.
