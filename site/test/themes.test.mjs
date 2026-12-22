@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { classic, colours, contrast, looks, mix, parseThemes, themes } from "../src/themes.ts";
+import { CIPHER_ALPHA, classic, colours, contrast, looks, mix, parseThemes, themes } from "../src/themes.ts";
 
 const source = readFileSync("../crates/engine/src/themes.rs", "utf8");
 
@@ -37,12 +37,13 @@ test("4.5:1 on every field, synth backdrop, title and primary button", () => {
     const { colours: c, scheme } = colours(p);
     const light = scheme === "light";
     const backdrop = mix(c.crust, light ? 0 : 0xffffff, light ? 0.20 : 0.15);
-    const backgrounds = [c.crust, c.mantle, c.base, c.surface0, c.horizon, backdrop, mix(c.mantle, c.mauve, 0.12)];
+    const canvas = mix(mix(c.horizon, p.overlay1, CIPHER_ALPHA), 0, light ? 0.042 : 0);
+    assert.ok(contrast(mix(c.crust, p.overlay1, CIPHER_ALPHA), c.crust) >= 1.2, `${name}: letters are visible`);
+    const backgrounds = [canvas, c.crust, c.mantle, c.base, c.surface0, c.horizon, backdrop, mix(c.mantle, c.mauve, 0.12)];
     for (const key of ["overlay0", "subtext", "text", "mauve", "pink", "blue", "green", "yellow", "red", "teal", "peach"]) {
       for (const bg of backgrounds) assert.ok(contrast(c[key], bg) >= 4.5, `${name}: ${key} on ${bg}`);
     }
-    const canvas = mix(c.horizon, light ? 0 : 0xffffff, 0.08);
-    const glow = mix(light ? mix(canvas, 0, 0.042) : canvas, c.mauve, 0.05);
+    const glow = mix(canvas, c.mauve, 0.05);
     // Plain uses blue on crust in reverse. Synth reverses the full gradient.
     for (let i = 0; i <= 255; i++) {
       const button = mix(c.mauve, c.pink, i / 255);

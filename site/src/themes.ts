@@ -63,6 +63,9 @@ export function contrast(a: number, b: number) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
+/** How strong the ciphertext behind the page is: about as visible as in the default look. */
+export const CIPHER_ALPHA = 0.25;
+
 export function colours(p: typeof classic) {
   const light = channels(p.panel_bg).reduce((a, b) => a + b) > 3 * 128;
   const ink = light ? 0 : 0xffffff;
@@ -70,19 +73,21 @@ export function colours(p: typeof classic) {
     crust: p.panel_bg, mantle: p === classic ? p.surface0 : p.panel_bg,
     base: p.active_row_bg, surface0: p.surface0,
   };
-  // Bound the synth backdrop even at full overlap: glow (7%), canvas (8%)
-  // and scanlines (4.2%, only reduce contrast on light backgrounds).
-  const backgrounds = [...Object.values(fields), mix(p.panel_bg, ink, light ? 0.20 : 0.15)];
+  // Text on the synth backdrop: the glow, a ciphertext letter, the title's
+  // shadow (5%) and, on light themes, a scanline (4.2%); on dark ones it only helps.
+  const horizon = mix(p.panel_bg, p.mauve, 0.07);
+  const letter = mix(mix(mix(horizon, p.overlay1, CIPHER_ALPHA), 0, light ? 0.042 : 0), p.mauve, 0.05);
+  const backgrounds = [...Object.values(fields), mix(p.panel_bg, ink, light ? 0.20 : 0.15), letter];
   function readable(rgb: number) {
     for (let i = 0; i <= 100; i++) {
       const colour = mix(rgb, ink, i / 100);
       // Leave room for rounding between gradient stops.
-      if (backgrounds.every((bg) => contrast(colour, bg) >= 4.6)) return colour;
+      if (backgrounds.every((bg) => contrast(colour, bg) >= 4.8)) return colour;
     }
     throw new Error(`themes.rs: cannot reach readable contrast on ${hex(p.panel_bg)}`);
   }
   const colours = {
-    ...fields, surface1: p.surface1, cipher: p.overlay1, horizon: mix(p.panel_bg, p.mauve, 0.07),
+    ...fields, surface1: p.surface1, horizon,
     overlay0: readable(p.overlay0), subtext: readable(p.subtext0), text: readable(p.text),
     mauve: readable(p.mauve), pink: readable(mix(p.mauve, p.red, 0.5)), blue: readable(p.accent),
     green: readable(p.green), yellow: readable(p.yellow), red: readable(p.red),

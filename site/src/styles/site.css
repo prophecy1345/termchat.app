@@ -1006,10 +1006,6 @@ footer li a {
 
 /* The default look and theme keep the original colours. For the rest, bound
    the layers behind text to the contrast budget in themes.ts. */
-[data-custom] #cipher {
-  opacity: 0.08;
-}
-
 [data-custom] .glow {
   text-shadow: 0 0 18px color-mix(in srgb, var(--mauve) 5%, transparent);
 }
