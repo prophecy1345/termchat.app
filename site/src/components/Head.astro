@@ -1,6 +1,7 @@
 ---
 // The <head> of every page: search engines and link previews read it.
 import type { Lang } from "../i18n";
+import { looks, themes } from "../themes";
 
 interface Props {
   lang: Lang;
@@ -28,6 +29,8 @@ const csp =
 <meta name="referrer" content="no-referrer" />
 <meta name="color-scheme" content="dark" />
 <meta name="theme-color" content="#11111b" />
+<link rel="stylesheet" href={url("/themes.css")} />
+<script is:inline src={url("/appearance.js")} data-looks={looks.join(" ")} data-themes={[...themes.keys()].join(" ")}></script>
 <title>{title}</title>
 <meta name="description" content={description} />
 <link rel="icon" href={url("/favicon.svg")} type="image/svg+xml" />

@@ -1,5 +1,6 @@
 ---
 // The same header on every page: the home page's sections, then the rest.
+import { looks, themes } from "../themes";
 import { REPO, texts, type Lang } from "../i18n";
 
 interface Props {
@@ -27,4 +28,15 @@ const at = (id: string) => (home ? `#${id}` : url(`${p}/#${id}`));
   <a href={url(`${p}/blog/`)}>{t.nav.blog}</a>
   <a href={REPO}>GitHub</a>
   <a class="lang" href={url(other)} hreflang={lang === "en" ? "ru" : "en"}>{lang === "en" ? "RU" : "EN"}</a>
+  <details class="appearance">
+    <summary>{t.appearance.title}</summary>
+    <div>
+      <label>{t.appearance.look} <select id="look" autocomplete="off">
+        {looks.map((name) => <option>{name}</option>)}
+      </select></label>
+      <label>{t.appearance.theme} <select id="theme" autocomplete="off">
+        {[...themes.keys()].map((name) => <option>{name}</option>)}
+      </select></label>
+    </div>
+  </details>
 </nav>

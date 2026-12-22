@@ -7,13 +7,13 @@ const WORDS = [
   "hello", "привет", "ratchet", "safety", "olm", "nonce", "see you at 8",
   "ciphertext", "no accounts", "onion", "forward secrecy", "termchat",
 ];
-const CIPHER = "rgba(88, 91, 112, 0.45)"; // Mocha surface2
-const PLAIN = "rgba(203, 166, 247, 0.9)"; // Mocha mauve
+const root = document.documentElement;
+const synth = () => !root.dataset.look || root.dataset.look === "synth";
 const SIZE = 15;
 const FRAME_MS = 66;
 const FLIPS = 0.012; // share of cells that change each frame
 
-const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
 const random = (n: number) => Math.floor(Math.random() * n);
 const glyph = () => GLYPHS[random(GLYPHS.length)];
 
@@ -22,6 +22,8 @@ type Word = { row: number; col: number; text: string; age: number };
 const canvas = document.getElementById("cipher") as HTMLCanvasElement | null;
 const ctx = canvas?.getContext("2d");
 if (canvas && ctx) {
+  let cipher = "";
+  let plain = "";
   let cols = 0;
   let rows = 0;
   let cw = 0;
@@ -32,6 +34,7 @@ if (canvas && ctx) {
     const x = (i % cols) * cw;
     const y = Math.floor(i / cols) * SIZE;
     ctx.clearRect(x, y, cw, SIZE);
+    ctx.globalAlpha = colour === plain ? 0.9 : 1;
     ctx.fillStyle = colour;
     ctx.fillText(text, x, y);
   };
@@ -49,7 +52,7 @@ if (canvas && ctx) {
     grid = Array.from({ length: cols * rows }, glyph);
     words = [];
     ctx.clearRect(0, 0, innerWidth, innerHeight);
-    grid.forEach((g, i) => cell(i, g, CIPHER));
+    grid.forEach((g, i) => cell(i, g, cipher));
   };
 
   // A word lives 45 frames: decrypts one letter per frame, holds, encrypts.
@@ -58,7 +61,7 @@ if (canvas && ctx) {
     [...w.text].forEach((ch, k) => {
       const i = w.row * cols + w.col + k;
       const shown = w.age > k && w.age < 30 + k;
-      cell(i, shown ? ch : (grid[i] = glyph()), shown ? PLAIN : CIPHER);
+      cell(i, shown ? ch : (grid[i] = glyph()), shown ? plain : cipher);
     });
     w.age += 1;
     return w.age < 30 + n;
@@ -68,7 +71,7 @@ if (canvas && ctx) {
     for (let k = 0; k < grid.length * FLIPS; k++) {
       const i = random(grid.length);
       if (!words.some((w) => i >= w.row * cols + w.col && i < w.row * cols + w.col + w.text.length)) {
-        cell(i, (grid[i] = glyph()), CIPHER);
+        cell(i, (grid[i] = glyph()), cipher);
       }
     }
     if (words.length < 3 && Math.random() < 0.06) {
@@ -80,35 +83,54 @@ if (canvas && ctx) {
     words = words.filter(step);
   };
 
-  resize();
   let timer = 0;
+  let animation = 0;
+  let last = 0;
+  const loop = (now: number) => {
+    if (now - last >= FRAME_MS) {
+      last = now;
+      frame();
+    }
+    animation = requestAnimationFrame(loop);
+  };
+  const update = () => {
+    cancelAnimationFrame(animation);
+    clearTimeout(timer);
+    if (!synth()) return;
+    const style = getComputedStyle(root);
+    cipher = style.getPropertyValue("--cipher").trim();
+    plain = style.getPropertyValue("--mauve").trim();
+    resize();
+    if (!still.matches) animation = requestAnimationFrame(loop);
+  };
   addEventListener("resize", () => {
     clearTimeout(timer);
-    timer = window.setTimeout(resize, 150);
+    if (synth()) timer = window.setTimeout(resize, 150);
   });
-  if (!still) {
-    let last = 0;
-    const loop = (now: number) => {
-      if (now - last >= FRAME_MS) {
-        last = now;
-        frame();
-      }
-      requestAnimationFrame(loop);
-    };
-    requestAnimationFrame(loop);
-  }
+  addEventListener("appearancechange", update);
+  still.addEventListener("change", update);
+  update();
 }
 
 // The title arrives as ciphertext and resolves letter by letter.
 for (const el of document.querySelectorAll<HTMLElement>("[data-decrypt]")) {
   const text = el.textContent ?? "";
-  if (still) continue;
+  let timer = 0;
   let shown = 0;
   const tick = () => {
     el.textContent = [...text].map((ch, k) => (k < shown ? ch : glyph())).join("");
     shown += 0.34;
-    if (shown <= text.length) setTimeout(tick, 45);
+    if (shown <= text.length) timer = window.setTimeout(tick, 45);
     else el.textContent = text;
   };
-  tick();
+  const update = () => {
+    if (still.matches || !synth()) {
+      clearTimeout(timer);
+      el.textContent = text;
+      shown = 0;
+    } else if (!shown) tick();
+  };
+  addEventListener("appearancechange", update);
+  still.addEventListener("change", update);
+  update();
 }

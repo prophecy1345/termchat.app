@@ -1,4 +1,5 @@
-/* Catppuccin Mocha, with a quiet 1980s synthwave horizon. */
+/* Catppuccin Mocha, with a quiet 1980s synthwave horizon.
+   Fractions of 255 match the original built stylesheet's eight-bit alpha. */
 :root {
   --crust: #11111b;
   --mantle: #181825;
@@ -16,6 +17,9 @@
   --yellow: #f9e2af;
   --peach: #fab387;
   --red: #f38ba8;
+  --horizon: #2a2440;
+  --cipher: #585b7073;
+  --round: 1;
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
   --width: 72rem;
 }
@@ -25,7 +29,7 @@
 }
 
 html {
-  background: radial-gradient(ellipse at 50% -10%, #2a2440 0%, var(--crust) 60%) fixed, var(--crust);
+  background: radial-gradient(ellipse at 50% -10%, var(--horizon) 0%, var(--crust) 60%) fixed, var(--crust);
   color: var(--text);
   font: 16px/1.6 var(--mono);
   scroll-behavior: smooth;
@@ -57,7 +61,7 @@ body {
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background: repeating-linear-gradient(0deg, rgb(0 0 0 / 0.12) 0 1px, transparent 1px 3px);
+  background: repeating-linear-gradient(0deg, color-mix(in srgb, black 12%, transparent) 0 1px, transparent 1px 3px);
   opacity: 0.35;
 }
 
@@ -77,6 +81,7 @@ a:hover {
   color: var(--pink);
 }
 
+summary:focus-visible,
 a:focus-visible,
 button:focus-visible,
 label:focus-within,
@@ -101,6 +106,7 @@ label:focus-within,
 
 /* Header */
 .top {
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -130,7 +136,7 @@ label:focus-within,
 .mark {
   width: 1.15em;
   height: 1.15em;
-  filter: drop-shadow(0 0 24px rgb(203 166 247 / 0.25));
+  filter: drop-shadow(0 0 24px color-mix(in srgb, var(--mauve) calc(64 / 255 * 100%), transparent));
 }
 
 nav {
@@ -148,7 +154,55 @@ nav .lang {
   color: var(--mauve);
   border: 1px solid var(--surface1);
   padding: 0 0.5rem;
-  border-radius: 4px;
+  border-radius: calc(4px * var(--round));
+}
+
+/* The blocking head script sets data-look before the header can paint. */
+html:not([data-look]) .appearance {
+  display: none;
+}
+
+.appearance summary {
+  cursor: pointer;
+  color: var(--mauve);
+}
+
+.appearance > div {
+  position: absolute;
+  right: 1.5rem;
+  margin-top: 0.5rem;
+  padding: 1rem;
+  background: var(--mantle);
+  border: 1px solid var(--surface1);
+  border-radius: calc(6px * var(--round));
+}
+
+.appearance label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.appearance label + label {
+  margin-top: 0.75rem;
+}
+
+.appearance select {
+  font: inherit;
+  width: 12rem;
+  padding: 0.25rem;
+  background: var(--surface0);
+  border: 1px solid var(--surface1);
+  border-radius: calc(4px * var(--round));
+  color: var(--text);
+}
+
+.appearance select:disabled {
+  opacity: 1;
+  background: var(--crust);
+  color: var(--subtext);
+  cursor: not-allowed;
 }
 
 /* Sections */
@@ -181,7 +235,7 @@ h2::before {
 }
 
 .glow {
-  text-shadow: 0 0 18px rgb(203 166 247 / 0.35), 0 0 42px rgb(245 194 231 / 0.15);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--mauve) calc(89 / 255 * 100%), transparent), 0 0 42px color-mix(in srgb, var(--pink) calc(38 / 255 * 100%), transparent);
 }
 
 .sub {
@@ -222,8 +276,8 @@ h2::before {
   display: inline-block;
   margin: 0 0 1.25rem;
   padding: 0.15rem 0.75rem;
-  border: 1px solid rgb(250 179 135 / 0.4);
-  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--peach) 40%, transparent);
+  border-radius: calc(999px * var(--round));
   color: var(--peach);
   font-size: 0.8rem;
 }
@@ -253,8 +307,8 @@ h2::before {
   display: inline-block;
   padding: 0.6rem 1.25rem;
   border: 1px solid var(--surface1);
-  border-radius: 6px;
-  background: rgb(49 50 68 / 0.6);
+  border-radius: calc(6px * var(--round));
+  background: color-mix(in srgb, var(--surface0) 60%, transparent);
   color: var(--text);
 }
 
@@ -279,8 +333,8 @@ h2::before {
   height: 260px;
   z-index: -1;
   background:
-    linear-gradient(transparent 0 92%, rgb(203 166 247 / 0.25) 92% 100%) 0 0 / 100% 40px,
-    linear-gradient(90deg, transparent 0 97%, rgb(245 194 231 / 0.18) 97% 100%) 0 0 / 60px 100%;
+    linear-gradient(in srgb, transparent 0 92%, color-mix(in srgb, var(--mauve) calc(64 / 255 * 100%), transparent) 92% 100%) 0 0 / 100% 40px,
+    linear-gradient(90deg in srgb, transparent 0 97%, color-mix(in srgb, var(--pink) calc(46 / 255 * 100%), transparent) 97% 100%) 0 0 / 60px 100%;
   transform: perspective(300px) rotateX(60deg);
   transform-origin: bottom;
   mask-image: linear-gradient(transparent, #000 70%);
@@ -288,15 +342,16 @@ h2::before {
 
 /* Terminal mock-up: the real interface, in HTML. */
 .terminal {
+  font-family: var(--mono);
   max-width: 52rem;
   margin: 0 auto 4rem;
   text-align: left;
   font-size: 0.85rem;
   line-height: 1.5;
-  background: rgb(30 30 46 / 0.94);
+  background: color-mix(in srgb, var(--base) calc(240 / 255 * 100%), transparent);
   border: 1px solid var(--surface0);
-  border-radius: 10px;
-  box-shadow: 0 30px 80px rgb(0 0 0 / 0.5), 0 0 60px rgb(203 166 247 / 0.08);
+  border-radius: calc(10px * var(--round));
+  box-shadow: 0 30px 80px color-mix(in srgb, black 50%, transparent), 0 0 60px color-mix(in srgb, var(--mauve) calc(20 / 255 * 100%), transparent);
   overflow-x: auto;
 }
 
@@ -319,7 +374,7 @@ h2::before {
 .term-bar i {
   width: 0.7rem;
   height: 0.7rem;
-  border-radius: 50%;
+  border-radius: calc(50% * var(--round));
   background: var(--surface1);
 }
 
@@ -354,7 +409,7 @@ h2::before {
   background: var(--base);
   color: var(--text);
   font-weight: 700;
-  box-shadow: inset 0 0 0 100vmax rgb(49 50 68 / 0.6);
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--surface0) 60%, transparent);
 }
 
 .count {
@@ -455,8 +510,8 @@ h2::before {
   width: 100%;
   height: auto;
   border: 1px solid var(--surface0);
-  border-radius: 10px;
-  box-shadow: 0 30px 80px rgb(0 0 0 / 0.5), 0 0 60px rgb(203 166 247 / 0.12);
+  border-radius: calc(10px * var(--round));
+  box-shadow: 0 30px 80px color-mix(in srgb, black 50%, transparent), 0 0 60px color-mix(in srgb, var(--mauve) calc(31 / 255 * 100%), transparent);
 }
 
 .phone-shots {
@@ -472,8 +527,8 @@ h2::before {
   width: 100%;
   height: auto;
   border: 1px solid var(--surface0);
-  border-radius: 14px;
-  box-shadow: 0 20px 50px rgb(0 0 0 / 0.45);
+  border-radius: calc(14px * var(--round));
+  box-shadow: 0 20px 50px color-mix(in srgb, black 45%, transparent);
 }
 
 @media (max-width: 640px) {
@@ -506,8 +561,8 @@ h2::before {
 .card {
   padding: 1.25rem;
   border: 1px solid var(--surface0);
-  border-radius: 8px;
-  background: rgb(24 24 37 / 0.88);
+  border-radius: calc(8px * var(--round));
+  background: color-mix(in srgb, var(--mantle) calc(224 / 255 * 100%), transparent);
 }
 
 .card h3 {
@@ -553,7 +608,7 @@ h2::before {
 .steps li {
   padding: 1.25rem;
   border-left: 2px solid var(--mauve);
-  background: rgb(24 24 37 / 0.88);
+  background: color-mix(in srgb, var(--mantle) calc(224 / 255 * 100%), transparent);
 }
 
 .steps .num {
@@ -587,7 +642,7 @@ h2::before {
 .tabs label {
   padding: 0.4rem 1rem;
   border: 1px solid var(--surface1);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--round));
   cursor: pointer;
   color: var(--subtext);
 }
@@ -604,8 +659,8 @@ h2::before {
   margin-top: 0.75rem;
   padding: 1.25rem;
   border: 1px solid var(--surface0);
-  border-radius: 8px;
-  background: rgb(24 24 37 / 0.92);
+  border-radius: calc(8px * var(--round));
+  background: color-mix(in srgb, var(--mantle) calc(235 / 255 * 100%), transparent);
 }
 
 .panel p {
@@ -634,7 +689,7 @@ h2::before {
   padding: 0.6rem 0.8rem;
   background: var(--crust);
   border: 1px solid var(--surface0);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--round));
 }
 
 .cmd code {
@@ -654,7 +709,7 @@ h2::before {
   flex: none;
   padding: 0.2rem 0.7rem;
   border: 1px solid var(--surface1);
-  border-radius: 4px;
+  border-radius: calc(4px * var(--round));
   background: var(--surface0);
   color: var(--subtext);
   font: inherit;
@@ -753,7 +808,7 @@ footer .about {
 .doc pre {
   background: var(--mantle);
   border: 1px solid var(--surface0);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--round));
   padding: 0.75rem 1rem;
   overflow-x: auto;
 }
@@ -761,6 +816,17 @@ footer .about {
 .doc code {
   font-family: var(--mono);
   font-size: 0.9em;
+}
+
+/* Guide tables have no scrolling wrapper. Break long paths on narrow pages. */
+@media (max-width: 64rem) {
+  main {
+    overflow-wrap: break-word;
+  }
+
+  .doc .md table {
+    overflow-wrap: anywhere;
+  }
 }
 
 .doc .scroll {
@@ -835,7 +901,7 @@ footer li a {
   overflow-y: auto;
   padding: 1rem 0.75rem;
   border: 1px solid var(--surface0);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--round));
   background: color-mix(in srgb, var(--mantle) 85%, transparent);
   box-shadow: 0 0 24px -12px var(--mauve);
 }
@@ -930,4 +996,84 @@ footer li a {
   align-items: center;
   gap: 1rem;
   margin: 2.5rem 0 1rem;
+}
+
+/* Keep the original synth colours until a visitor chooses a palette. Bound
+   the layers behind text to the contrast budget in themes.ts. */
+[data-custom] #cipher {
+  opacity: 0.08;
+}
+
+[data-custom] .glow {
+  text-shadow: 0 0 18px color-mix(in srgb, var(--mauve) 5%, transparent);
+}
+
+[data-custom] .terminal {
+  background: var(--base);
+}
+
+[data-custom] .guide-menu {
+  background: var(--mantle);
+}
+
+[data-custom] .guide-menu li a[aria-current="page"] {
+  background: color-mix(in srgb, var(--mauve) 12%, var(--mantle));
+}
+
+/* Astro's highlighter sets inline GitHub Dark colours, even on light pages. */
+[data-custom] .astro-code {
+  background: var(--mantle) !important;
+  color: var(--text) !important;
+}
+
+[data-custom] .astro-code span {
+  color: inherit !important;
+}
+
+html[data-look="plain"] {
+  --round: 2;
+  font-family: system-ui, sans-serif;
+
+  & .button.primary { background: var(--blue); }
+}
+
+html[data-look="2000s"] {
+  --round: 0;
+  font-family: Tahoma, Verdana, sans-serif;
+}
+
+html:is([data-look="plain"], [data-look="2000s"]) {
+  background: var(--crust);
+
+  & :is(#cipher, .scanlines, .grid) { display: none; }
+  & :is(.typing, .caret) { animation: none; }
+  & .mark { filter: none; }
+  & .hero .name {
+    background: none;
+    color: var(--text);
+    text-shadow: none;
+  }
+  & :is(.terminal, .guide-menu, .window-shot img, .phone-shots img, .term-side .row.active) {
+    box-shadow: none;
+  }
+  & .term-side .row.active { background: var(--surface0); }
+}
+
+[data-look="2000s"] {
+  & :is(.card, .steps li, .panel, .cmd, .terminal, .guide-menu, .doc pre, .doc th, .doc td) {
+    background: var(--mantle);
+    border-color: var(--surface1);
+  }
+  & .feature-tabs .panel { background: none; }
+  & :is(.button, .cmd button, .tabs label, .lang) {
+    background: var(--base);
+    color: var(--text);
+    border-color: var(--mantle) var(--subtext) var(--subtext) var(--mantle);
+    box-shadow: inset -1px -1px var(--surface1);
+  }
+  & :is(.button, .cmd button, .tabs label, .lang):active,
+  & .tabs input:checked + label {
+    border-color: var(--subtext) var(--mantle) var(--mantle) var(--subtext);
+    box-shadow: inset 1px 1px var(--surface1);
+  }
 }
