@@ -1,0 +1,1 @@
+Fixes: an edit could overwrite a message in another channel after a jump to a pin; search and share open the right channel; a lost connection is noticed sooner. MOVED asks before it erases your backup, and a backup is read back after saving. Messages that went nearby have a small icon of two phones. New guide page: travelling with your account left at home.

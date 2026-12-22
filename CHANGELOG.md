@@ -35,6 +35,9 @@ the desktop app.
 - **Travelling:** a new guide page on leaving your account at home,
   https://termchat.app/docs/travel/.
 
+The fixes come from a review before this release:
+`docs/security/review-2026-12-22b.md`.
+
 ## 0.91.0
 
 - **Nearby, without the internet** (Android, ADR-091). Two contacts on the
