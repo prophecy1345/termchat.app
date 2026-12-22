@@ -176,12 +176,13 @@ async fn a_page_belongs_to_the_source_that_opened_it() {
         "--route",
         "ops=page:alice",
     ]);
-    let stderr = tokio::process::ChildStderr::from_std(hook.stderr.take().unwrap()).unwrap();
-    let mut log = BufReader::new(stderr).lines();
-    let ready = log.next_line().await.unwrap().unwrap();
+    let mut log = std::io::BufReader::new(hook.stderr.take().unwrap());
+    let mut ready = String::new();
+    std::io::BufRead::read_line(&mut log, &mut ready).unwrap();
     let (_, at) = ready.split_once("listening on ").unwrap();
     let (at, _) = at.split_once(',').unwrap();
-    tokio::spawn(async move { while let Ok(Some(_)) = log.next_line().await {} });
+    // Read on, so the hook never waits to write its log.
+    std::thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
     let names = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
     assert_eq!(post(at, &token, "firing", &names("one", 1)).await, 200);
     let foreign = json!({ "cmd": "resolve", "key": "am:one0" });
