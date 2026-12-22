@@ -457,7 +457,7 @@ termchat hook --token-file /etc/termchat/hook-token \
 - An Alertmanager or Grafana alert becomes `FIRING (2)` and one line per alert: its name, `instance`, and the `summary` or `description` annotation. Other labels stay out unless `--labels` names them: they often hold internal addresses.
 - **Repeats:** the same alert on the same route within 10 minutes is not sent again; the hook answers `200` and counts it. The next time it goes out, a line says how many repeats were held back. The hook remembers up to 1000 alert texts over all routes for this, and forgets the oldest first. Paging routes are not affected.
 - **Quiet hours:** `--quiet 22:00-08:00` (UTC) holds alerts back at night. Only an Alertmanager or Grafana alert that is firing with the label `severity` set to `critical` or `page` goes through; the rest are answered `200`, kept on this machine, and arrive as one summary per route when the quiet hours end: how many came, each alert once with how often. Paging routes are not affected.
-- Answers: `200` once the relay has the message, `503` when the daemon or relay is not there (Alertmanager retries), `400` for a body that is not the route's format, `413` over 1 MiB, `429` over 30 messages a minute per route.
+- Answers: `200` once the relay has the message, `503` when the daemon or relay is not there (Alertmanager retries), `400` for a body that is not the route's format, `413` over 1 MiB, and `503` again above 30 messages a minute per route; on a paging route each firing alert counts as one.
 
 Alertmanager, in `alertmanager.yml`:
 
@@ -491,7 +491,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-What an alert says lands in the chat history on every device that gets it. Keep secrets out of annotations. Whoever holds the token can write to the routes and nothing more: no reading, no other recipients, no commands to the server. To change it, replace the file and restart `hook`.
+What an alert says lands in the chat history on every device that gets it. Keep secrets out of annotations. Whoever holds the token can write to the routes, and on a paging route open and resolve this hook's pages; nothing more: no reading, no other recipients, no commands to the server. To change it, replace the file and restart `hook`.
 
 ## On-call paging
 
@@ -509,6 +509,14 @@ termchat page --to alice --then bob --every 5m --escalate 15m --key disk-web1 \
 - Every contact in the chain must be accepted and verified. Pages go to contacts only, never to groups. They live in the daemon's memory: a daemon restart drops them.
 
 From the webhook receiver, a route pages instead of sending: `--route oncall=page:alice,bob:15m`. A firing Alertmanager alert opens a page keyed by its fingerprint, the same alert resolved resolves it; an Uptime Kuma monitor going down pages, coming up resolves.
+
+A page belongs to the hook and the route that opened it ([ADR-089](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/089-a-page-belongs-to-its-source.md)):
+
+- The same alert on two paging routes opens two pages. `termchat resolve --key` ends only pages opened with `termchat page`.
+- Each hook can have 64 open pages over all its routes, and `termchat page` has 64 of its own.
+- One token opens all routes of its hook. Give monitoring systems that must not close each other's pages a `termchat hook` each, with its own token file and `--listen` port. Hooks in separate containers with one daemon need different ports as well.
+- After a restart with another `--listen` or route name, a hook cannot resolve the pages it opened before. They end by `ack` or after 2 hours.
+- If the token leaked, replace it, restart `hook`, and restart the daemon: that drops the open pages and their reminders.
 
 An acknowledgement only stops the reminders. It authorizes nothing on the server, and nothing a contact sends can run a command there.
 

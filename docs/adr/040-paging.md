@@ -41,6 +41,8 @@ Pages live in the daemon's memory, as `ask` requests do. A daemon restart drops 
 | `5` | A contact ineligible, too many pages, or a permanent send failure. |
 | `6` | Daemon unavailable or lost. |
 
+> Changed by [ADR-089](089-a-page-belongs-to-its-source.md): a page is found by its source and key, and the 64-page cap is per hook.
+
 ## Threat model
 
 - **Whoever holds an unlocked primary device of a paged contact can acknowledge**, as with `ask`. An acknowledgement only stops reminders; it authorises nothing on the server.

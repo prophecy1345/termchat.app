@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **On-call pages from webhooks** (ADR-089). A page belongs to the hook and
+  route that opened it, so another hook's token can no longer close it, join
+  it or use up its place. Each `termchat hook` can have 64 open pages, and
+  `termchat page` has 64 of its own. The same alert on two paging routes now
+  pages both. `termchat resolve` ends only pages opened with `termchat page`.
+- **Webhook limit:** above 30 messages a minute per route `termchat hook`
+  answers 503 instead of 429, so Alertmanager tries again. On a paging route
+  each firing alert counts.
+
 ## 0.89.0
 
 Fixes from the third review of 2026-12-21; the report is in

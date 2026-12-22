@@ -271,8 +271,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   secrets in the output. Use `--lines 0` or `--failures-only` for such
   commands.
 - **Monitoring webhooks** (ADR-039). `hook` listens on a local TCP port.
-  Its token is a send-only key to the configured routes: a leak lets someone
-  post text as the server identity there, nothing more. Another local user
+  Its token is a key to the configured routes only: a leak lets someone post
+  text as the server identity there and, on a route that pages, open and
+  resolve this hook's pages, nothing more. Another local user
   can connect but gets `401` without the token. Off loopback the token
   crosses the network in the clear unless a TLS proxy stands in front.
   Alert annotations land in the chat history in full.
@@ -280,6 +281,10 @@ that shows when someone was active, for as long as Prometheus keeps it.
   device can acknowledge a page; that only stops the reminders and
   authorizes nothing on the server. The relay sees the rhythm of reminders,
   not their text. Pages live in the daemon's memory and a restart drops them.
+  A page belongs to the hook and route that opened it (ADR-089): another
+  hook's token can neither resolve nor join it, nor use up its 64 places.
+  A stolen token can still say "resolved" for its own hook's pages, so
+  sources that must not affect each other need a hook and a token each.
 - **The start of a new session.** An Olm pre-key message is longer than a normal
   one; the relay can notice. The relay also chooses whether a new session
   starts on a one-time key or on the fallback key. On the fallback key, the

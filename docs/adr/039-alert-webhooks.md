@@ -43,6 +43,8 @@ Plain text only (rule 9): no markup, links stay text. Control characters are rem
 
 HTTP through `hyper` 1.x with `hyper-util` and `http-body-util`, already in the build through Arti: no new crate in `Cargo.lock`, only new direct dependencies of the client. JSON through `serde_json`, already used. No HTTP parser of our own. The JSON-to-text mapping gets negative tests and a fuzz target (rule 4).
 
+> Changed by [ADR-089](089-a-page-belongs-to-its-source.md): over the limit the answer is `503`, on a paging route each firing alert counts, and the token can also open and resolve its hook's pages.
+
 ## Threat model
 
 - **The token is a send-only key** to the configured routes. A leak lets someone post text as the server identity to those chats, and nothing more: no reading, no other recipients, no contacts, no commands to the server. Rotate it by changing the file and restarting `hook`.
