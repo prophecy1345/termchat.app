@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::{Fail, err, ok};
 
-/// Open pages per daemon (ADR-040, section 3).
+/// Open pages per hook, and as many for `termchat page` (ADR-089, section 2).
 pub(super) const MAX_PAGES: usize = 64;
 /// Contacts in one chain.
 const MAX_CHAIN: usize = 8;
@@ -78,7 +78,12 @@ pub(in crate::cli) fn result(line: &str) -> Result<(), Fail> {
         .result()
 }
 
+/// The hook's address and its route; `None` for `termchat page` (ADR-089).
+type Source = Option<(String, String)>;
+
 pub(super) struct Page {
+    /// With `key`, what a repeat or a resolution must match.
+    source: Source,
     key: String,
     text: String,
     /// Pinned at start, every one verified then.
@@ -113,6 +118,7 @@ pub(super) fn register(
     }
     let wait = request["wait"].as_bool().unwrap_or(true);
     let mut begin = || -> Result<Option<Page>, Outcome> {
+        let source = source(request).ok_or(Outcome::Invalid)?;
         let text = request["text"]
             .as_str()
             .map(str::trim)
@@ -126,7 +132,10 @@ pub(super) fn register(
                 getrandom::u64().map_err(|_| Outcome::Unavailable)?
             ),
         };
-        if let Some(p) = pages.iter_mut().find(|p| p.key == key) {
+        if let Some(p) = pages
+            .iter_mut()
+            .find(|p| p.source == source && p.key == key)
+        {
             p.firing += 1;
             if p.acked_by.is_none() {
                 let note = format!("Still firing ({}): {}", p.firing, first_line(&p.text));
@@ -139,7 +148,9 @@ pub(super) fn register(
             }
             return Ok(None);
         }
-        if pages.len() >= MAX_PAGES {
+        let hook = source.as_ref().map(|(hook, _)| hook);
+        let ours = |p: &&Page| p.source.as_ref().map(|(hook, _)| hook) == hook;
+        if pages.iter().filter(ours).count() >= MAX_PAGES {
             return Err(Outcome::TooMany);
         }
         let step = |name: &str, default: u64| match request[name].as_u64() {
@@ -171,6 +182,7 @@ pub(super) fn register(
                 .ok_or(Outcome::Invalid)
         };
         let mut page = Page {
+            source,
             key,
             text: text.to_string(),
             chain,
@@ -209,6 +221,11 @@ pub(super) fn register(
     }
 }
 
+/// `None`: not a source.
+fn source(request: &Value) -> Option<Source> {
+    serde_json::from_value(request["source"].clone()).ok()
+}
+
 fn resolve(
     e: &mut Engine,
     request: &Value,
@@ -216,7 +233,13 @@ fn resolve(
     pages: &mut Vec<Page>,
 ) {
     let key = request["key"].as_str().unwrap_or_default();
-    let Some(at) = pages.iter().position(|p| p.key == key) else {
+    let Some(source) = source(request) else {
+        return Outcome::Invalid.send(reply);
+    };
+    let Some(at) = pages
+        .iter()
+        .position(|p| p.source == source && p.key == key)
+    else {
         let _ = reply.send(err(Fail(3, "no open page with this key".into())));
         return;
     };
@@ -237,7 +260,7 @@ fn resolve(
     let _ = reply.send(ok(json!({})));
 }
 
-/// `ack CODE` from a paged contact: that contact and the page.
+/// `ack CODE` from a paged contact: that contact and the code, which names one page.
 pub(super) fn matching_ack(
     pages: &[Page],
     key: Ed25519Key,
@@ -252,19 +275,16 @@ pub(super) fn matching_ack(
     }
     pages.iter().find_map(|p| {
         let open = p.acked_by.is_none() && Instant::now() < p.until;
-        let ours = p
-            .codes
-            .iter()
-            .zip(&p.chain)
-            .any(|(c, who)| *who == key && c.eq_ignore_ascii_case(code));
-        (open && ours).then(|| (key, p.key.clone()))
+        let mut codes = p.codes.iter().zip(&p.chain);
+        let (ours, _) = codes.find(|(c, who)| **who == key && c.eq_ignore_ascii_case(code))?;
+        open.then(|| (key, ours.clone()))
     })
 }
 
 pub(super) fn progress(e: &mut Engine, pages: &mut Vec<Page>, ack: Option<(Ed25519Key, String)>) {
     let now = Instant::now();
     pages.retain_mut(|p| {
-        if let Some((who, _)) = ack.as_ref().filter(|(_, k)| *k == p.key) {
+        if let Some((who, _)) = ack.as_ref().filter(|(_, code)| p.codes.contains(code)) {
             // Still a verified contact at the time of the decision (ADR-032).
             if let Ok(i) = e.verified_contact(who) {
                 p.acked_by = Some(*who);
@@ -390,6 +410,7 @@ mod tests {
     fn page(codes: &[&str], acked: bool) -> Page {
         let now = Instant::now();
         Page {
+            source: None,
             key: "disk".into(),
             text: "Disk full\nmore".into(),
             chain: vec![[1; 32], [2; 32], [3; 32]],
@@ -413,11 +434,11 @@ mod tests {
         let ack = |key, text| matching_ack(&pages, key, text);
         assert_eq!(
             ack([1; 32], "ack aaaaaaaaaaaaaaaa"),
-            Some(([1; 32], "disk".into()))
+            Some(([1; 32], "aaaaaaaaaaaaaaaa".into()))
         );
         assert_eq!(
             ack([2; 32], " ACK BBBBBBBBBBBBBBBB\n"),
-            Some(([2; 32], "disk".into()))
+            Some(([2; 32], "bbbbbbbbbbbbbbbb".into()))
         );
         // Another's code, a contact not paged yet, a stranger, other words.
         assert_eq!(ack([1; 32], "ack bbbbbbbbbbbbbbbb"), None);

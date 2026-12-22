@@ -32,7 +32,7 @@ const MAX_CONNECTIONS: usize = 16;
 const PER_PEER: usize = 4;
 /// To read the headers, and again for the body.
 const READ_LIMIT: Duration = Duration::from_secs(10);
-/// Messages a minute per route; above it the answer is 429.
+/// Messages a minute per route, firing alerts if it pages; above it the answer is 503.
 const PER_MINUTE: usize = 30;
 /// How long the daemon may take to hand a message to the relay.
 const SEND_TIMEOUT: u64 = 30;
@@ -145,6 +145,8 @@ struct Route {
 
 struct Hook {
     home: PathBuf,
+    /// Where it listens: with the route, the source of its pages (ADR-089).
+    listen: String,
     token: Zeroizing<String>,
     routes: HashMap<String, Route>,
     labels: Vec<String>,
@@ -261,6 +263,7 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
     let listener = TcpListener::bind(listen)
         .await
         .map_err(|e| Fail(1, format!("cannot listen on {listen}: {e}")))?;
+    let listen = listener.local_addr().unwrap_or(listen);
     let mut names: Vec<_> = routes.keys().cloned().collect();
     names.sort();
     eprintln!(
@@ -269,6 +272,7 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
     );
     let hook = Arc::new(Hook {
         home,
+        listen: listen.to_string(),
         token,
         routes,
         labels,
@@ -609,9 +613,9 @@ async fn respond(hook: &Hook, path: &str, req: Request<Incoming>) -> Response<Fu
             "the same alert is being sent: try again later\n",
         );
     };
-    if !hook.take_slot(path) {
+    if !hook.take_slots(path, 1) {
         return answer(
-            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
             "too many alerts: try again later\n",
         );
     }
@@ -697,27 +701,34 @@ async fn page(
     let Some(incidents) = alert::incidents(format, body, &hook.labels, path) else {
         return answer(StatusCode::BAD_REQUEST, "not this route's format\n");
     };
-    if !hook.take_slot(path) {
+    let firing = incidents.iter().filter(|i| i.firing).count();
+    if !hook.take_slots(path, firing.max(1)) {
         return answer(
-            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
             "too many alerts: try again later\n",
         );
     }
+    let source = json!([hook.listen, path]);
     let mut worst = StatusCode::OK;
     for incident in incidents {
         let request = match incident.firing {
             true => json!({
                 "cmd": "page", "to": chain, "text": incident.text, "key": incident.key,
-                "escalate": escalate, "wait": false,
+                "escalate": escalate, "wait": false, "source": source,
             }),
-            false => json!({ "cmd": "resolve", "key": incident.key }),
+            false => json!({ "cmd": "resolve", "key": incident.key, "source": source }),
         };
         let status = match call(&hook.home, &request).await {
             // A resolution for a page this daemon never opened, or already closed.
             Some(Ok(_)) | Some(Err(Fail(3, _))) if !incident.firing => StatusCode::OK,
             Some(Ok(v)) if v["page"] == "opened" => StatusCode::OK,
             None | Some(Err(Fail(1 | 4 | 6, _))) => StatusCode::SERVICE_UNAVAILABLE,
-            Some(Ok(v)) if matches!(v["page"].as_str(), Some("unavailable" | "send_failed")) => {
+            Some(Ok(v))
+                if matches!(
+                    v["page"].as_str(),
+                    Some("unavailable" | "send_failed" | "too_many")
+                ) =>
+            {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -775,8 +786,8 @@ impl Hook {
         fresh.then_some(Sending { hook: self, key })
     }
 
-    /// One of `PER_MINUTE` sends a minute for `route`.
-    fn take_slot(&self, route: &str) -> bool {
+    /// `n` of the `PER_MINUTE` sends a minute for `route`, or none of them.
+    fn take_slots(&self, route: &str, n: usize) -> bool {
         let Ok(mut sent) = self.sent.lock() else {
             return false;
         };
@@ -788,10 +799,10 @@ impl Hook {
         {
             times.pop_front();
         }
-        if times.len() >= PER_MINUTE {
+        if times.len() + n > PER_MINUTE {
             return false;
         }
-        times.push_back(now);
+        times.extend(std::iter::repeat_n(now, n));
         true
     }
 }
@@ -799,6 +810,21 @@ impl Hook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hook() -> Hook {
+        Hook {
+            home: PathBuf::new(),
+            listen: String::new(),
+            token: Zeroizing::new(String::new()),
+            routes: HashMap::new(),
+            labels: Vec::new(),
+            sent: Mutex::new(HashMap::new()),
+            repeats: Mutex::new(HashMap::new()),
+            quiet: None,
+            held: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashSet::new()),
+        }
+    }
 
     #[test]
     fn routes_parse_with_and_without_a_format() {
@@ -828,17 +854,7 @@ mod tests {
 
     #[test]
     fn repeats_are_counted_then_said_once() {
-        let hook = Hook {
-            home: PathBuf::new(),
-            token: Zeroizing::new(String::new()),
-            routes: HashMap::new(),
-            labels: Vec::new(),
-            sent: Mutex::new(HashMap::new()),
-            repeats: Mutex::new(HashMap::new()),
-            quiet: None,
-            held: Mutex::new(HashMap::new()),
-            sending: Mutex::new(HashSet::new()),
-        };
+        let hook = hook();
         let t0 = Instant::now();
         let later = |s: u64| t0 + Duration::from_secs(s);
         assert_eq!(
@@ -917,17 +933,7 @@ mod tests {
 
     #[test]
     fn the_same_alert_goes_once_while_it_is_being_sent() {
-        let hook = Hook {
-            home: PathBuf::new(),
-            token: Zeroizing::new(String::new()),
-            routes: HashMap::new(),
-            labels: Vec::new(),
-            sent: Mutex::new(HashMap::new()),
-            repeats: Mutex::new(HashMap::new()),
-            quiet: None,
-            held: Mutex::new(HashMap::new()),
-            sending: Mutex::new(HashSet::new()),
-        };
+        let hook = hook();
         let first = hook.start_sending("ops", "disk full");
         assert!(first.is_some());
         assert!(hook.start_sending("ops", "disk full").is_none());
@@ -972,21 +978,14 @@ mod tests {
 
     #[test]
     fn a_route_takes_at_most_its_share_a_minute() {
-        let hook = Hook {
-            home: PathBuf::new(),
-            token: Zeroizing::new(String::new()),
-            routes: HashMap::new(),
-            labels: Vec::new(),
-            sent: Mutex::new(HashMap::new()),
-            repeats: Mutex::new(HashMap::new()),
-            quiet: None,
-            held: Mutex::new(HashMap::new()),
-            sending: Mutex::new(HashSet::new()),
-        };
-        for _ in 0..PER_MINUTE {
-            assert!(hook.take_slot("ops"));
+        let hook = hook();
+        for _ in 1..PER_MINUTE {
+            assert!(hook.take_slots("ops", 1));
         }
-        assert!(!hook.take_slot("ops"));
-        assert!(hook.take_slot("other"));
+        // All or none: two do not fit, and the refusal takes nothing.
+        assert!(!hook.take_slots("ops", 2));
+        assert!(hook.take_slots("ops", 1));
+        assert!(!hook.take_slots("ops", 1));
+        assert!(hook.take_slots("other", PER_MINUTE));
     }
 }

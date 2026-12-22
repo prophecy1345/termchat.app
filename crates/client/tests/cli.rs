@@ -15,6 +15,9 @@ const PASSWORD: &str = "correct horse battery staple violin";
 #[cfg(unix)]
 #[path = "cli/groups.rs"]
 mod groups;
+#[cfg(unix)]
+#[path = "cli/paging.rs"]
+mod paging;
 
 /// A started `termchat`, killed and reaped however the test ends: a failed
 /// assert must not leave a daemon running (audit 2026-12-13, finding 12).
