@@ -13,6 +13,17 @@ the desktop app.
 - **Webhook limit:** above 30 messages a minute per route `termchat hook`
   answers 503 instead of 429, so Alertmanager tries again. On a paging route
   each firing alert counts.
+- **Contact requests:** someone who asks again and again shows as one line
+  and one notification until you accept.
+- **Reports** send the text as you saw it, and you are told when a report
+  could not go out.
+- **Blocking** also stops a group join request already on its way, and
+  nothing that still waited goes to a contact you blocked or who left.
+- **Linked devices:** removed devices and links nobody finished no longer
+  use up the room for four devices.
+- **New version notices** come from your own relay only.
+- **Relay:** its storage counts no longer drift after deletions, and push
+  addresses with an IPv4 address inside IPv6 are refused.
 
 ## 0.89.0
 

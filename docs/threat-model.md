@@ -276,7 +276,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   resolve this hook's pages, nothing more. Another local user
   can connect but gets `401` without the token. Off loopback the token
   crosses the network in the clear unless a TLS proxy stands in front.
-  Alert annotations land in the chat history in full.
+  Alert annotations land in the chat history in full. A local user without
+  the token can still hold the few connections `hook` takes from one address,
+  and alerts are turned away meanwhile; it says so in its log.
 - **Paging** (ADR-040). Whoever holds a paged contact's unlocked main
   device can acknowledge a page; that only stops the reminders and
   authorizes nothing on the server. The relay sees the rhythm of reminders,

@@ -115,7 +115,7 @@ An `EventChange` for an unknown event is discarded immediately. An event whose a
 No calendar crate or other dependency is added, and no `unsafe`. The engine keeps time as seconds. Local presentation is a UI concern:
 
 - **Android** uses the platform's time-zone facilities.
-- **Desktop and terminal** ask the system for the UTC offset in force **at the event's own moment**, so a daylight-saving change between now and the event is handled: `date -r <ts> +%z` on macOS, `date -d @<ts> +%z` on Linux, and PowerShell on Windows. The program runs as a separate process with the timestamp as a plain argument and no shell, as the notification sound player does (ADR-008 amendment). The result is cached per timestamp. Input of a local date and time uses the offset at that entered moment.
+- **Desktop and terminal** ask the system for the UTC offset in force **at the event's own moment**, so a daylight-saving change between now and the event is handled: `date -r <ts> +%z` on macOS, `date -d @<ts> +%z` on Linux, and PowerShell on Windows. The program runs as a separate process with the timestamp as a plain argument and no shell, as the notification sound player does (ADR-008 amendment). The result is cached per timestamp. (Since 2026-12-22 the program is asked for the ends of the event's week, and for the moment itself, to the quarter hour, only on a day the clocks change.) Input of a local date and time uses the offset at that entered moment.
 - If the system command is missing or its output does not parse as `±HHMM`, the app shows and takes the time in UTC and says **UTC** beside it; it never guesses an offset.
 
 ### 6. Local reminders
