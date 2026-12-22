@@ -103,11 +103,15 @@ pub(super) fn result(line: &str) -> Result<(), Fail> {
 pub(super) struct Ended {
     key: Ed25519Key,
     code: String,
+    /// No question of ours had this code.
+    stray: bool,
     /// What to tell them; `None` once told.
     notice: Option<String>,
     at: Instant,
 }
 
+/// Codes nobody asked about, remembered per contact at once.
+const MAX_STRAY: usize = 20;
 const A_DAY: Duration = Duration::from_secs(86_400);
 const UNKNOWN_CODE: &str = "secret not used: no question with this code is open; \
     the asking side may have restarted. The value was not kept.";
@@ -130,6 +134,7 @@ impl Ended {
         p.secret.then(|| Self {
             key: p.key,
             code: p.code.clone(),
+            stray: false,
             notice: Some(notice + more),
             at: Instant::now(),
         })
@@ -155,20 +160,29 @@ pub(super) fn tell_unused(
     let Ok(i) = e.verified_contact(&key) else {
         return;
     };
-    let notice = match ended.iter_mut().find(|x| x.key == key && x.code == code) {
+    if let Some(notice) = late_notice(ended, key, code) {
+        let _ = e.send(i, &notice);
+    }
+}
+
+/// What to tell `key` about an answer with `code` that no question took.
+fn late_notice(ended: &mut Vec<Ended>, key: Ed25519Key, code: String) -> Option<String> {
+    let strays = ended.iter().filter(|x| x.key == key && x.stray).count();
+    match ended.iter_mut().find(|x| x.key == key && x.code == code) {
         Some(x) => x.notice.take(),
+        // Review 2026-12-21c: made-up codes neither fill the memory nor get
+        // an answer each.
+        None if strays >= MAX_STRAY => None,
         None => {
             ended.push(Ended {
                 key,
                 code,
+                stray: true,
                 notice: None,
                 at: Instant::now(),
             });
             Some(UNKNOWN_CODE.into())
         }
-    };
-    if let Some(notice) = notice {
-        let _ = e.send(i, &notice);
     }
 }
 
@@ -470,6 +484,31 @@ mod tests {
         }
         // Someone else, even with the code.
         assert_eq!(said(&pending, [3; 32], "secret 0123456789abcdef pw"), None);
+    }
+
+    /// Review 2026-12-21c: made-up codes are answered up to a cap, which is
+    /// each contact's own and does not hide the end of a real question.
+    #[test]
+    fn made_up_codes_are_answered_and_kept_up_to_a_cap() {
+        let mut ended = Vec::new();
+        for n in 0..MAX_STRAY {
+            assert!(late_notice(&mut ended, [1; 32], n.to_string()).is_some());
+            assert!(late_notice(&mut ended, [1; 32], n.to_string()).is_none());
+        }
+        assert!(late_notice(&mut ended, [1; 32], "more".into()).is_none());
+        assert_eq!(ended.len(), MAX_STRAY);
+        assert!(late_notice(&mut ended, [2; 32], "more".into()).is_some());
+        ended.push(Ended {
+            key: [1; 32],
+            code: "real".into(),
+            stray: false,
+            notice: Some("timed out".into()),
+            at: Instant::now(),
+        });
+        assert_eq!(
+            late_notice(&mut ended, [1; 32], "real".into()).as_deref(),
+            Some("timed out")
+        );
     }
 
     #[test]

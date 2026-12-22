@@ -473,6 +473,17 @@ async fn call(home: &Path, request: &Value) -> Option<Result<Value, Fail>> {
 async fn serve(listener: TcpListener, hook: Arc<Hook>) -> Result<(), Fail> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let peers = Arc::new(Mutex::new(HashMap::new()));
+    let mut said: Option<Instant> = None;
+    // Review 2026-12-21c: an alert may have been turned away; once a minute.
+    let mut dropped = |from: SocketAddr| {
+        if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+            said = Some(Instant::now());
+            eprintln!(
+                "termchat: hook: dropped a connection from {}: too many are open",
+                from.ip()
+            );
+        }
+    };
     loop {
         let (stream, from) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -483,9 +494,11 @@ async fn serve(listener: TcpListener, hook: Arc<Hook>) -> Result<(), Fail> {
             }
         };
         let Some(peer) = Peer::take(&peers, from.ip()) else {
+            dropped(from);
             continue;
         };
         let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            dropped(from);
             continue;
         };
         let hook = Arc::clone(&hook);

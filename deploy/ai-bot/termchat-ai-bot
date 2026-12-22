@@ -38,6 +38,7 @@ DEFAULTS = {
 # One termchat text holds 16 000 bytes; parts this long stay well under it.
 PART = 4000
 TIMEOUT = 180
+MAX_REPLY = 4 << 20
 
 
 def env(name, default=None):
@@ -164,16 +165,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def body_of(r):
+    """Review 2026-12-21c: no answer is this long; the rest stays unread."""
+    data = r.read(MAX_REPLY + 1)
+    if len(data) > MAX_REPLY:
+        raise ValueError("the reply is too long")
+    return json.loads(data)
+
+
 def ask(c, turns):
     url, headers, body = request(c, turns)
     data = json.dumps(body).encode()
     try:
         with OPENER.open(urllib.request.Request(url, data, headers), timeout=TIMEOUT) as r:
-            text = answer_text(c["api"], json.load(r)).strip()
+            text = answer_text(c["api"], body_of(r)).strip()
     except urllib.error.HTTPError as e:
         # The provider's own message, short; never the request, which holds the key.
         try:
-            why = json.load(e).get("error", {})
+            why = body_of(e).get("error", {})
             why = why.get("message", "") if isinstance(why, dict) else str(why)
         except (ValueError, AttributeError):
             why = ""
