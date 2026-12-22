@@ -73,6 +73,7 @@ class Main : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         model.visible = false
+        model.nearbySync()
         model.armLock()
     }
 
@@ -84,6 +85,7 @@ class Main : ComponentActivity() {
         // background does not count (ADR-012); otherwise it does (ADR-011).
         if (model.stay) model.touch() else model.lockIfIdle()
         model.visible = true
+        model.nearbySync()
         model.account?.reconnect()
         model.seen()
     }

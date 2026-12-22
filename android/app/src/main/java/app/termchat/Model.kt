@@ -140,6 +140,30 @@ class Model(private val context: Context) : Listener {
     /** AI menus and buttons: the setting is on, or an AI contact already exists. */
     fun aiShown() = aiContactsOn || account?.aiContacts()?.isNotEmpty() == true
 
+    /** ADR-091: messages to contacts on the same Wi-Fi go from phone to phone; off by default. */
+    var nearbyOn by mutableStateOf(prefs.getBoolean("nearby", false))
+        private set
+    private var nearby: Nearby? = null
+
+    fun nearbyOn(on: Boolean) {
+        nearbyOn = on
+        prefs.edit().putBoolean("nearby", on).apply()
+        account?.setNearby(on)
+        nearbySync()
+        changed()
+    }
+
+    /** Announced and looking only while the app can answer: in front, or staying connected. */
+    fun nearbySync() {
+        val a = account
+        val run = a != null && nearbyOn && (visible || stay) && Nearby.allowed(context)
+        if (run == (nearby != null)) return
+        nearby?.stop()
+        nearby = if (run) Nearby(context, a).also { n ->
+            runCatching { n.start() }.onFailure { note = "nearby: ${it.message ?: it}" }
+        } else null
+    }
+
     fun statusOn(on: Boolean) {
         statusEnabled = on
         prefs.edit().putBoolean("status", on).apply()
@@ -236,6 +260,7 @@ class Model(private val context: Context) : Listener {
         prefs.edit().putBoolean("stay", on).apply()
         keepResume()
         link()
+        nearbySync()
     }
 
     /** ADR-083: the resume blob exists only while an account is open in
@@ -339,6 +364,8 @@ class Model(private val context: Context) : Listener {
         account = a
         a.setReceipts(receipts, readReceipts)
         a.setStatusEnabled(statusEnabled)
+        a.setNearby(nearbyOn)
+        nearbySync()
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
         lastInput = SystemClock.elapsedRealtime()
@@ -370,10 +397,13 @@ class Model(private val context: Context) : Listener {
         threadDraftKey = ""
     }
 
+    private fun nearbyEnd() { nearby?.stop(); nearby = null }
+
     /** Saves and drops every key and message from memory. */
     fun lock() {
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
+        nearbyEnd()
         account?.destroy()
         account = null
         dropThreadDraft()
@@ -410,6 +440,7 @@ class Model(private val context: Context) : Listener {
         stateWrapper.delete()
         resume.delete()
         eraseBackups()
+        nearbyEnd()
         account?.destroy()
         account = null
         dropThreadDraft()
@@ -437,6 +468,7 @@ class Model(private val context: Context) : Listener {
         receipts = true
         readReceipts = false
         statusEnabled = false
+        nearbyOn = false
         aiContactsOn = false
         aiForm = false
         picking = null

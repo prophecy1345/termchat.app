@@ -795,7 +795,9 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             }
             Text(withStatus(state, c.status), style = Tc.caps.copy(color = if (ok) Tc.lime else Tc.warn))
             // ADR-038: why its messages are not here yet.
-            if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
+            // ADR-091: their phone is on the same network: the relay is not needed.
+            if (c.nearby) Text("NEARBY", style = Tc.caps.copy(color = Tc.lime))
+            else if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }
         }
         Box {

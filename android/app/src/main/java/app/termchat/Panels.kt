@@ -362,6 +362,27 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             m.changed()
         }
     }
+    // ADR-091: Android 17 asks before an app may use the local network.
+    var askNearby by remember { mutableStateOf(false) }
+    val allowNearby = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) m.nearbyOn(true) else m.note = "Android did not allow nearby devices: nearby cannot work without that."
+    }
+    if (askNearby) {
+        Confirm(
+            m, "Turn on nearby?",
+            "Messages to a contact on the same Wi-Fi go from phone to phone, also without the internet. " +
+                "Both of you need it on, and you must be contacts already.\n\n" +
+                "Other devices on that Wi-Fi will see that this phone has termchat.app." +
+                (if (a.tor()) " Nearby goes directly, not through Tor." else "") +
+                (if (m.disguise != Disguise.None) " This gives your ${m.disguise.label} icon away there." else "") +
+                // Android's own question speaks of positions, too.
+                (if (!Nearby.allowed(context)) "\n\nAndroid will then ask about nearby devices. termchat.app uses that only to reach your contacts' phones on the Wi-Fi, never to tell where you are." else ""),
+            "Turn on", { askNearby = false },
+        ) {
+            val p = Nearby.permission
+            if (p == null || Nearby.allowed(context)) m.nearbyOn(true) else allowNearby.launch(p)
+        }
+    }
     val activity = LocalContext.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
@@ -547,6 +568,15 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         "With Tor, chats connect over 30 s after unlock so the relay cannot tie them together. " +
             "On: the chat you open skips that wait, and the relay may see which chat you opened.",
     ) { a.setHurryOpen(!a.hurryOpen()); m.changed() }
+    // Between main devices only (ADR-091): a linked one has nothing to switch.
+    if (a.isPrimary()) {
+        val denied = m.nearbyOn && !Nearby.allowed(context)
+        MenuRow(
+            "Nearby: ${if (denied) "no permission" else if (m.nearbyOn) "on" else "off"}",
+            if (denied) "Android does not let termchat.app use the local network. Turn nearby off and on to be asked again, or allow \"Nearby devices\" in Android's settings."
+            else "Messages to contacts on the same Wi-Fi go from phone to phone, without the relay and without the internet. Text only, no groups.",
+        ) { if (m.nearbyOn) m.nearbyOn(false) else askNearby = true }
+    }
     }
     if (tab == 3) {
     MenuRow("What's new") { m.screen = Screen.News }
