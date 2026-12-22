@@ -1,6 +1,6 @@
 # ADR-090: удаление очереди ждёт ответа relay
 
-Статус: **реализовано** в 0.90.0 (принято владельцем 2026-12-22, как предложено). English version: [090-a-queue-deletion-waits-for-its-answer.md](090-a-queue-deletion-waits-for-its-answer.md). Дополняет [ADR-023](023-anonymous-queues.ru.md) (блокировка — это удаление очереди). По находке X-db92 [ревью 2026-12-21](../security/review-2026-12-21c.md).
+Статус: **реализовано** в 0.90.1 (принято владельцем 2026-12-22, как предложено). English version: [090-a-queue-deletion-waits-for-its-answer.md](090-a-queue-deletion-waits-for-its-answer.md). Дополняет [ADR-023](023-anonymous-queues.ru.md) (блокировка — это удаление очереди). По находке X-db92 [ревью 2026-12-21](../security/review-2026-12-21c.md).
 
 ## Контекст
 

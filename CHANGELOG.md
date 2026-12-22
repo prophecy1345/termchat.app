@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## 0.90.0
+## 0.90.1
 
 Fixes from the third review of 2026-12-21, now closed; the report is in
 `docs/security/review-2026-12-21c.md`.
@@ -16,6 +16,9 @@ Fixes from the third review of 2026-12-21, now closed; the report is in
 - **Webhook limit:** above 30 messages a minute per route `termchat hook`
   answers 503 instead of 429, so Alertmanager tries again. On a paging route
   each firing alert counts.
+- **Groups:** a member's key that arrives before the proof of who they are
+  (ADR-084) now waits for it. It was dropped, and their messages stayed
+  unread until their next key, up to a week. Since 0.88.0.
 - **Contact requests:** someone who asks again and again shows as one line
   and one notification until you accept.
 - **Reports** send the text as you saw it, and you are told when a report
