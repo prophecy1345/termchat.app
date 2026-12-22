@@ -661,10 +661,200 @@ fn kept(client_id: u64, relayed: bool) -> Kept {
         client_id,
         seq: Some(([1; 16], client_id)),
         addr: None,
+        msg: None,
         envelope: "AA==".into(),
         relayed,
         since: None,
     }
+}
+
+/// Two contacts with nearby on and no network at all.
+fn apart(label: &str) -> (Box<Engine>, Box<Engine>) {
+    let make = |side: &str| {
+        let fast = store::KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        };
+        let key = create_file_key(PASSWORD.as_bytes(), fast).unwrap();
+        let dir = std::env::temp_dir();
+        let dir = dir.join(format!(
+            "termchat-apart-{label}-{side}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = Data {
+            relay_url: "ws://127.0.0.1:9/".into(),
+            understands_resent: true,
+            ..Default::default()
+        };
+        let path = dir.join("state");
+        let mut x = Engine::open(Client::default(), key, data, path, None, None, false).unwrap();
+        x.near.on = true;
+        x
+    };
+    let (mut a, mut b) = (make("a"), make("b"));
+    let know = |x: &mut Engine, y: &Engine| {
+        x.core().add_contact(&y.core().identity()).unwrap();
+        let q = Queue {
+            relay_url: x.home(),
+            onion_url: None,
+            recv_id: [5; 16],
+            send_id: [6; 16],
+            token: [7; 32],
+        };
+        let theirs = NearTheirs {
+            key: [8; 32],
+            first_day: today(),
+            tags: vec![[9; 16]],
+        };
+        x.data.push_person(Contact {
+            key: y.me(),
+            near: data::Near {
+                ours: NearOurs::new(),
+                theirs: Some(theirs),
+                ..Default::default()
+            },
+            theirs: Some(q.addr()),
+            mine: Some(q),
+            understands: proto::UNDERSTANDS,
+            told: proto::UNDERSTANDS,
+            next_client_id: 10,
+            ..Default::default()
+        });
+    };
+    know(&mut a, &b);
+    know(&mut b, &a);
+    let key = b.core().prekeys(0, true).fallback.unwrap();
+    a.core().start_session(&b.me(), &key).unwrap();
+    (a, b)
+}
+
+fn link(x: &mut Engine, who: Ed25519Key) -> mpsc::UnboundedReceiver<NearFrame> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let link = NearLink {
+        id: 1,
+        tx,
+        have: Some(Vec::new()),
+        told: None,
+        sent: BTreeSet::new(),
+    };
+    x.near.links.insert(who, link);
+    rx
+}
+
+fn erase(e: [&Engine; 2]) {
+    for x in e {
+        let _ = std::fs::remove_dir_all(x.path.parent().unwrap());
+    }
+}
+
+/// The app dies between the save of the envelope and of the message's mark:
+/// the message goes on as that envelope, not as a second one.
+#[tokio::test]
+async fn a_crash_right_after_the_save_sends_once() {
+    let (mut a, mut b) = apart("crash");
+    let mut m = Msg::default();
+    (m.mine, m.at, m.id) = (true, now(), Some(17));
+    m.status = Status::Queued;
+    m.once = Some(data::Once::Held("once".into()));
+    let body = m.message_body(17, None);
+    a.data.contacts[0].messages.push(m);
+    a.transmit_all(&b.me(), body).unwrap();
+    let path = a.path.clone();
+    drop(a);
+    let Ok(Unlocked::Open(mut a)) = Engine::unlock_offline(&path, PASSWORD.as_bytes()) else {
+        panic!("it does not open");
+    };
+    a.near.on = true;
+    a.flush(0);
+    let kept = a.data.contacts[0].near.kept.clone();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        a.data.contacts[0].messages[0].status,
+        Status::Sending(kept[0].client_id)
+    );
+    b.near_receive(a.me(), &opened(&kept[0]).unwrap(), &mut |_, _| {});
+    assert_eq!(b.data.contacts[0].messages.len(), 1);
+    erase([&a, &b]);
+}
+
+/// The relay keeps the only other copy until the first one is on disk.
+#[tokio::test]
+async fn a_repeat_is_not_acked_before_the_first_copy_is_saved() {
+    let (mut a, mut b) = apart("ack");
+    a.send(0, "hello").unwrap();
+    let envelope = opened(&a.data.contacts[0].near.kept[0]).unwrap();
+    b.broken_disk = true;
+    b.near_receive(a.me(), &envelope, &mut |_, _| {});
+    assert_eq!(b.held_acks(), 1);
+    assert!(!b.receive(a.me(), &envelope, &mut |_, _| {}));
+    b.broken_disk = false;
+    b.ack_saved();
+    assert_eq!(b.held_acks(), 0);
+    assert!(b.receive(a.me(), &envelope, &mut |_, _| {}));
+    erase([&a, &b]);
+}
+
+#[tokio::test]
+async fn refused_by_the_relay_but_taken_nearby_is_sent() {
+    let (mut a, b) = apart("refused");
+    a.send(0, "hello").unwrap();
+    let at_relay = Link {
+        who: b.me(),
+        relay: a.home(),
+    };
+    let refusal = ServerFrame::Error {
+        client_id: Some(a.data.contacts[0].near.kept[0].client_id),
+        code: ErrorCode::UnknownQueue,
+    };
+    a.on_frame(&at_relay, refusal, &mut |_, _| {});
+    let status = |a: &Engine| a.data.contacts[0].messages[0].status.clone();
+    assert!(matches!(status(&a), Status::Failed(_)));
+    let mut out = link(&mut a, b.me());
+    a.near_they_have(0, Vec::new());
+    let Ok(NearFrame::Envelope(envelope)) = out.try_recv() else {
+        panic!("nothing went nearby");
+    };
+    b.core().decrypt(Some(&a.me()), &envelope).unwrap();
+    a.near_they_have(0, b.core().progress(&a.me()));
+    assert_eq!(status(&a), Status::Sent);
+    erase([&a, &b]);
+}
+
+/// More than we keep: the rest waits its turn, also after nearby is turned
+/// off, and everything arrives in order.
+#[tokio::test]
+async fn nothing_overtakes_a_full_store() {
+    let (mut a, b) = apart("full");
+    a.memory_only = true;
+    for n in 0..MAX_KEPT + 60 {
+        if n == MAX_KEPT + 30 {
+            a.set_nearby(false);
+        }
+        a.send(0, &format!("text {n}")).unwrap();
+    }
+    assert_eq!(a.data.contacts[0].near.kept.len(), MAX_KEPT);
+    let queued = |a: &Engine| {
+        let rows = a.data.contacts[0].messages.iter();
+        rows.filter(|m| m.status == Status::Queued).count()
+    };
+    assert_eq!(queued(&a), 60);
+    let mut read = 0;
+    while read < MAX_KEPT + 60 {
+        let next = a.data.contacts[0].near.kept[0].clone();
+        let envelope = opened(&next).unwrap();
+        let got = b.core().decrypt(Some(&a.me()), &envelope).unwrap();
+        if let Body::Message { text, .. } = got.body {
+            assert_eq!(text, format!("text {read}"));
+            read += 1;
+        }
+        a.near_relayed(next.client_id);
+        a.accepted(next.client_id);
+        a.near_tick();
+    }
+    assert_eq!(queued(&a), 0);
+    erase([&a, &b]);
 }
 
 /// Room is made only from what the relay already took.
@@ -679,19 +869,24 @@ async fn the_store_is_bounded_and_drops_nothing_unsent() {
     };
     let store = &mut e.data.contacts[i].near.kept;
     store.extend((0..MAX_KEPT as u64).map(|n| kept(n, n == 5)));
-    assert_eq!(e.near_keep(i, 1000, None, None, &envelope), Ok(true));
     let ids = |e: &Engine| -> Vec<u64> {
         let kept = &e.data.contacts[i].near.kept;
         kept.iter().map(|k| k.client_id).collect()
     };
+    assert!(!e.near_full(i));
+    e.near_keep(i, 1000, None, None, None, &envelope).unwrap();
     assert_eq!(ids(&e).len(), MAX_KEPT);
     assert!(!ids(&e).contains(&5));
-    assert_eq!(e.near_keep(i, 1001, None, None, &envelope), Ok(false));
-    assert!(!ids(&e).contains(&1001));
+    assert!(e.near_full(i));
+    // Few but large: the bytes count, too.
+    let store = &mut e.data.contacts[i].near.kept;
+    store.truncate(1);
+    store[0].envelope = "A".repeat(MAX_KEPT_BYTES - LONGEST + 1);
+    assert!(e.near_full(i));
     // A save that fails keeps nothing: the ratchet must not go out unsaved.
     e.data.contacts[i].near.kept.clear();
     e.broken_disk = true;
-    assert!(e.near_keep(i, 1002, None, None, &envelope).is_err());
-    assert!(ids(&e).is_empty());
+    let failed = e.near_keep(i, 1002, None, None, None, &envelope);
+    assert!(failed.is_err() && ids(&e).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

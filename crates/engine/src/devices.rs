@@ -1001,9 +1001,8 @@ impl Engine {
             *next += 1;
             // ADR-091: the message may not go to the relay at all, so the
             // copy is kept until the relay has it.
-            if self.near_keeps(i, &body)
-                && self.near_keep(i, client_id, None, Some(addr.clone()), &envelope)?
-            {
+            if self.near_keeps(i, &body) {
+                self.near_keep(i, client_id, None, None, Some(addr), &envelope)?;
                 continue;
             }
             let frame = ClientFrame::Send {
@@ -1102,6 +1101,7 @@ impl Engine {
                 n += 1;
                 continue;
             }
+            let keep = self.near_keeps(i, &body);
             let envelope = self.core_at(slot).encrypt(&d, body);
             let Ok(envelope) = envelope else {
                 n += 1;
@@ -1111,6 +1111,14 @@ impl Engine {
             let client_id = *next;
             *next += 1;
             self.data.contacts[i].device_outbox.remove(n);
+            // ADR-091: not past the copies that wait for the same device.
+            if keep {
+                let kept = self.near_keep(i, client_id, None, None, Some(addr), &envelope);
+                if let Err(e) = kept {
+                    return self.note(e);
+                }
+                continue;
+            }
             if !self.persist() {
                 return;
             }

@@ -170,6 +170,14 @@ pub fn next_timer(now: Option<u32>) -> Option<u32> {
 const MAX_ONE_TIME_CODES: usize = 20;
 
 /// ADR-030 amendment 2: names one envelope among the latest read.
+/// The id of the chat message `body` carries, if it is one.
+fn message_id(body: &Body) -> Option<u64> {
+    match body {
+        Body::Message { id, .. } | Body::Once { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
 fn envelope_digest(envelope: &proto::Envelope) -> [u8; 16] {
     let full = termchat_core::sha512(&envelope.encode());
     let mut digest = [0; 16];
@@ -563,6 +571,8 @@ const MAX_WAITING_PROFILES: usize = 5;
 const MISSING_SUFFIX: &str = " message(s) missing so far";
 const UNREADABLE_SUFFIX: &str = " message(s) could not be read";
 const UNREADABLE_TAIL: &str = ", probably a newer format. Update termchat.app";
+/// ADR-091: as many envelopes wait for a contact as we keep.
+const NEAR_FULL: &str = "too much waits for this contact already";
 const MISSING_PROFILE: &str = "this contact's incognito identity is missing";
 
 /// Goodbyes sent and not yet accepted, then every queue deleted (ADR-009).
@@ -2046,6 +2056,10 @@ impl Engine {
         let i = self.index(key).ok_or(MISSING_PROFILE)?;
         let to = self.out_addr(i).cloned().ok_or(NEEDS_INVITE)?;
         let keep = self.near_keeps(i, &body);
+        if keep && self.near_full(i) {
+            return Err(NEAR_FULL.into());
+        }
+        let msg = message_id(&body);
         let (envelope, seq) = {
             let mut core = self.core_at(slot);
             let envelope = core.encrypt(key, body).map_err(|e| e.to_string())?;
@@ -2054,7 +2068,8 @@ impl Engine {
         let next = &mut self.data.contacts[i].next_client_id;
         let client_id = *next;
         *next += 1;
-        if keep && self.near_keep(i, client_id, seq, None, &envelope)? {
+        if keep {
+            self.near_keep(i, client_id, seq, msg, None, &envelope)?;
             return Ok(client_id);
         }
         let frame = ClientFrame::Send {
@@ -2136,6 +2151,11 @@ impl Engine {
         // Review 2026-12-21c: what still waits is not for them any more; a
         // shared connection to their relay may be up.
         if self.data.contacts[i].blocked || self.data.contacts[i].left {
+            return;
+        }
+        // ADR-091: what waits goes first; the rest stays queued behind it.
+        if self.near_full(i) {
+            self.near.behind.insert(key);
             return;
         }
         if self.data.contacts[i].request_pending {
@@ -2228,6 +2248,11 @@ impl Engine {
             let msg = &self.data.contacts[i].messages[m];
             if msg.status != Status::Queued || msg.file.is_some() {
                 continue;
+            }
+            if self.near_full(i) {
+                self.near.behind.insert(key);
+                self.persist();
+                return;
             }
             // ADR-077: never as plain text to an app that cannot keep it once.
             if msg.once.is_some() && self.data.contacts[i].understands < proto::ONCE_LEVEL {
@@ -2988,7 +3013,9 @@ impl Engine {
         // after a lost ack would fail as if broken.
         let digest = envelope_digest(envelope);
         if self.data.read_envelopes.contains(&digest) {
-            return true;
+            // ADR-091: the first copy came nearby and may not be saved yet;
+            // the relay's is the only other one then.
+            return self.unsaved.is_empty() && !self.save_failed;
         }
         let had_session = from.is_some_and(|k| self.core_at(slot).has_session(&k));
         let mut result = self.core_at(slot).decrypt(from.as_ref(), envelope);

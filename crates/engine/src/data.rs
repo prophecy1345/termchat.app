@@ -87,6 +87,9 @@ pub struct Kept {
     /// Where such a copy goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addr: Option<Addr>,
+    /// The message in our chat it carries, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<u64>,
     /// The envelope as on the wire, in base64.
     pub envelope: String,
     /// The relay has it, or refused it for good.
@@ -2867,7 +2870,17 @@ impl Data {
             g.clear_colliding_reactions();
         }
         let contacts = data.contacts.iter_mut().flat_map(|c| {
-            // ADR-091: a kept envelope goes on by itself.
+            // ADR-091: a kept envelope goes on by itself. One saved right
+            // before its message was marked must not go twice.
+            for k in &c.near.kept {
+                let row = c.messages.iter_mut().find(|m| m.mine && m.id == k.msg);
+                if let Some(m) = row.filter(|m| k.msg.is_some() && m.status == Status::Queued) {
+                    m.status = match k.relayed {
+                        true => Status::Sent,
+                        false => Status::Sending(k.client_id),
+                    };
+                }
+            }
             let kept: BTreeSet<u64> = (c.near.kept.iter().filter(|k| !k.relayed))
                 .map(|k| k.client_id)
                 .collect();
