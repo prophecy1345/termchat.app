@@ -359,7 +359,12 @@ async fn a_proven_key_replaces_a_member_entry_not_a_contact() {
     e[BOB].core().remove_contact(&carol.ed25519);
     e[BOB].core().add_member(carol.ed25519, [7; 32]).unwrap();
     e[ALICE].set_group_timer(0, Some(3600)).unwrap();
-    pump(&mut e, |e| said(&e[BOB], "club", "carol's key changed")).await;
+    // Alice too must hear her own change before she may make the next one.
+    pump(&mut e, |e| {
+        said(&e[BOB], "club", "carol's key changed")
+            && e[ALICE].data.groups[0].unconfirmed.is_none()
+    })
+    .await;
     assert_eq!(
         e[BOB].core().curve_of(&carol.ed25519),
         Some(carol.curve25519)
