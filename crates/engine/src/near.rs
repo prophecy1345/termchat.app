@@ -14,8 +14,8 @@ use tokio::task::JoinSet;
 /// Days of tags in one `Near`; a new one goes when about half are left.
 const TAG_DAYS: usize = 32;
 const RENEW_DAYS: u32 = 14;
-/// Envelopes kept for one contact, and their base64 bytes. The copies of the
-/// last message for linked devices may go a little over.
+/// Envelopes kept for one contact, and their base64 bytes; as many again are
+/// kept as copies for linked devices.
 const MAX_KEPT: usize = 200;
 const MAX_KEPT_BYTES: usize = 512 * 1024;
 /// The longest a kept envelope gets in base64.
@@ -31,6 +31,8 @@ const RETRY_MAX: Duration = Duration::from_secs(600);
 /// Seconds a changed `Near` waits for a contact, at random within.
 const WAIT_MIN: u64 = 10;
 const WAIT_MAX: u64 = 60;
+/// Seconds before one the relay refused goes again.
+const REFUSED_WAIT: u64 = 600;
 
 /// Nearby in this run; what must last is in `data::Near`.
 pub(super) struct Nearby {
@@ -302,21 +304,24 @@ impl Engine {
         self.near_ready(i) || self.data.contacts[i].near.kept.iter().any(|k| !k.relayed)
     }
 
-    /// No room for one more, however much the relay already took.
+    /// As many envelopes wait for the contact as we keep: newer messages stay
+    /// queued behind them. What keeps the link working still goes.
     pub(super) fn near_full(&self, i: usize) -> bool {
         let waiting = self.data.contacts[i].near.kept.iter();
-        let sizes = waiting.filter(|k| !k.relayed).map(|k| k.envelope.len());
-        let (n, bytes) = sizes.fold((0, 0), |(n, sum), len| (n + 1, sum + len));
-        n >= MAX_KEPT || bytes + LONGEST > MAX_KEPT_BYTES
+        over(waiting.filter(|k| !k.relayed && k.seq.is_some()), LONGEST)
     }
 
-    /// Pieces of documents wait for the relay before they are encrypted: one
-    /// that sits in our memory would hold up everything after it nearby.
+    /// Pieces of documents wait while something kept has not been given to
+    /// the relay: one that got ahead of many texts would cost Olm their keys,
+    /// and one that sits in our memory would hold up everything nearby.
     pub(super) fn near_waits(&self, i: usize) -> bool {
-        let up = (self.out_addr(i))
-            .and_then(|a| self.live(&self.data.contacts[i].key, &a.relay_url))
-            .is_some_and(|l| l.connected);
-        !up && self.near_first(i)
+        let c = &self.data.contacts[i];
+        let live = (self.out_addr(i)).and_then(|a| self.live(&c.key, &a.relay_url));
+        let Some(l) = live.filter(|l| l.connected) else {
+            return self.near_first(i);
+        };
+        let mut kept = c.near.kept.iter().filter(|k| k.seq.is_some());
+        kept.any(|k| !k.relayed && !l.handed.contains(&(c.key, k.client_id)))
     }
 
     /// Keeps an encrypted envelope, saves, and sends it by whatever path is
@@ -332,13 +337,15 @@ impl Engine {
     ) -> Result<(), String> {
         let envelope = B64.encode(envelope.encode());
         let kept = &mut self.data.contacts[i].near.kept;
-        let full = |kept: &[Kept]| {
-            let bytes: usize = kept.iter().map(|k| k.envelope.len()).sum();
-            kept.len() >= MAX_KEPT || bytes + envelope.len() > MAX_KEPT_BYTES
-        };
-        while full(kept) {
-            // What the relay took is most likely with them by now.
-            let Some(n) = kept.iter().position(|k| k.relayed) else {
+        let copy = seq.is_none();
+        // Room is made from what the relay took: most likely they have it by
+        // now. A linked device that never comes loses its oldest copies.
+        while over(
+            kept.iter().filter(|k| k.seq.is_none() == copy),
+            envelope.len(),
+        ) {
+            let old = |k: &Kept| k.seq.is_none() == copy && (copy || k.relayed);
+            let Some(n) = kept.iter().position(old) else {
                 break;
             };
             kept.remove(n);
@@ -380,8 +387,10 @@ impl Engine {
             let Some(to) = k.addr.as_ref().or(self.out_addr(i)) else {
                 continue;
             };
-            let up = (self.live(&key, &to.relay_url))
-                .is_some_and(|l| l.connected && !l.handed.contains(&(key, k.client_id)));
+            // A copy has no other path, so its link may hold it, in order.
+            let up = self.live(&key, &to.relay_url).is_some_and(|l| {
+                (l.connected || k.seq.is_none()) && !l.handed.contains(&(key, k.client_id))
+            });
             if up && let Some(envelope) = opened(k) {
                 let frame = ClientFrame::Send {
                     client_id: k.client_id,
@@ -473,23 +482,35 @@ impl Engine {
                     .any(|h| h.session == session && seq <= h.last && !h.missing.contains(&seq))
             })
         };
+        let kept = &self.data.contacts[i].near.kept;
+        let taken: Vec<(u64, Option<u64>)> = (kept.iter().filter(|k| got(k)))
+            .map(|k| (k.client_id, k.msg))
+            .collect();
+        for (client_id, _) in &taken {
+            self.answered(*client_id);
+        }
         let c = &mut self.data.contacts[i];
-        let taken: Vec<Kept> = c.near.kept.extract_if(.., |k| got(k)).collect();
+        for m in c.messages.iter_mut().filter(|m| m.mine) {
+            let theirs = |(id, msg): &(u64, Option<u64>)| match m.status {
+                Status::Sending(sending) => sending == *id,
+                // Theirs after all, though the relay had refused it.
+                Status::Failed(_) => msg.is_some() && m.id == *msg,
+                _ => false,
+            };
+            if taken.iter().any(theirs) {
+                m.mark_sent();
+            }
+        }
+        c.near.kept.retain(|k| !got(k));
         if let Some(l) = self.near.links.get_mut(&c.key) {
             l.have = Some(have);
         }
-        // Theirs after all, though the relay had refused it.
-        for k in taken.iter().filter(|k| k.relayed && k.msg.is_some()) {
-            let row = c.messages.iter_mut().find(|m| m.mine && m.id == k.msg);
-            if let Some(m) = row.filter(|m| matches!(m.status, Status::Failed(_))) {
-                m.status = Status::Sent;
-            }
-        }
-        for k in taken.iter().filter(|k| !k.relayed) {
-            self.accepted(k.client_id);
-        }
+        // One save for the marks and for what is kept no more.
         if !taken.is_empty() {
             self.persist();
+        }
+        for (client_id, _) in taken {
+            self.goodbye_done(Some(client_id));
         }
         self.near_send(i);
     }
@@ -682,6 +703,16 @@ impl Engine {
         }
     }
 
+    /// The relay refused `client_id` for good. A `Near` goes again later.
+    pub(super) fn near_refused(&mut self, client_id: u64) {
+        if let Some(key) = self.near.telling.remove(&client_id)
+            && let Some(i) = self.index(&key)
+        {
+            self.data.contacts[i].near.due = Some(now() + REFUSED_WAIT);
+        }
+        self.near_relayed(client_id);
+    }
+
     pub(super) fn near_tick(&mut self) {
         let mut changed = false;
         let old = now().saturating_sub(proto::QUEUE_TTL_DAYS * 86_400);
@@ -698,10 +729,14 @@ impl Engine {
                 continue;
             }
             let on = self.near.on;
+            let devices: Vec<Addr> = (self.copies_of(i).into_iter()).map(|(_, a)| a).collect();
             let n = &mut self.data.contacts[i].near;
-            // The relay has given up on these.
+            // The relay has given up on these, or the device is gone.
             let before = n.kept.len();
-            n.kept.retain(|k| !k.relayed || (on && k.at > old));
+            n.kept.retain(|k| match &k.addr {
+                Some(to) => devices.contains(to) && k.at > old,
+                None => !k.relayed || (on && k.at > old),
+            });
             changed |= n.kept.len() != before;
             let new = match &mut n.ours {
                 _ if !on => false,
@@ -717,6 +752,9 @@ impl Engine {
             if new {
                 (n.owed, n.due) = (true, Some(due()));
                 changed = true;
+                // The answer to an older one says nothing about this.
+                let key = self.data.contacts[i].key;
+                self.near.telling.retain(|_, k| *k != key);
             }
             let c = &self.data.contacts[i];
             let due = c.near.owed && c.near.due.is_none_or(|t| t <= now());
@@ -815,6 +853,12 @@ impl Engine {
             }
         }
     }
+}
+
+/// Whether `kept` and one more of `next` bytes are more than we keep.
+fn over<'a>(kept: impl Iterator<Item = &'a Kept>, next: usize) -> bool {
+    let (n, bytes) = kept.fold((0, 0), |(n, sum), k| (n + 1, sum + k.envelope.len()));
+    n >= MAX_KEPT || bytes + next > MAX_KEPT_BYTES
 }
 
 fn opened(k: &Kept) -> Option<proto::Envelope> {

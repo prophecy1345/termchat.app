@@ -571,8 +571,6 @@ const MAX_WAITING_PROFILES: usize = 5;
 const MISSING_SUFFIX: &str = " message(s) missing so far";
 const UNREADABLE_SUFFIX: &str = " message(s) could not be read";
 const UNREADABLE_TAIL: &str = ", probably a newer format. Update termchat.app";
-/// ADR-091: as many envelopes wait for a contact as we keep.
-const NEAR_FULL: &str = "too much waits for this contact already";
 const MISSING_PROFILE: &str = "this contact's incognito identity is missing";
 
 /// Goodbyes sent and not yet accepted, then every queue deleted (ADR-009).
@@ -2056,9 +2054,6 @@ impl Engine {
         let i = self.index(key).ok_or(MISSING_PROFILE)?;
         let to = self.out_addr(i).cloned().ok_or(NEEDS_INVITE)?;
         let keep = self.near_keeps(i, &body);
-        if keep && self.near_full(i) {
-            return Err(NEAR_FULL.into());
-        }
         let msg = message_id(&body);
         let (envelope, seq) = {
             let mut core = self.core_at(slot);
@@ -2277,6 +2272,10 @@ impl Engine {
         self.flush_devices(i);
         // Edits, deletes and reactions, in the order they were made.
         while let Some(body) = self.data.contacts[i].outbox.first().cloned() {
+            if self.near_full(i) {
+                self.near.behind.insert(key);
+                break;
+            }
             match self.transmit_all(&key, body) {
                 Ok(_) => drop(self.data.contacts[i].outbox.remove(0)),
                 Err(e) => return self.note(e),
@@ -2623,8 +2622,10 @@ impl Engine {
                 }
             }
             ServerFrame::Accepted { client_id } => {
-                self.near_relayed(client_id);
+                // In this order: an app that dies between the two saves sends
+                // the envelope again, and the contact drops the repeat.
                 self.accepted(client_id);
+                self.near_relayed(client_id);
             }
             ServerFrame::Error {
                 client_id: Some(id),
@@ -2636,7 +2637,7 @@ impl Engine {
                 self.parts_out.remove(&id);
                 self.acks_out.remove(&id);
                 self.status_out.remove(&id);
-                self.near_relayed(id);
+                self.near_refused(id);
                 if let Some((key, file)) = self.chunks.remove(&id) {
                     self.file_failed(&key, file, why(code));
                 }
@@ -2702,6 +2703,13 @@ impl Engine {
 
     /// The relay has envelope `client_id`, or its contact took it nearby.
     fn accepted(&mut self, client_id: u64) {
+        self.answered(client_id);
+        self.set_status(client_id, Status::Sent);
+        self.goodbye_done(Some(client_id));
+    }
+
+    /// `accepted` for all but the message's own mark.
+    fn answered(&mut self, client_id: u64) {
         self.chunks.remove(&client_id);
         if let Some((key, id, index)) = self.parts_out.remove(&client_id) {
             self.part_accepted(&key, id, index);
@@ -2713,8 +2721,6 @@ impl Engine {
             self.status_accepted(&key, sent);
         }
         self.near_told(client_id);
-        self.set_status(client_id, Status::Sent);
-        self.goodbye_done(Some(client_id));
     }
 
     /// A queue the relay made for `who`.
@@ -2888,14 +2894,9 @@ impl Engine {
             .flat_map(|c| c.messages.iter_mut())
         {
             if m.status == Status::Sending(client_id) {
-                m.status = status;
-                // ADR-051: the relay has our secret; this side keeps a line.
-                if m.status == Status::Sent && data::secret_answer(&m.text).is_some() {
-                    m.replace_text("secret sent".into());
-                }
-                // ADR-077: the same for a secret shown once.
-                if m.status == Status::Sent {
-                    m.spend_once(data::ONCE_SENT);
+                match status {
+                    Status::Sent => m.mark_sent(),
+                    status => m.status = status,
                 }
                 self.persist();
                 return;

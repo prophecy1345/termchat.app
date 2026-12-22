@@ -3448,6 +3448,16 @@ impl Msg {
     }
 
     /// New text in place of the old, which is wiped.
+    /// It is with the relay or the contact. A secret of ours leaves only its
+    /// line here (ADR-051, ADR-077).
+    pub(crate) fn mark_sent(&mut self) {
+        self.status = Status::Sent;
+        if secret_answer(&self.text).is_some() {
+            self.replace_text("secret sent".into());
+        }
+        self.spend_once(ONCE_SENT);
+    }
+
     pub fn replace_text(&mut self, text: String) {
         std::mem::replace(&mut self.text, text).zeroize();
     }

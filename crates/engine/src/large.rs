@@ -296,6 +296,10 @@ impl Engine {
                         .and_then(|f| f.large.as_ref())
                         .is_some_and(|l| l.held && !l.stopped)
             };
+            // ADR-091: not past the texts that still wait.
+            if self.near_waits(i) || self.near_full(i) {
+                continue;
+            }
             // Every offer not out yet goes; then parts of the one asked for.
             let queued: Vec<usize> = (0..c.messages.len())
                 .filter(|&m| ours(&c.messages[m]) && c.messages[m].status == Status::Queued)
@@ -313,9 +317,6 @@ impl Engine {
             let Some(m) = self.data.contacts[i].messages.iter().position(wanted) else {
                 continue;
             };
-            if self.near_waits(i) {
-                continue;
-            }
             let relay = self.out_addr(i).map(|a| a.relay_url.clone());
             let version = relay
                 .and_then(|r| self.live(&key, &r))

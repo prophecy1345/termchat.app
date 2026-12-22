@@ -35,6 +35,7 @@ impl Net {
             reports: None,
             limits: Limits {
                 queues_per_ip: Rate::per(1000.0, 3600.0),
+                sends_per_queue: Rate::per(1000.0, 1.0),
                 ..Limits::default()
             },
         };
@@ -921,7 +922,8 @@ async fn the_store_is_bounded_and_drops_nothing_unsent() {
         kept.iter().map(|k| k.client_id).collect()
     };
     assert!(!e.near_full(i));
-    e.near_keep(i, 1000, None, None, None, &envelope).unwrap();
+    let seq = Some(([1; 16], 1000));
+    e.near_keep(i, 1000, seq, None, None, &envelope).unwrap();
     assert_eq!(ids(&e).len(), MAX_KEPT);
     assert!(!ids(&e).contains(&5));
     assert!(e.near_full(i));
@@ -933,7 +935,250 @@ async fn the_store_is_bounded_and_drops_nothing_unsent() {
     // A save that fails keeps nothing: the ratchet must not go out unsaved.
     e.data.contacts[i].near.kept.clear();
     e.broken_disk = true;
-    let failed = e.near_keep(i, 1002, None, None, None, &envelope);
+    let failed = e.near_keep(i, 1002, seq, None, None, &envelope);
     assert!(failed.is_err() && ids(&e).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sixty texts and a document written offline, then only the relay comes
+/// back: the document must not get ahead, or Olm loses the oldest texts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_does_not_overtake_texts() {
+    let net = Net::new("overtake").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    let want: Vec<String> = (0..60).map(|n| format!("text {n}")).collect();
+    for text in &want {
+        e[0].send(0, text).unwrap();
+    }
+    e[0].send_file(0, "map.bin", vec![7; 3000]).unwrap();
+    settle(&mut e).await;
+    net.on(&e);
+    let came = |x: &Engine| {
+        let rows = &chat(x, a).messages;
+        rows.iter()
+            .any(|m| m.file.as_ref().is_some_and(FileMsg::complete))
+    };
+    pump(&mut e, |e| all_sent(&e[0], b) && came(&e[1])).await;
+    settle(&mut e).await;
+    assert_eq!(texts(&e[1], a), want);
+
+    // The same while a burst is held for the phone nearby, which then leaves.
+    meet(&mut e).await;
+    let burst: Vec<String> = (0..60).map(|n| format!("burst {n}")).collect();
+    for text in &burst {
+        e[0].send(0, text).unwrap();
+    }
+    e[0].send_file(0, "again.bin", vec![7; 3000]).unwrap();
+    let until = Instant::now() + Duration::from_millis(800);
+    pump(&mut e[..1], |_| Instant::now() > until).await;
+    e[1].nearby_stop();
+    while e[1].near.rx.try_recv().is_ok() {}
+    pump(&mut e, |e| {
+        all_sent(&e[0], b) && texts(&e[1], a).len() == 120
+    })
+    .await;
+    assert_eq!(texts(&e[1], a)[60..], burst);
+}
+
+/// A document on request waits behind a full store instead of failing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_document_waits_behind_a_full_store() {
+    let net = Net::new("large").await;
+    let mut e = friends(&net).await;
+    let b = e[1].me();
+    net.off();
+    pump(&mut e, offline).await;
+    for n in 0..MAX_KEPT {
+        e[0].send(0, &format!("text {n}")).unwrap();
+    }
+    let bytes = vec![7; 2 * 1024 * 1024];
+    let offer = e[0].prepare_large_file(0, "big.bin", bytes.len()).unwrap();
+    let offer = offer.seal(bytes).unwrap();
+    e[0].offer_large_file(0, offer).unwrap();
+    let m = row(&e[0], b, "big.bin");
+    let status = |e: &[Box<Engine>]| chat(&e[0], b).messages[m].status.clone();
+    settle(&mut e).await;
+    assert_eq!(status(&e), Status::Queued);
+    net.on(&e);
+    pump(&mut e, |e| status(e) != Status::Queued).await;
+    assert!(!matches!(status(&e), Status::Failed(_)), "{:?}", status(&e));
+}
+
+/// Off and on again before the "off" went out: the new keys go too.
+#[tokio::test(flavor = "multi_thread")]
+async fn off_and_on_again_tells_the_new_keys() {
+    let net = Net::new("toggle").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    e[0].set_nearby(false);
+    pump(&mut e, |e| !e[0].near.telling.is_empty()).await;
+    e[0].set_nearby(true);
+    settle(&mut e).await;
+    net.on(&e);
+    pump(&mut e, |e| {
+        let ours = chat(&e[0], b).near.ours.as_ref().map(|o| o.key);
+        ours.is_some() && ours == chat(&e[1], a).near.theirs.as_ref().map(|t| t.key)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_near_goes_again_later() {
+    let (mut a, b) = apart("near-refused");
+    a.data.contacts[0].near.owed = true;
+    a.flush(0);
+    let (&id, _) = a.near.telling.first_key_value().unwrap();
+    let at_relay = Link {
+        who: b.me(),
+        relay: a.home(),
+    };
+    let refusal = ServerFrame::Error {
+        client_id: Some(id),
+        code: ErrorCode::UnknownQueue,
+    };
+    a.on_frame(&at_relay, refusal, &mut |_, _| {});
+    a.near_tick();
+    assert!(a.near.telling.is_empty(), "not on every tick");
+    a.data.contacts[0].near.due = Some(now());
+    a.near_tick();
+    assert!(a.near.telling.keys().any(|k| *k != id));
+    erase([&a, &b]);
+}
+
+/// Copies for a linked device that never comes do not stop the phone that
+/// is here, and go with the device.
+#[tokio::test]
+async fn copies_do_not_hold_up_the_phone_itself() {
+    let (mut a, b) = apart("copies");
+    a.memory_only = true;
+    let mut laptop = Client::default();
+    let id = laptop.identity();
+    a.core().add_member(id.ed25519, id.curve25519).unwrap();
+    let key = laptop.prekeys(0, true).fallback.unwrap();
+    a.core().start_session(&id.ed25519, &key).unwrap();
+    let list = |devices| proto::DeviceList {
+        identity: b.me(),
+        no: 1,
+        devices,
+        signature: [0; 64],
+    };
+    let device = proto::Device {
+        ed25519: id.ed25519,
+        curve25519: id.curve25519,
+        proof: [0; 64],
+    };
+    let gone = Addr {
+        relay_url: "wss://gone.example/".into(),
+        onion_url: None,
+        send_id: [3; 16],
+    };
+    a.data.contacts[0].their_devices = Some(list(vec![device]));
+    a.data.contacts[0].device_addrs = vec![(id.ed25519, gone)];
+    let mut out = link(&mut a, b.me());
+    for n in 0..MAX_KEPT + 50 {
+        a.send(0, &format!("text {n}")).unwrap();
+        while let Ok(NearFrame::Envelope(envelope)) = out.try_recv() {
+            b.core().decrypt(Some(&a.me()), &envelope).unwrap();
+        }
+        a.near_they_have(0, b.core().progress(&a.me()));
+    }
+    let sent = |m: &Msg| m.status == Status::Sent;
+    assert!(a.data.contacts[0].messages.iter().all(sent));
+    let kept = &a.data.contacts[0].near.kept;
+    assert_eq!(kept.len(), MAX_KEPT, "the oldest copies went");
+    assert!(kept.iter().all(|k| k.seq.is_none()));
+    // Off the list: nothing more goes to it.
+    a.data.contacts[0].their_devices = Some(list(Vec::new()));
+    a.near_tick();
+    assert!(a.data.contacts[0].near.kept.is_empty());
+    erase([&a, &b]);
+}
+
+/// The app dies between the message's mark and the end of its envelope: it
+/// stays sent, and at worst the envelope goes once more.
+#[tokio::test]
+async fn a_crash_after_the_answer_keeps_the_mark() {
+    let (mut a, b) = apart("mark");
+    a.send(0, "hello").unwrap();
+    let id = a.data.contacts[0].near.kept[0].client_id;
+    a.accepted(id);
+    let path = a.path.clone();
+    drop(a);
+    let Ok(Unlocked::Open(a)) = Engine::unlock_offline(&path, PASSWORD.as_bytes()) else {
+        panic!("it does not open");
+    };
+    let c = &a.data.contacts[0];
+    assert_eq!(c.messages[0].status, Status::Sent);
+    assert_eq!(c.near.kept.len(), 1);
+    erase([&a, &b]);
+}
+
+/// One word about a hundred messages is one save, so no crash splits it.
+#[tokio::test]
+async fn many_taken_at_once_are_one_save() {
+    let (mut a, b) = apart("saves");
+    a.memory_only = true;
+    for n in 0..100 {
+        a.send(0, &format!("text {n}")).unwrap();
+    }
+    for k in &a.data.contacts[0].near.kept {
+        b.core()
+            .decrypt(Some(&a.me()), &opened(k).unwrap())
+            .unwrap();
+    }
+    let before = a.saves;
+    a.near_they_have(0, b.core().progress(&a.me()));
+    assert_eq!(a.saves - before, 1);
+    let sent = |m: &Msg| m.status == Status::Sent;
+    assert!(a.data.contacts[0].messages.iter().all(sent));
+    erase([&a, &b]);
+}
+
+/// ADR-077: refused by the relay, then taken nearby: the secret leaves here.
+#[tokio::test]
+async fn a_secret_taken_nearby_is_not_kept() {
+    let (mut a, b) = apart("secret");
+    a.send_once(0, "hunter2").unwrap();
+    let kept = a.data.contacts[0].near.kept[0].clone();
+    let at_relay = Link {
+        who: b.me(),
+        relay: a.home(),
+    };
+    let refusal = ServerFrame::Error {
+        client_id: Some(kept.client_id),
+        code: ErrorCode::UnknownQueue,
+    };
+    a.on_frame(&at_relay, refusal, &mut |_, _| {});
+    b.core()
+        .decrypt(Some(&a.me()), &opened(&kept).unwrap())
+        .unwrap();
+    a.near_they_have(0, b.core().progress(&a.me()));
+    let m = &a.data.contacts[0].messages[0];
+    assert_eq!(m.status, Status::Sent);
+    assert!(!matches!(m.once, Some(data::Once::Held(_))));
+    erase([&a, &b]);
+}
+
+/// Edits and deletes behind a full store go as room is made.
+#[tokio::test]
+async fn changes_go_once_there_is_room() {
+    let (mut a, b) = apart("changes");
+    a.memory_only = true;
+    let store = &mut a.data.contacts[0].near.kept;
+    store.extend((1000..1000 + MAX_KEPT as u64).map(|n| kept(n, false)));
+    a.data.contacts[0].outbox = (0..5).map(|id| Body::Delete { id }).collect();
+    a.flush(0);
+    assert_eq!(a.data.contacts[0].outbox.len(), 5);
+    for n in 1000..1005 {
+        a.accepted(n);
+        a.near_relayed(n);
+        a.near_tick();
+    }
+    assert!(a.data.contacts[0].outbox.is_empty());
+    erase([&a, &b]);
 }
