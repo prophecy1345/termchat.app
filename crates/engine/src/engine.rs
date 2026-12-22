@@ -4898,6 +4898,8 @@ impl Engine {
         self.held = Some(Vec::new());
         let mut sent = false;
         for i in 0..self.data.contacts.len() {
+            // ADR-091: what a linked device still lacks goes before a document.
+            self.near_relay(i);
             let c = &self.data.contacts[i];
             let key = c.key;
             let queued = |m: &Msg| {

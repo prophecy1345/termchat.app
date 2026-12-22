@@ -661,6 +661,9 @@ impl Engine {
         if before != Some(key) && n.ours.is_some() {
             n.owed = true;
             n.due = Some(due());
+            // One on its way went to keys they no longer have.
+            let who = self.data.contacts[i].key;
+            self.near.telling.retain(|_, k| *k != who);
         }
         // Someone to look for: every phone here may be theirs.
         for f in self.near.found.values_mut().filter(|f| !f.busy) {

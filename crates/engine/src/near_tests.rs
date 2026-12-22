@@ -991,6 +991,8 @@ async fn a_large_document_waits_behind_a_full_store() {
     let b = e[1].me();
     net.off();
     pump(&mut e, offline).await;
+    // Hundreds of saves of a debug build are slow, and not what this is about.
+    e[0].memory_only = true;
     for n in 0..MAX_KEPT {
         e[0].send(0, &format!("text {n}")).unwrap();
     }
@@ -1180,5 +1182,75 @@ async fn changes_go_once_there_is_room() {
         a.near_tick();
     }
     assert!(a.data.contacts[0].outbox.is_empty());
+    erase([&a, &b]);
+}
+
+/// Bob's phone took sixty texts nearby and his laptop's copies wait. Alice's
+/// app starts again, online and with a document queued, and is connected
+/// before its first tick: the copies still go first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_does_not_overtake_a_laptops_copies() {
+    let net = Net::new("laptop").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    e.push(net.engine("laptop"));
+    pump(&mut e, |e| e[2].data.invite_queue.is_some()).await;
+    let code = e[2].link_code().unwrap();
+    let at_phone = e[1].add_device(&code).unwrap();
+    pump(&mut e, |e| e[2].pending_link().is_some()).await;
+    let at_laptop = e[2].pending_link().unwrap();
+    e[2].confirm_link(at_laptop);
+    e[1].confirm_link(at_phone);
+    pump(&mut e, |e| {
+        e[2].index(&a).is_some() && !chat(&e[0], b).device_addrs.is_empty()
+    })
+    .await;
+    settle(&mut e).await;
+    e[0].send(0, "hello, both").unwrap();
+    pump(&mut e, |e| texts(&e[2], a) == ["hello, both"]).await;
+    drop(e.pop().unwrap());
+    net.off();
+    pump(&mut e, offline).await;
+    meet(&mut e).await;
+    for n in 0..60 {
+        e[0].send(0, &format!("text {n}")).unwrap();
+    }
+    let only_copies = |x: &Engine| chat(x, b).near.kept.iter().all(|k| k.seq.is_none());
+    pump(&mut e, |e| {
+        texts(&e[1], a).len() == 61 && only_copies(&e[0])
+    })
+    .await;
+    e[0].send_file(0, "map.bin", vec![7; 3000]).unwrap();
+    let bob = e.pop().unwrap();
+    e.clear();
+    net.up.send(true).unwrap();
+    e.push(net.restart("alice"));
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(1) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while let Ok(ev) = e[0].events.try_recv() {
+            e[0].on_relay(ev);
+        }
+    }
+    e.extend([bob, net.restart("laptop")]);
+    pump(&mut e, |e| {
+        all_sent(&e[0], b) && texts(&e[2], a).len() == 61
+    })
+    .await;
+}
+
+/// Bob starts over while our keys are on their way to the old him.
+#[tokio::test]
+async fn keys_go_again_to_a_contact_who_started_over() {
+    let (mut a, b) = apart("over");
+    a.data.contacts[0].near.owed = true;
+    a.flush(0);
+    let (&id, _) = a.near.telling.first_key_value().unwrap();
+    a.near_heard(0, [77; 32], today(), vec![[1; 16]]);
+    a.accepted(id);
+    a.near_relayed(id);
+    assert!(a.data.contacts[0].near.owed);
+    a.near_tick();
+    assert!(a.near.telling.keys().any(|k| *k != id));
     erase([&a, &b]);
 }
