@@ -193,6 +193,47 @@ C -> R  RemoveReaderAt { group_id, token, send_id }   R -> C  ReaderRemoved { re
   and every reader. A group unused for 90 days goes when none of its readers
   has come by in that time either.
 
+### Nearby, without the relay (ADR-091)
+
+Two contacts' primary devices on one local network, both with nearby on, pass
+the same envelopes over a direct TCP connection. The relay takes no part.
+
+1. A phone listens on a random port and announces it over mDNS as
+   `_termchat._tcp` under a random name. Of two phones the one with the
+   smaller name connects. Only private, link-local and unique local addresses
+   are used.
+2. It sends 1025 bytes: a version byte `1` and 64 tags of 16 bytes. Those are
+   today's tags for its contacts and random filler for the other places, in
+   random order; the filler is the same all day.
+3. The other phone looks for a tag a contact gave it for yesterday, today or
+   tomorrow. It answers with one byte, the tag's place (0 to 63), or closes.
+4. TLS 1.3 follows with raw Ed25519 public keys (RFC 7250) on both sides. Each
+   side accepts only the `tls_key` that contact sent it. No resumption, no
+   server name.
+5. Then frames, each a 4-byte big-endian length and postcard:
+
+```
+NearFrame =
+    Have(Vec<NearHave>)                    // what this side has saved; first, and after every change
+  | Envelope(Envelope)                     // section 6
+  | Ping                                   // every 20 s of silence; 60 s without a frame ends the link
+
+NearHave { session: [u8; 16], last: u64, settled: u64, missing: Vec<u64> }
+```
+
+- `session` is the first 16 bytes of the SHA-512 of the Olm session id. `last`
+  is the highest `seq` read in it, `missing` the numbers below it that did not
+  come (ascending, at most 1000), `settled` the highest that came through the
+  relay. At most 5 sessions.
+- A side sends what the other lacks, oldest first, and only after the first
+  `Have`. It stops at a number above `settled` that it did not keep, such as a
+  piece of a document: that may still be on the relay, and Olm keeps few
+  skipped keys.
+- What `Have` covers is delivered: it does not go to the relay. What was sent
+  nearby and is not covered within 3 s goes there too, and the reader drops
+  the repeat by its digest (ADR-030, amendment 2).
+- A contact's frames are read at 20 a second after a burst of 512.
+
 ## 6. Envelope
 
 ```
@@ -243,6 +284,10 @@ joiner to the inviting admin next to `GroupJoin`, and from a code joiner's
 primary to its linked device next to `GroupDeviceGrant`. A reader keeps an
 entry only when its signature verifies and it matches a current roster
 entry exactly, and stores a roster member's key only with such a proof.
+`Near { tls_key: [u8; 32], first_day: u32, tags: Vec<[u8; 16]> }` (ADR-091,
+`Understands` level 25) goes one to one between primary devices: the TLS key
+and the tags its sender will show this contact nearby (section 5), one a UTC
+day from `first_day`, at most 48. No tags: nearby is off.
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 

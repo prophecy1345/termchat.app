@@ -86,3 +86,9 @@ name = "ssh_keys"
 path = "fuzz_targets/ssh_keys.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "near"
+path = "fuzz_targets/near.rs"
+test = false
+doc = false
