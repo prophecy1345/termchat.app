@@ -173,7 +173,8 @@ fun Start(m: Model) {
                         val restored = restore(m.dir, tmp.absolutePath, pw, m, m.stateWrapper)
                         if (restored == null) {
                             val again = m.idAt(uri)
-                            if (opened != null && opened.contentEquals(again)) m.eraseBackup(uri)
+                            // Unread now (null) is not another file: it was this one a moment ago.
+                            if (opened != null && (again == null || opened.contentEquals(again))) m.eraseBackup(uri)
                         }
                         restored
                     } finally {

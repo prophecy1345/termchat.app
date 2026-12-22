@@ -55,13 +55,16 @@ impl Engine {
         if key == self.me() || self.index(&key).is_some() {
             return Err("this device is already linked, or is this one".into());
         }
+        // Review 2026-12-21c: a link nobody finished within a day is over,
+        // and a device taken off the list takes up no room on it.
+        let open =
+            |e: &Self, c: &Contact| c.own && !(c.link_ok && c.link_theirs) && !e.lists(&c.key);
+        let stale = |c: &Contact| now().saturating_sub(c.added_at) > 86_400;
+        while let Some(i) = (self.data.contacts.iter()).position(|c| open(self, c) && stale(c)) {
+            self.delete(i);
+        }
         let linked = self.data.devices.as_ref().map_or(1, |d| d.devices.len());
-        let pending = self
-            .data
-            .contacts
-            .iter()
-            .filter(|c| c.own && !self.lists(&c.key))
-            .count();
+        let pending = self.data.contacts.iter().filter(|c| open(self, c)).count();
         if linked + pending >= MAX_DEVICES {
             return Err(format!("at most {MAX_DEVICES} devices, this one included"));
         }
@@ -240,7 +243,8 @@ impl Engine {
         }
         let key = c.key;
         let Ok(proof) = <[u8; 64]>::try_from(c.link_proof.as_slice()) else {
-            return self.note("the new device sent no proof: link it again");
+            self.note("the new device sent no proof: link it again");
+            return self.delete(i);
         };
         let Some(curve25519) = self.core().curve_of(&key) else {
             return;
@@ -271,7 +275,8 @@ impl Engine {
         // Audit 2026-12-21 X-e1c3a83d2d: a bad proof would drop every device
         // at the next start; it never gets on the list.
         if termchat_core::verify_devices(&list).is_err() {
-            return self.note("the new device sent a bad proof: link it again");
+            self.note("the new device sent a bad proof: link it again");
+            return self.delete(i);
         }
         self.data.devices = Some(list);
         self.tell_own_devices();

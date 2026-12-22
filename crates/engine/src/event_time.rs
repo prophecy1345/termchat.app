@@ -12,10 +12,25 @@ fn cache() -> &'static Mutex<HashMap<u64, Option<i32>>> {
 /// The local offset east of UTC in minutes at `ts`, or `None` when the
 /// platform command cannot say. The command runs without a shell.
 pub fn utc_offset_at(ts: u64) -> Option<i32> {
-    // Audit 2026-12-21 C4: offsets change on quarter hours, so the command
-    // sees, and the cache keeps, only the quarter hour: a peer's exact times
-    // neither start a process each nor show in another user's process list.
-    let ts = ts / 900 * 900;
+    offset_with(ts, cached_offset)
+}
+
+/// Review 2026-12-21c: the command sees only the ends of the week, so a
+/// peer's times start no process each and show in no other user's process
+/// list. In a week the clocks change it is asked for the ends of the day,
+/// and on that day for the quarter hour.
+fn offset_with(ts: u64, at: impl Fn(u64) -> Option<i32>) -> Option<i32> {
+    for step in [7 * 86_400, 86_400] {
+        let start = ts / step * step;
+        let (before, after) = (at(start)?, at(start.saturating_add(step))?);
+        if before == after {
+            return Some(before);
+        }
+    }
+    at(ts / 900 * 900)
+}
+
+fn cached_offset(ts: u64) -> Option<i32> {
     if let Some(hit) = cache().lock().ok()?.get(&ts) {
         return *hit;
     }
@@ -258,6 +273,23 @@ mod tests {
         assert!(parse("2027-07-01 12:00 soon").is_err());
         // No platform offsets: read as UTC.
         assert_eq!(parse_with("2027-07-01 12:00", |_| None), Ok(1_814_443_200));
+    }
+
+    #[test]
+    fn the_command_sees_weeks_except_when_the_clocks_change() {
+        let spring = 1_806_195_600; // 2027-03-28 01:00 UTC
+        let asked = std::cell::RefCell::new(Vec::new());
+        let at = |ts: u64| {
+            asked.borrow_mut().push(ts);
+            Some(if ts >= spring { 120 } else { 60 })
+        };
+        assert_eq!(offset_with(spring + 8 * 86_400 + 1234, at), Some(120));
+        assert!(asked.borrow().iter().all(|ts| ts % (7 * 86_400) == 0));
+        assert_eq!(offset_with(spring + 2 * 86_400, at), Some(120));
+        assert_eq!(offset_with(spring - 2 * 86_400, at), Some(60));
+        assert_eq!(offset_with(spring - 1, at), Some(60));
+        assert_eq!(offset_with(spring, at), Some(120));
+        assert_eq!(offset_with(spring, |_| None), None);
     }
 
     #[test]

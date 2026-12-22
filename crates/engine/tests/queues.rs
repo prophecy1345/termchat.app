@@ -333,6 +333,76 @@ async fn an_acceptance_that_did_not_go_out_goes_after_unlock() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Review 2026-12-21c: a stranger who asks again and again is one line and
+/// one alert, until we accept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_request_is_shown_once() {
+    let url = start_relay().await;
+    let d = dir("asks-again");
+    let mut alice = engine(&d, "alice", &url);
+    let mut bob = engine(&d, "bob", &url);
+    pump(&mut alice, &mut bob, |a, _| a.data.fallback_published).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    bob.add(&alice.invite().unwrap(), false).unwrap();
+    pump(&mut alice, &mut bob, |a, _| {
+        a.data.contacts.iter().any(|c| !c.notes) && a.data.contacts[0].theirs.is_some()
+    })
+    .await;
+    for n in 1..4 {
+        // A session of its own each time, as from someone who starts over.
+        let to = bob.data.contacts[0].key;
+        bob.core().forget_sessions(&to);
+        bob.data.contacts[0].request_pending = true;
+        bob.send(0, "hello?").unwrap();
+        pump(&mut alice, &mut bob, |a, _| {
+            a.data.contacts[0].hidden.len() == n
+        })
+        .await;
+    }
+    assert_eq!(texts(&alice).len(), 1, "{:?}", texts(&alice));
+    let alerts = alice.happened.iter();
+    let alerts = alerts.filter(|h| matches!(h, Happened::Alert { .. }));
+    assert_eq!(alerts.count(), 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Review 2026-12-21c: over a shared connection, what still waits for a
+/// contact does not go to them once they left or are blocked.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_waiting_goes_to_a_contact_who_left_or_is_blocked() {
+    let url = start_relay().await;
+    let (mut alice, mut bob, d) = meet_with(&url, "blocked-late", true).await;
+    alice.send(0, "before").unwrap();
+    pump(&mut alice, &mut bob, |_, b| got("before")(b)).await;
+    let mut late = alice.data.contacts[0].messages.last().unwrap().clone();
+    (late.text, late.status) = ("late".into(), Status::Queued);
+    late.id = late.id.map(|id| id + 1);
+    let c = &mut alice.data.contacts[0];
+    c.messages.push(late);
+    (c.left, c.request_pending) = (true, true);
+    for blocked in [false, true] {
+        if blocked {
+            alice.data.contacts[0].left = false;
+            alice.block(0, true);
+        }
+        assert!(alice.persist());
+        drop(alice);
+        alice = match Engine::unlock(&d.join("alice"), PASSWORD.as_bytes()).unwrap() {
+            termchat_engine::Unlocked::Open(e) => e,
+            termchat_engine::Unlocked::Wiped => panic!("wiped"),
+        };
+        alice.connect_now().unwrap();
+        let settle = Instant::now() + Duration::from_secs(2);
+        pump(&mut alice, &mut bob, |_, _| Instant::now() > settle).await;
+        assert!(alice.data.contacts[0].request_pending, "blocked: {blocked}");
+        assert!(!got("late")(&bob), "blocked: {blocked}");
+    }
+    // Unblocked, it goes.
+    alice.block(0, false);
+    pump(&mut alice, &mut bob, |_, b| got("late")(b)).await;
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// The `termchat add` path: Bob's request goes, his app closes, and he writes
 /// after Alice accepted. Nothing was lost, so Alice must not hear of a gap.
 #[tokio::test(flavor = "multi_thread")]

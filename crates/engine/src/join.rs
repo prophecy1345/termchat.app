@@ -19,7 +19,7 @@ use termchat_proto::ServerFrame;
 
 use crate::data::{JoiningGroup, Queue};
 use crate::engine::group::FULL;
-use crate::engine::{Link, new_code, now};
+use crate::engine::{Link, REPORT_LOST, clean_text, new_code, now};
 use crate::{Engine, Happened, data};
 
 /// A live code is good for a day at most (ADR-078).
@@ -166,22 +166,30 @@ impl Engine {
         let before = self.data.group_join_codes.len();
         self.zeroize_codes(|c| c.group != id);
         // Audit 2026-12-21 X-e6c2bc9399: a request that spent the code before
-        // the revoke stops too, unless its applicant is on the roster already.
-        let roster: Vec<_> = self.data.groups[g]
-            .members()
-            .iter()
-            .map(|m| m.ed25519)
-            .collect();
-        let (lapsed, keep) = std::mem::take(&mut self.data.join_admissions)
-            .into_iter()
-            .partition(|a| a.group == id && !roster.contains(&a.applicant));
-        self.data.join_admissions = keep;
-        let gone = self.data.group_join_codes.len() != before || !lapsed.is_empty();
-        self.lapse_admissions(lapsed);
+        // the revoke stops too.
+        let ended = self.end_admissions(|a| a.group == id);
+        let gone = self.data.group_join_codes.len() != before || ended;
         if gone {
             self.persist();
         }
         gone
+    }
+
+    /// Ends the join requests `which` names, unless the applicant is on the
+    /// group's roster already; whether there were any.
+    pub(super) fn end_admissions(&mut self, which: impl Fn(&data::JoinAdmission) -> bool) -> bool {
+        let groups = &self.data.groups;
+        let joined = |a: &data::JoinAdmission| {
+            let group = groups.iter().find(|g| g.id == a.group);
+            group.is_some_and(|g| g.members().iter().any(|m| m.ed25519 == a.applicant))
+        };
+        let (lapsed, keep): (Vec<_>, _) = std::mem::take(&mut self.data.join_admissions)
+            .into_iter()
+            .partition(|a| which(a) && !joined(a));
+        self.data.join_admissions = keep;
+        let any = !lapsed.is_empty();
+        self.lapse_admissions(lapsed);
+        any
     }
 
     /// ADR-078: codes are zeroized where they are dropped, not only erased.
@@ -289,7 +297,14 @@ impl Engine {
         level: u16,
         reply_send_id: QueueId,
     ) {
-        if slot != 0 || level < proto::GROUP_JOIN_LEVEL {
+        if slot != 0 {
+            // The session is in that identity's core, not in the main one.
+            if self.index(&sender).is_none() {
+                self.core_at(slot).remove_contact(&sender);
+            }
+            return;
+        }
+        if level < proto::GROUP_JOIN_LEVEL {
             self.evict_joiner(&sender);
             return;
         }
@@ -911,6 +926,7 @@ impl Engine {
         if on {
             self.revoked();
             self.data.group_blocked.push(who);
+            self.end_admissions(|a| a.applicant == who);
         } else {
             self.data.group_blocked.retain(|k| *k != who);
         }
@@ -930,14 +946,14 @@ impl Engine {
         let Some(group) = self.data.groups.get(g) else {
             return;
         };
-        let reader = group.reader.clone();
-        if let Some(reader) = reader {
-            let frame = ClientFrame::Report {
-                recv_id: reader.recv_id,
-                token: reader.token,
-                text,
-            };
-            self.group_send(g, frame);
+        let frame = group.reader.as_ref().map(|reader| ClientFrame::Report {
+            recv_id: reader.recv_id,
+            token: reader.token,
+            // As the user saw it.
+            text: clean_text(&text),
+        });
+        if !frame.is_some_and(|f| self.group_send(g, f)) {
+            self.note(REPORT_LOST);
         }
         self.block_in_group(who, true);
     }
@@ -1586,6 +1602,57 @@ mod tests {
                 .iter()
                 .any(|h| matches!(h, Happened::Note(t) if t.contains("at most 32 devices")))
         );
+    }
+
+    /// Review 2026-12-21c: blocking or turning down an applicant ends the
+    /// request that spent its code; a member stays one, as a block says.
+    #[tokio::test]
+    async fn a_block_ends_the_blocked_applicants_request() {
+        let mut e = engine("blockedask");
+        let (asks, member) = ([7; 32], [8; 32]);
+        let mut g = our_group(&e, 1);
+        g.asking.push(asks);
+        g.roster
+            .as_mut()
+            .unwrap()
+            .members
+            .push(proto::RosterMember {
+                ed25519: member,
+                curve25519: [8; 32],
+                nickname: "x".into(),
+                reader: [8; 16],
+            });
+        e.data.groups.push(g);
+        for applicant in [asks, member] {
+            e.data.join_admissions.push(data::JoinAdmission {
+                group: [1; 16],
+                applicant,
+                reply_send_id: [2; 16],
+                deadline: now() + 60,
+                grant: None,
+                answer: None,
+            });
+        }
+        e.block_in_group([9; 32], true);
+        assert_eq!(e.data.join_admissions.len(), 2);
+        e.block_in_group(asks, true);
+        e.block_in_group(member, true);
+        assert_eq!(e.data.join_admissions.len(), 1);
+        assert_eq!(e.data.join_admissions[0].applicant, member);
+        assert!(e.data.groups[0].asking.is_empty());
+    }
+
+    /// Review 2026-12-21c: a join request to an incognito identity's invite
+    /// is refused, and its session goes from that identity's core.
+    #[tokio::test]
+    async fn a_join_request_to_an_incognito_invite_leaves_no_key() {
+        let mut e = engine("slotask");
+        e.new_profile("other", None).unwrap();
+        let stranger = engine("slotstranger").core().identity();
+        let who = stranger.ed25519;
+        e.core_at(1).add_contact(&stranger).unwrap();
+        e.join_request(1, who, stranger, [3; 16], proto::GROUP_JOIN_LEVEL, [4; 16]);
+        assert!(e.core_at(1).curve_of(&who).is_none());
     }
 
     /// ADR-078: one live code per group, five per device, ten issues a day.

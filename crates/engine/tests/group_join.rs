@@ -568,7 +568,8 @@ async fn a_report_reaches_the_journal_and_blocks_the_author() {
     pump(&mut e, |e| members(&e[0]) == 2 && members(&e[1]) == 2).await;
 
     let bob = e[1].me();
-    e[0].report_in_group(0, bob, "the exact words selected".into());
+    // What the user was shown: no hidden direction marks (review 2026-12-21c).
+    e[0].report_in_group(0, bob, "the exact \u{202e}words selected".into());
     assert!(e[0].blocked_in_group(&bob));
     let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until {

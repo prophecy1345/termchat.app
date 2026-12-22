@@ -109,6 +109,11 @@ pub(crate) const PIN_CLOCK_AHEAD: u64 = 24 * 3600;
 const CONTACT_KEYS: u32 = 2;
 /// ADR-007: what a not-yet-accepted request may leave behind.
 const MAX_HIDDEN: usize = 5;
+const REQUEST_LINE: &str = "contact request: accept it, or delete to reject";
+const REPORTED: &str =
+    "blocked; the report went to the relay, which does not confirm the operator keeps it";
+pub(crate) const REPORT_LOST: &str =
+    "blocked, but the report did not go out: no connection to the relay";
 const MAX_REJECTED: usize = 1000;
 /// ADR-030 amendment 2: how many read envelopes a repeat is checked against.
 const READ_ENVELOPES: usize = 256;
@@ -2107,6 +2112,11 @@ impl Engine {
         if self.out_addr(i).is_none() || !self.has_session(&key) {
             return;
         }
+        // Review 2026-12-21c: what still waits is not for them any more; a
+        // shared connection to their relay may be up.
+        if self.data.contacts[i].blocked || self.data.contacts[i].left {
+            return;
+        }
         if self.data.contacts[i].request_pending {
             let (identity, nickname) = (self.core_at(slot).identity(), self.nickname_at(slot));
             let note = String::new();
@@ -2313,6 +2323,10 @@ impl Engine {
             ) {
                 self.retiring.remove(r);
             }
+            // A report goes just before the queue it names.
+            if ev == Event::Frame(ServerFrame::Reported) {
+                self.note(REPORTED);
+            }
             return;
         }
         let Some(live) = self.links.get_mut(&link) else {
@@ -2323,8 +2337,11 @@ impl Engine {
         match ev {
             Event::RelayVersion(v) => {
                 live.version = parse_version(&v);
-                let ours = parse_version(env!("CARGO_PKG_VERSION"));
-                self.update = (parse_version(&v) > ours).then_some(v);
+                // Review 2026-12-21c: a contact's relay has no say in this.
+                if home {
+                    let ours = parse_version(env!("CARGO_PKG_VERSION"));
+                    self.update = (parse_version(&v) > ours).then_some(v);
+                }
             }
             Event::Connected => {
                 live.connected = true;
@@ -2614,7 +2631,7 @@ impl Engine {
                 }
             }
             // Audit 2026-12-08, finding 6: the relay answers so even when its log is full.
-            ServerFrame::Reported => self.note("blocked; the report went to the relay, which does not confirm the operator keeps it"),
+            ServerFrame::Reported => self.note(REPORTED),
             ServerFrame::PushSet => {}
             // ADR-027: groups are taken in in a later stage.
             ServerFrame::GroupCreated { .. }
@@ -3146,8 +3163,12 @@ impl Engine {
                 if introduced {
                     self.happened.push(alert(false));
                 } else if request == Some(true) {
-                    self.happened.push(alert(true));
-                    self.system(i, "contact request: accept it, or delete to reject");
+                    // Review 2026-12-21c: said once, however often they ask.
+                    let c = &self.data.contacts[i];
+                    if !c.messages.iter().any(|m| m.text == REQUEST_LINE) {
+                        self.happened.push(alert(true));
+                        self.system(i, REQUEST_LINE);
+                    }
                 } else {
                     // A contact we have, asking again: from a new device, or
                     // after the move to queues (ADR-023). They get our queue.
@@ -3852,15 +3873,19 @@ impl Engine {
         let Some(c) = self.data.contacts.get(i).filter(|c| !c.notes && !c.ai) else {
             return;
         };
-        if let Some(q) = c.mine.clone() {
-            self.send_home(
-                &c.key,
+        let key = c.key;
+        let up = self.live(&key, &self.home()).is_some_and(|l| l.connected);
+        match c.mine.clone().filter(|_| up) {
+            Some(q) => self.send_home(
+                &key,
                 ClientFrame::Report {
                     recv_id: q.recv_id,
                     token: q.token,
-                    text,
+                    // As the user saw it.
+                    text: clean_text(&text),
                 },
-            );
+            ),
+            None => self.note(REPORT_LOST),
         }
         self.block(i, true);
     }
@@ -3926,6 +3951,7 @@ impl Engine {
                     self.data.rejected.remove(0);
                 }
                 self.data.rejected.push(key);
+                self.end_admissions(|a| a.applicant == key);
             }
             None => {}
         }
@@ -6105,6 +6131,86 @@ mod tests {
             petname: Some(petname.into()),
             verified: true,
             ..Contact::default()
+        }
+    }
+
+    /// Review 2026-12-21c: the user hears that a report did not go out.
+    #[tokio::test]
+    async fn a_report_without_a_connection_says_so() {
+        let (mut e, dir) = offline("report-offline");
+        let i = e.data.push_person(contact(4, "bob"));
+        e.report(i, "their words".into());
+        assert!(e.data.contacts[i].blocked);
+        assert!(
+            e.happened
+                .iter()
+                .any(|h| matches!(h, Happened::Note(t) if t == REPORT_LOST))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review 2026-12-21c: only our own relay tells of a newer version.
+    #[tokio::test]
+    async fn a_contacts_relay_announces_no_update() {
+        let (mut e, dir) = offline("their-version");
+        let mut bob = contact(4, "bob");
+        bob.theirs = Some(Addr {
+            relay_url: "ws://127.0.0.1:10/".into(),
+            onion_url: None,
+            send_id: [1; 16],
+        });
+        e.data.push_person(bob);
+        e.sync_links().unwrap();
+        let home = |e: &Engine, l: &Link| same_url(&l.relay, &e.data.relay_url);
+        let theirs = e.links.keys().find(|l| !home(&e, l)).cloned().unwrap();
+        let ours = e.links.keys().find(|l| home(&e, l)).cloned().unwrap();
+        e.on_relay((theirs, Event::RelayVersion("99.0.0".into())));
+        assert_eq!(e.update, None);
+        e.on_relay((ours, Event::RelayVersion("99.0.0".into())));
+        assert_eq!(e.update.as_deref(), Some("99.0.0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review 2026-12-21c: removed devices and links nobody finished do not
+    /// use up the room for new ones; links in progress do.
+    #[tokio::test]
+    async fn old_device_rows_leave_room_for_new_devices() {
+        let (mut e, dir) = offline("device-room");
+        let (mut new, new_dir) = offline("device-room-new");
+        new.data.invite_queue = Some(Queue {
+            relay_url: "ws://127.0.0.1:9/".into(),
+            onion_url: None,
+            recv_id: [1; 16],
+            send_id: [2; 16],
+            token: [3; 32],
+        });
+        let code = new.link_code().unwrap();
+        let row = |key, both: bool, added_at| Contact {
+            own: true,
+            link_ok: both,
+            link_theirs: both,
+            added_at,
+            ..contact(key, "device")
+        };
+        for key in 1..4 {
+            e.data.contacts.push(row(key, true, now()));
+            e.data.contacts.push(row(key + 10, false, now() - 90_000));
+        }
+        for key in 21..24 {
+            e.data.contacts.push(row(key, false, now()));
+        }
+        assert!(e.add_device(&code).unwrap_err().contains("at most"));
+        assert!(e.index(&[11; 32]).is_none(), "a stale link stays");
+        assert!(e.index(&[21; 32]).is_some(), "a link in progress goes");
+        e.data.contacts.pop();
+        let i = e.add_device(&code).unwrap();
+        // A bad proof ends the link, so the same device can be linked again.
+        e.data.contacts[i].link_ok = true;
+        e.device_body(i, false, Body::DeviceLinked { proof: [9; 64] });
+        assert!(e.data.devices.is_none());
+        e.add_device(&code).unwrap();
+        for d in [dir, new_dir] {
+            let _ = std::fs::remove_dir_all(&d);
         }
     }
 
