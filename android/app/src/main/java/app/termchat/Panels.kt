@@ -288,8 +288,17 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     var f5 by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var aiIndex by remember { mutableStateOf(0u) }
-    var places by remember { mutableStateOf(emptyList<String>()) }
-    fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
+    // ADR-093: the backups `MOVED` asks about, and those it could not check.
+    var asked by remember { mutableStateOf(emptyList<Pair<android.net.Uri, String>>() to emptyList<String>()) }
+    // Which opening of a form this is: an answer to an earlier one is not for it.
+    var opening by remember { mutableIntStateOf(0) }
+    fun open(which: String) { opening++; form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
+    // Only the backups in [erase] go with the phone's own state.
+    fun moved(erase: List<android.net.Uri>) {
+        runCatching { m.eraseOnly(erase) }
+            .onSuccess { form = null; a.leave(true) }
+            .onFailure { result = "nothing erased: ${it.message}" }
+    }
     fun openAi(base: String) { open("ai"); aiIndex = 0u; f1 = base }
     fun openAiEdit(index: UInt, base: String, model: String) { open("ai-edit"); aiIndex = index; f1 = base; f2 = model }
     fun openAiKey(index: UInt) { open("ai-key"); aiIndex = index }
@@ -803,19 +812,18 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                     }
                     "moved" -> {
                         // ADR-093: what `MOVED` would lose, before it is lost.
-                        Text(
-                            if (places.isEmpty()) "You have no backup. Without one, this identity is gone for good."
-                            else "This also erases your backup:\n${places.joinToString("\n")}\n" +
-                                "Without another copy, this identity is gone for good. " +
-                                "Kept on this phone, it can be found by whoever searches it.",
-                            style = Tc.small.copy(color = Tc.warn),
-                        )
-                        if (places.isNotEmpty()) Flat("Keep the backup") {
-                            runCatching { m.forgetBackups() }
-                                .onSuccess { form = null; a.leave(true) }
-                                .onFailure { result = "nothing erased: ${it.message}" }
+                        val (found, unsure) = asked
+                        val lines = buildList {
+                            if (found.isNotEmpty()) add(
+                                "This also erases your backup:\n${found.joinToString("\n") { it.second }}\n" +
+                                    "Without another copy, this identity is gone for good. " +
+                                    "Kept on this phone, it can be found by whoever searches it.",
+                            ) else if (!a.backedUp()) add("You have no backup. Without one, this identity is gone for good.")
+                            if (unsure.isNotEmpty()) add("Could not be checked, so it stays:\n${unsure.joinToString("\n")}")
                         }
-                        Flat(if (places.isEmpty()) "Wipe" else "Erase it too", color = Tc.danger) { form = null; a.leave(true) }
+                        Text(lines.joinToString("\n"), style = Tc.small.copy(color = Tc.warn))
+                        if (found.isNotEmpty()) Flat("Keep the backup") { moved(emptyList()) }
+                        Flat(if (found.isEmpty()) "Wipe" else "Erase it too", color = Tc.danger) { moved(found.map { it.first }) }
                     }
                     else -> {
                         Text(
@@ -828,16 +836,16 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         Flat("Wipe", enabled = !m.busy, color = Tc.danger) {
                             when (f1.trim()) {
                                 "WIPE" -> { form = null; if (a.leave(false)) m.leaving = true }
-                                "MOVED" -> m.slow({ m.backupPlaces() }) { r ->
-                                    // Cancelled or locked meanwhile: nothing goes.
-                                    if (form != which || m.account !== a) return@slow
+                                "MOVED" -> { val from = opening; m.slow({ m.backupsForMoved() }) { r ->
+                                    // Cancelled, opened anew or locked meanwhile: nothing goes.
+                                    if (form != which || opening != from || m.account !== a) return@slow
                                     // Not known is not "none": it would go without a question.
-                                    places = r.getOrElse {
+                                    asked = r.getOrElse {
                                         result = "nothing erased: could not look for your backups"
                                         return@slow
                                     }
-                                    if (places.isEmpty() && a.backedUp()) { form = null; a.leave(true) } else open("moved")
-                                }
+                                    if (asked.first.isEmpty() && asked.second.isEmpty() && a.backedUp()) moved(emptyList()) else open("moved")
+                                } }
                                 else -> result = "type WIPE or MOVED in capitals"
                             }
                         }

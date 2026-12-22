@@ -508,7 +508,9 @@ class Model(private val context: Context) : Listener {
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
 
     /** The id of the document at [uri], from its first bytes: the header is enough. */
-    fun idAt(uri: Uri): ByteArray? = runCatching {
+    fun idAt(uri: Uri): ByteArray? = runCatching { readId(uri) }.getOrNull()
+
+    private fun readId(uri: Uri): ByteArray? =
         context.contentResolver.openInputStream(uri)?.use { s ->
             val head = ByteArray(4096)
             var n = 0
@@ -519,7 +521,6 @@ class Model(private val context: Context) : Listener {
             }
             backupId(head.copyOf(n))
         }
-    }.getOrNull()
 
     fun eraseBackup(uri: Uri) {
         runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
@@ -535,28 +536,51 @@ class Model(private val context: Context) : Listener {
             uri.takeIf { parts.size == 1 || idAt(uri)?.let { b64(it) } == parts[0] }
         }
 
-    /** ADR-093: where `MOVED` would erase a backup, for people. Off the main
-     *  thread: a cloud may take its time. */
-    fun backupPlaces(): List<String> = foundBackups().map { uri ->
+    /** ADR-093: the backups `MOVED` would erase, and where those are that could
+     *  not be checked. Off the main thread: a cloud may take its time. */
+    fun backupsForMoved(): Pair<List<Pair<Uri, String>>, List<String>> {
+        val found = mutableListOf<Pair<Uri, String>>()
+        val unsure = mutableListOf<String>()
+        for (line in safList.takeIf { it.exists() }?.readLines().orEmpty()) {
+            val parts = line.split(' ', limit = 2)
+            val uri = Uri.parse(parts.last())
+            try {
+                if (parts.size == 1 || readId(uri)?.let { b64(it) } == parts[0]) found += uri to placeOf(uri)
+            } catch (_: java.io.FileNotFoundException) {
+                // Gone, or moved away.
+            } catch (_: SecurityException) {
+                // The same, as some providers say it.
+            } catch (_: Exception) {
+                unsure += placeOf(uri)
+            }
+        }
+        return found to unsure
+    }
+
+    /** A document's name and whose it is, for people. */
+    private fun placeOf(uri: Uri): String {
         val name = runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: uri.lastPathSegment
         val pm = context.packageManager
         val place = uri.authority?.let { pm.resolveContentProvider(it, 0)?.loadLabel(pm) ?: it }
-        "$name ($place)"
-    }.toList()
-
-    private fun eraseBackups() {
-        for (uri in foundBackups()) eraseBackup(uri)
-        forgetBackups()
+        return "$name ($place)"
     }
 
-    /** ADR-093: the backups stay where they are; no wipe finds them any more. */
-    fun forgetBackups() {
+    private fun eraseBackups() {
         val list = safList.takeIf { it.exists() } ?: return
+        for (uri in foundBackups()) eraseBackup(uri)
         // Overwritten first, like the engine's own files.
         list.writeBytes(ByteArray(list.length().toInt()))
         list.delete()
+    }
+
+    /** ADR-093: only [erase] stays listed, so the wipe that follows spares any
+     *  other backup, also one that turns up after the question. */
+    fun eraseOnly(erase: List<Uri>) {
+        val list = safList.takeIf { it.exists() } ?: return
+        val kept = list.readLines().filter { Uri.parse(it.split(' ', limit = 2).last()) in erase }
+        list.writeText(kept.joinToString("") { it + "\n" })
     }
 }

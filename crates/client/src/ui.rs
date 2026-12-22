@@ -3852,11 +3852,11 @@ no keys, no names. They get blocked in your groups either way.
             ];
             window(f, t, h, "wipe everything", lines, &buttons, 60, true);
         }
-        Popup::Moved(why, backup) => {
+        Popup::Moved(why, backups) => {
             let mut buttons = vec![("y erase it too", true, key(KeyCode::Char('y')))];
-            match backup {
-                true => buttons.push(("k keep the backup", false, key(KeyCode::Char('k')))),
-                false => buttons[0].0 = "y wipe",
+            match backups.is_empty() {
+                true => buttons[0].0 = "y wipe",
+                false => buttons.push(("k keep the backup", false, key(KeyCode::Char('k')))),
             }
             buttons.push(("esc cancel", false, esc));
             window(f, t, h, "wipe everything", plain(why), &buttons, 64, true);

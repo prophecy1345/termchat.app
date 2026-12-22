@@ -407,6 +407,7 @@ fn handle(
             let until = request["wait"]
                 .as_u64()
                 .and_then(|w| Instant::now().checked_add(Duration::from_secs(w)));
+            e.offer_kept();
             readers.push(Reader {
                 from,
                 files: request["files"].as_bool().unwrap_or(false),
@@ -427,11 +428,11 @@ fn handle(
             }
             ok(json!({}))
         }),
-        // Not written: offered to the next `recv` again.
+        // Not written: offered to the next `recv` again, not to this one.
         "keep_file" => find(e, s("from")).map(|i| {
             let id = request["id"].as_u64().and_then(|n| u32::try_from(n).ok());
-            if let Some(m) = id.and_then(|id| e.file_row(i, id)) {
-                e.edit(i, |c| c.messages[m].unfetched = true);
+            if let Some(id) = id {
+                e.keep_file(i, id);
             }
             ok(json!({}))
         }),
@@ -844,6 +845,63 @@ mod tests {
             panic!("refusal taken as done");
         };
         assert_eq!(why, "unknown contact");
+    }
+
+    /// Audit 2026-12-22, finding 8: a document a follower could not write
+    /// waits for the next reader instead of coming to it again at once.
+    #[tokio::test]
+    async fn a_document_given_back_waits_for_the_next_reader() {
+        let dir = std::env::temp_dir().join(format!("termchat-daemon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(mut e) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let Ok(mut file) = data::FileMsg::new("report", 2, Some(vec![1, 2]), None) else {
+            panic!("file");
+        };
+        file.done = 1;
+        let id = file.id;
+        let mut m = data::Msg::default();
+        (m.file, m.unfetched, m.status) = (Some(file), true, Status::Received);
+        let c = data::Contact {
+            key: [19; 32],
+            messages: vec![m],
+            ..Default::default()
+        };
+        let from = termchat_core::fingerprint(&c.key);
+        let i = e.data.push_person(c);
+        let (mut pending, mut readers) = (Vec::new(), Vec::new());
+        let mut ask = |e: &mut Engine, request: Value, readers: &mut Vec<Reader>| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            handle(e, request, tx, Arc::default(), false, &mut pending, readers);
+            progress(e, &mut pending, readers);
+            rx
+        };
+        let recv = json!({"cmd": "recv", "follow": true, "files": true});
+        let back = json!({"cmd": "keep_file", "from": from, "id": id});
+        let got = |rx: &mut mpsc::UnboundedReceiver<String>| {
+            rx.try_recv().is_ok_and(|line| line.contains("\"_file\""))
+        };
+        let mut first = ask(&mut e, recv.clone(), &mut readers);
+        assert!(got(&mut first));
+        ask(&mut e, back, &mut readers);
+        assert!(!got(&mut first), "handed over again at once");
+        assert!(
+            e.data.contacts[i].messages[0].unfetched,
+            "lost for the next"
+        );
+        readers.clear();
+        let mut second = ask(&mut e, recv, &mut readers);
+        assert!(got(&mut second));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

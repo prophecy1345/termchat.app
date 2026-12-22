@@ -1334,11 +1334,10 @@ impl Chat {
         // A right click opens the message's own menu, as on the message.
         let menu = click.secondary_clicked();
         if click.clicked() || menu {
-            if let Some(root) = self.thread_root(self.msgs(at), row) {
-                self.thread = Some(root);
-                self.focus_thread = true;
-            }
+            // Channel, then thread: a channel switch closes the thread.
+            let root = self.thread_root(self.msgs(at), row);
             self.jump_to_message(key, menu);
+            self.show_thread(root);
         }
     }
 
@@ -1664,8 +1663,8 @@ impl Chat {
             None => {}
         }
         if close {
+            // An edit in progress waits with its text for the same thread.
             self.thread = None;
-            self.thread_edit = None;
             return;
         }
         if !send || self.thread_input.trim().is_empty() {
@@ -2070,13 +2069,16 @@ impl Chat {
             return;
         };
         let key = MsgKey::of(m);
-        if let Some(row) = key.row(msgs)
-            && let Some(root) = self.thread_root(msgs, row)
-        {
-            self.thread = Some(root);
+        let root = key.row(msgs).and_then(|row| self.thread_root(msgs, row));
+        self.jump_to_message(key, false);
+        self.show_thread(root);
+    }
+
+    fn show_thread(&mut self, root: Option<MsgKey>) {
+        if root.is_some() {
+            self.thread = root;
             self.focus_thread = true;
         }
-        self.jump_to_message(key, false);
     }
 
     /// Scrolls to `key` once and marks it briefly, as every message jump does.
@@ -2140,10 +2142,7 @@ impl Chat {
                 if feed != self.feed {
                     self.switch_feed(feed);
                 }
-                if let Some(root) = root {
-                    self.thread = Some(root);
-                    self.focus_thread = true;
-                }
+                self.show_thread(root);
                 self.jump_to_message(hit.key, false);
                 true
             }
@@ -2775,9 +2774,13 @@ impl Chat {
                     });
                 });
                 let focused = ui.memory(|m| m.has_focus(id));
-                // Enter sends; Shift+Enter breaks the line.
+                // Enter sends; Shift+Enter breaks the line. `consume_key` takes
+                // Enter with Shift for Enter, so it is asked only without.
                 let enter = focused
-                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    && ui.input_mut(|i| {
+                        !i.events.iter().any(shift_enter)
+                            && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    });
                 send |= enter;
                 let v = ui.visuals();
                 let stroke = match focused {
@@ -4066,6 +4069,11 @@ fn poll_option(
     resp.clicked()
 }
 
+fn shift_enter(e: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    matches!(e, Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.shift)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
@@ -4476,7 +4484,7 @@ mod tests {
             (
                 Dialog::Moved {
                     why: "a backup".into(),
-                    backup: true,
+                    backups: vec!["backup".into()],
                     error: String::new(),
                 },
                 "Keep the backup",
@@ -4735,6 +4743,93 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// Audit 2026-12-22, finding 6: Shift+Enter breaks the line, Enter sends.
+    #[test]
+    fn shift_enter_breaks_the_line_and_enter_sends() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-enter-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        let mut chat = Chat::new(engine);
+        chat.dialog = None;
+        chat.select_group(0);
+        chat.input = "half".into();
+        chat.focus_input = true;
+        let mut settings = Settings::default();
+        let (ctx, pal) = (egui::Context::default(), Pal::named("termchat"));
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        let mut frame = |chat: &mut Chat, enter: Option<egui::Modifiers>| {
+            let events = enter.map(|modifiers| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            let input = egui::RawInput {
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                chat.ui(ui, &pal, &mut settings);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut chat, None);
+        frame(&mut chat, None);
+        frame(&mut chat, Some(egui::Modifiers::SHIFT));
+        assert!(chat.input.contains('\n'), "{:?}", chat.input);
+        assert!(chat.engine.data.groups[0].messages.is_empty());
+        frame(&mut chat, Some(egui::Modifiers::NONE));
+        assert_eq!(chat.engine.data.groups[0].messages.len(), 1);
+        assert_eq!(chat.input, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-22, finding 13: Show on a reminder of a thread's answer
+    /// in another channel opens the channel and then the thread.
+    #[test]
+    fn a_reminder_in_another_channel_opens_its_thread() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-show-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        engine.send_group(0, "root").unwrap();
+        engine.reply_group(0, 0, "answer").unwrap();
+        let dev = engine.create_group_channel(0, "dev").unwrap();
+        for msg in &mut engine.data.groups[0].messages {
+            msg.channel = dev;
+        }
+        let at = termchat_engine::engine::now() + 60;
+        let answer = engine.data.groups[0].messages[1].id.unwrap();
+        engine.remind_group(0, answer, at).unwrap();
+        let mut chat = Chat::new(engine);
+        chat.select_group(0);
+        chat.refresh_threads(true);
+        chat.show_later(Open::Group(0), 0);
+        assert_eq!(chat.feed, GroupFeed::Channel(dev));
+        let root = MsgKey::of(&chat.engine.data.groups[0].messages[0]);
+        assert_eq!(chat.thread, Some(root));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_search_hit_in_another_channel_keeps_its_thread() {
         let rt = tokio::runtime::Runtime::new().unwrap();

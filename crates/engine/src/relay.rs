@@ -512,6 +512,7 @@ impl Link {
         let wake = Arc::clone(&self.wake);
         // A ping of ours waits for an answer: the deadline, and when it went.
         let mut probe: Option<(Instant, SystemTime)> = None;
+        let mut idle = Instant::now() + IDLE;
         loop {
             let due = self.retry.values().filter_map(|r| r.due).min();
             tokio::select! {
@@ -555,7 +556,7 @@ impl Link {
                         return End::Lost(true);
                     }
                 }
-                frame = read(&mut ws, &mut self.heard) => {
+                frame = read(&mut ws, &mut self.heard, &mut idle) => {
                     let Some(frame) = frame else { return End::Lost(true) };
                     // ADR-056: solved off this task, sent as our own frame.
                     #[cfg(feature = "tor")]
@@ -576,8 +577,8 @@ impl Link {
                         }
                         continue;
                     }
-                    match self.answered(&frame) {
-                        Answer::Other => {}
+                    let next = match self.answered(&frame) {
+                        Answer::Other => None,
                         Answer::Unsolicited => continue,
                         // The last answer behind a refusal may free the line for the retry.
                         Answer::Retry(to) => {
@@ -586,14 +587,17 @@ impl Link {
                             }
                             continue;
                         }
-                        Answer::Done(to) => {
-                            if self.pump(&mut ws, to).await.is_none() {
-                                return End::Lost(true);
-                            }
-                        }
-                    }
+                        Answer::Done(to) => Some(to),
+                    };
+                    // Before the next write, which may find the link dead: we
+                    // have forgotten the frame, and nobody asks for it again.
                     if self.events.send(Event::Frame(frame)).await.is_err() {
                         return End::Stop;
+                    }
+                    if let Some(to) = next
+                        && self.pump(&mut ws, to).await.is_none()
+                    {
+                        return End::Lost(true);
                     }
                 }
                 () = sleep_until(due) => {
@@ -752,15 +756,20 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws.send(Message::Binary(frame.encode().into())).await.ok()
 }
 
-/// Next frame; `None` on close, error, garbage or silence longer than `IDLE`.
+/// Next frame; `None` on close, error, garbage or silence until `idle`, which
+/// anything heard moves on. It outlives a cancelled read: what we send must
+/// not keep a dead link.
 /// Pings are answered by tungstenite itself while reading; any of them sets `heard`.
 async fn read<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     heard: &mut SystemTime,
+    idle: &mut Instant,
 ) -> Option<ServerFrame> {
     loop {
-        let msg = tokio::time::timeout(IDLE, ws.next()).await.ok()??;
+        let at = tokio::time::Instant::from_std(*idle);
+        let msg = tokio::time::timeout_at(at, ws.next()).await.ok()??;
         *heard = SystemTime::now();
+        *idle = Instant::now() + IDLE;
         match msg {
             Ok(Message::Binary(bytes)) => return ServerFrame::decode(&bytes).ok(),
             Ok(Message::Ping(_) | Message::Pong(_)) => {}
@@ -935,6 +944,110 @@ mod tests {
             tokio::time::timeout(quiet, ws.next()).await.is_err(),
             "one solution: the unasked puzzle was not solved"
         );
+    }
+
+    /// A link over memory: when the far end goes, what it said can still be
+    /// read, but nothing more is written.
+    #[allow(clippy::unwrap_used)]
+    async fn in_memory() -> (
+        WebSocketStream<tokio::io::DuplexStream>,
+        WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        (
+            WebSocketStream::from_raw_socket(ours, Role::Client, None).await,
+            WebSocketStream::from_raw_socket(theirs, Role::Server, None).await,
+        )
+    }
+
+    /// Audit 2026-12-22, finding 9: the engine hears of an accepted frame
+    /// even if the write that follows finds the link dead.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn an_acceptance_survives_a_failed_next_write() {
+        let (ours, mut theirs) = in_memory().await;
+        let (tx, mut out) = mpsc::unbounded_channel();
+        let (events, mut heard) = mpsc::channel(16);
+        let mut link = Link {
+            url: String::new(),
+            #[cfg(feature = "tor")]
+            host: String::new(),
+            #[cfg(feature = "tor")]
+            port: 0,
+            dial: Dial::Direct,
+            #[cfg(feature = "tor")]
+            tor: None,
+            events,
+            #[cfg(feature = "tor")]
+            own: tx.downgrade(),
+            #[cfg(feature = "tor")]
+            asked: 0,
+            pending: BTreeMap::new(),
+            in_flight: BTreeMap::new(),
+            ordered: false,
+            retry: BTreeMap::new(),
+            relay_version: None,
+            delay: Duration::ZERO,
+            spread: false,
+            wake: Arc::default(),
+            hurry: Arc::default(),
+            pushed: Arc::default(),
+            unanswered: Arc::new(AtomicUsize::new(2)),
+            heard: SystemTime::now(),
+        };
+        for client_id in [1, 2] {
+            let envelope = termchat_proto::Envelope {
+                version: VERSION,
+                olm_type: 0,
+                body: vec![1],
+            };
+            let frame = ClientFrame::Send {
+                client_id,
+                send_id: [7; 16],
+                envelope,
+            };
+            let outgoing = Outgoing {
+                frame,
+                group_session: None,
+                group: true,
+            };
+            assert!(tx.send(outgoing).is_ok());
+        }
+        let relay = async {
+            // Hello, then the first frame: the second waits for its answer.
+            theirs.next().await.unwrap().unwrap();
+            theirs.next().await.unwrap().unwrap();
+            let yes = ServerFrame::Accepted { client_id: 1 };
+            theirs
+                .send(Message::Binary(yes.encode().into()))
+                .await
+                .unwrap();
+            drop(theirs);
+        };
+        let (end, ()) = tokio::join!(link.talk(ours, &mut out), relay);
+        assert!(matches!(end, End::Lost(true)));
+        assert_eq!(heard.try_recv(), Ok(Event::Connected));
+        let yes = ServerFrame::Accepted { client_id: 1 };
+        assert_eq!(heard.try_recv(), Ok(Event::Frame(yes)));
+        assert_eq!(link.pending.keys().collect::<Vec<_>>(), [&2]);
+    }
+
+    /// Audit 2026-12-22, finding 16: a read cut short by our own sends does
+    /// not start the silence anew.
+    #[tokio::test]
+    async fn our_own_sends_do_not_keep_a_silent_link() {
+        let (mut ours, _theirs) = in_memory().await;
+        let mut heard = SystemTime::now();
+        let mut idle = Instant::now() + Duration::from_millis(200);
+        for _ in 0..40 {
+            let turn = read(&mut ours, &mut heard, &mut idle);
+            if let Ok(end) = tokio::time::timeout(Duration::from_millis(20), turn).await {
+                assert_eq!(end, None);
+                return;
+            }
+        }
+        panic!("still waiting");
     }
 
     #[tokio::test]

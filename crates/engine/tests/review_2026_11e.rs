@@ -256,27 +256,26 @@ async fn only_a_backup_is_restored() {
 }
 
 /// ADR-093: `MOVED` asks about a backup it would erase and can spare it; the
-/// panic wipe, the same call without the question, erases it as before.
+/// panic wipe, the same wipe without the question, erases it as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn moved_asks_about_the_backup() {
     let (mut e, dir) = world("moved").await;
     let (kept, erased) = (dir.join("kept"), dir.join("erased"));
-    let (why, backup) = e[ALICE].before_moved().unwrap();
-    assert!(!backup && why.contains("no backup"), "{why}");
+    let (why, found) = e[ALICE].before_moved().unwrap().unwrap();
+    assert!(found.is_empty() && why.contains("no backup"), "{why}");
     e[ALICE].backup(&kept, PASSWORD, None).unwrap();
-    let (why, backup) = e[ALICE].before_moved().unwrap();
-    assert!(backup && why.contains("kept"), "{why}");
+    let (why, found) = e[ALICE].before_moved().unwrap().unwrap();
+    assert!(found.len() == 1 && why.contains("kept"), "{why}");
     // Moved away, or another file in its place: nothing to ask.
     let bytes = std::fs::read(&kept).unwrap();
     std::fs::remove_file(&kept).unwrap();
-    assert_eq!(e[ALICE].before_moved(), None);
+    assert_eq!(e[ALICE].before_moved().unwrap(), None);
     std::fs::write(&kept, vec![7; 4096]).unwrap();
-    assert_eq!(e[ALICE].before_moved(), None);
+    assert_eq!(e[ALICE].before_moved().unwrap(), None);
     std::fs::write(&kept, &bytes).unwrap();
 
     let me = e[ALICE].me();
-    e[ALICE].keep_backups().unwrap();
-    assert!(e[ALICE].leave(true));
+    e[ALICE].moved(&[]).unwrap();
     assert!(!state(&dir, "alice").exists());
     assert_eq!(std::fs::read(&kept).unwrap(), bytes);
     match termchat_engine::engine::restore(&state(&dir, "new"), &kept, PASSWORD.as_bytes()) {
@@ -287,6 +286,82 @@ async fn moved_asks_about_the_backup() {
     e[BOB].backup(&erased, PASSWORD, None).unwrap();
     assert!(e[BOB].leave(true));
     assert!(!erased.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Audit 2026-12-22, finding 3: `MOVED` erases what it named, not a backup
+/// that turned up after the question.
+#[tokio::test(flavor = "multi_thread")]
+async fn moved_erases_only_what_it_named() {
+    let (mut e, dir) = world("moved-late").await;
+    let (named, late) = (dir.join("named"), dir.join("late"));
+    for p in [&named, &late] {
+        e[ALICE].backup(p, PASSWORD, None).unwrap();
+    }
+    let bytes = std::fs::read(&late).unwrap();
+    std::fs::remove_file(&late).unwrap();
+    // Not readable as a file: neither there nor surely gone.
+    std::fs::create_dir(&late).unwrap();
+    let (why, found) = e[ALICE].before_moved().unwrap().unwrap();
+    assert!(why.contains("Could not be checked"), "{why}");
+    assert_eq!(found.len(), 1);
+    std::fs::remove_dir(&late).unwrap();
+    std::fs::write(&late, &bytes).unwrap();
+    e[ALICE].moved(&found).unwrap();
+    assert!(!named.exists() && !state(&dir, "alice").exists());
+    assert_eq!(std::fs::read(&late).unwrap(), bytes);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Audit 2026-12-22, finding 4: a backup among the app's own files would go
+/// with them, whatever was promised.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_backup_among_the_apps_own_files() {
+    let (mut e, dir) = world("reserved").await;
+    let home = dir.join("alice");
+    let names = [
+        "state",
+        "state.tmp",
+        "state.device",
+        "state.device.new",
+        "settings.json",
+        "Settings.JSON",
+        "backups",
+        "lock",
+        "arti",
+        "state.spool",
+        ".tc-0123456789abcdef.tmp",
+    ];
+    for name in names {
+        let err = e[ALICE].backup(&home.join(name), PASSWORD, None);
+        assert!(err.is_err_and(|e| e.contains("app's own data")), "{name}");
+    }
+    // The same names elsewhere, and other names here, are the user's.
+    e[ALICE]
+        .backup(&dir.join("settings.json"), PASSWORD, None)
+        .unwrap();
+    let copy = home.join("travel-copy");
+    e[ALICE].backup(&copy, PASSWORD, None).unwrap();
+    // One from before this check: MOVED stops instead of promising to keep it.
+    std::fs::rename(&copy, home.join("settings.json")).unwrap();
+    let list = std::fs::read_to_string(home.join("backups")).unwrap();
+    let id = list.lines().last().unwrap().split_once(' ').unwrap().0;
+    let old = home.canonicalize().unwrap().join("settings.json");
+    std::fs::write(home.join("backups"), format!("{id} {}\n", old.display())).unwrap();
+    assert!(
+        e[ALICE]
+            .before_moved()
+            .unwrap_err()
+            .contains("move it elsewhere")
+    );
+    std::fs::write(home.join("backups"), [0xff; 200]).unwrap();
+    assert!(
+        e[ALICE]
+            .before_moved()
+            .unwrap_err()
+            .contains("cannot be read")
+    );
+    assert!(state(&dir, "alice").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -152,8 +152,8 @@ pub enum Popup {
     Leaving,
     /// The relay cannot be told; the reason, then "wipe anyway?".
     WipeAnyway(String),
-    /// ADR-093: what `MOVED` would lose; `true`: a backup that can be kept.
-    Moved(String, bool),
+    /// ADR-093: what `MOVED` would lose, and the backups it would erase.
+    Moved(String, Vec<PathBuf>),
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -1292,17 +1292,28 @@ impl Main {
 
     /// Most recent first; the open chat stays open while rows move.
     fn resort(&mut self) {
-        let open = self.current().map(|c| c.key);
-        let group = self.current_group().map(|g| g.id);
+        let open = self.open_chat();
         self.engine.resort();
-        if let Some(i) = open.and_then(|k| self.engine.index(&k)) {
-            self.selected = i;
-        }
-        // A new contact pushes the groups down; the open one stays open.
-        if let Some(g) =
-            group.and_then(|id| self.engine.data.groups.iter().position(|g| g.id == id))
-        {
-            self.selected = self.engine.data.people() + g;
+        self.reopen(open);
+    }
+
+    /// The open chat by name: rows move whenever the engine works.
+    fn open_chat(&self) -> (Option<Ed25519Key>, Option<[u8; 16]>) {
+        (
+            self.current().map(|c| c.key),
+            self.current_group().map(|g| g.id),
+        )
+    }
+
+    /// A new contact pushes the rows below it down; what was open stays open,
+    /// or what is typed would go to a neighbour.
+    fn reopen(&mut self, (chat, group): (Option<Ed25519Key>, Option<[u8; 16]>)) {
+        let people = self.engine.data.people();
+        let groups = &self.engine.data.groups;
+        let row = (chat.and_then(|k| self.engine.index(&k)))
+            .or_else(|| Some(people + groups.iter().position(|g| Some(g.id) == group)?));
+        if let Some(row) = row {
+            self.selected = row;
         }
     }
 
@@ -1518,8 +1529,10 @@ impl Main {
 
     fn on_relay(&mut self, ev: RelayEvent) {
         self.engine.open = self.current().map(|c| c.key);
+        let open = self.open_chat();
         self.engine.on_relay(ev);
-        // A first contact shows up already open.
+        self.reopen(open);
+        // With nothing open, a first contact shows up already open.
         if let Some(c) = self.engine.data.contacts.get_mut(self.selected) {
             c.unread = 0;
         }
@@ -3196,9 +3209,8 @@ impl Main {
             Ok(()) => {
                 // An open thread keeps taking what is typed, after an edit too.
                 self.compose = self.thread.map_or(Compose::New, Compose::Thread);
-                if let Some(draft) = self.draft_slot() {
-                    draft.clear();
-                }
+                // What was sent is no draft; the other channels keep theirs.
+                self.stash_draft();
             }
             Err(e) => {
                 self.input = original;
@@ -3374,20 +3386,13 @@ impl Main {
                 }
                 None
             }
-            Popup::Moved(why, backup) => match k.code {
+            Popup::Moved(why, backups) => match k.code {
                 KeyCode::Esc => None,
-                KeyCode::Char('y') => {
-                    self.engine.leave(true);
-                    None
+                KeyCode::Char('y') => self.engine.moved(&backups).err().map(Popup::Notice),
+                KeyCode::Char('k') if !backups.is_empty() => {
+                    self.engine.moved(&[]).err().map(Popup::Notice)
                 }
-                KeyCode::Char('k') if backup => match self.engine.keep_backups() {
-                    Ok(()) => {
-                        self.engine.leave(true);
-                        None
-                    }
-                    Err(e) => Some(Popup::Notice(e)),
-                },
-                _ => Some(Popup::Moved(why, backup)),
+                _ => Some(Popup::Moved(why, backups)),
             },
             Popup::Pager { .. } if k.code == KeyCode::Esc => None,
             Popup::Pager {
@@ -3836,11 +3841,9 @@ impl Main {
                 Action::Submit if f.kind == Kind::Wipe => match f.fields[0].trim() {
                     "WIPE" => self.engine.leave(false).then_some(Popup::Leaving),
                     "MOVED" => match self.engine.before_moved() {
-                        Some((why, backup)) => Some(Popup::Moved(why, backup)),
-                        None => {
-                            self.engine.leave(true);
-                            None
-                        }
+                        Ok(Some((why, backups))) => Some(Popup::Moved(why, backups)),
+                        Ok(None) => self.engine.moved(&[]).err().map(Popup::Notice),
+                        Err(e) => Some(Popup::Notice(e)),
                     },
                     _ => {
                         f.error = "type WIPE or MOVED in capitals".into();
@@ -5549,6 +5552,115 @@ mod tests {
         main.send();
         assert_eq!(main.status, FORMER_READ_ONLY);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-22, finding 7: a send in one channel leaves the draft of
+    /// another.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_in_a_channel_keeps_the_other_draft() {
+        let dir = std::env::temp_dir().join(format!("termchat-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let mut main = Main::new(alone(&dir, "ws://127.0.0.1:9/"), &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        let Ok(dev) = main.engine.create_group_channel(0, "dev") else {
+            panic!("channel");
+        };
+        let heard = main.engine.data.groups[0].channels.clone();
+        main.engine.data.groups[0].channels_heard = heard;
+        main.select(main.engine.data.people());
+        main.input = Input::from("half a thought");
+        main.switch_feed(engine::GroupFeed::Channel(dev));
+        main.input = Input::from("to dev");
+        main.send();
+        assert_eq!(main.engine.data.groups[0].messages[0].text, "to dev");
+        assert!(main.input.is_empty());
+        main.switch_feed(engine::GroupFeed::default());
+        assert_eq!(&*main.input, "half a thought");
+        main.switch_feed(engine::GroupFeed::Channel(dev));
+        assert!(main.input.is_empty(), "what was sent is no draft");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-22, finding 1: a stranger's request adds a row above the
+    /// open group; what is typed still goes to that group, and in Notes to
+    /// Notes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_contact_does_not_move_the_open_chat() {
+        use termchat_relay::{Config, Limits, serve};
+        let dir = std::env::temp_dir().join(format!("termchat-moved-row-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("no port");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("no address");
+        };
+        let config = Config {
+            trust_proxy: false,
+            trusted_proxies: Vec::new(),
+            db: None,
+            reports: None,
+            limits: Limits::default(),
+        };
+        tokio::spawn(serve(listener, None, config));
+        let url = format!("ws://{addr}/");
+        let homes = ["me", "ann", "bob"].map(|n| dir.join(n));
+        for home in &homes {
+            std::fs::create_dir_all(home).unwrap_or_default();
+        }
+        let mut main = Main::new(alone(&homes[0], &url), &homes[0]);
+        assert!(main.engine.create_group("one").is_ok());
+        assert!(main.engine.create_group("two").is_ok());
+        let until = |deadline: std::time::Instant| {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            tokio::time::sleep(Duration::from_millis(20))
+        };
+        for (n, home) in homes[1..].iter().enumerate() {
+            // The second group is open, then Notes.
+            let row = match n {
+                0 => main.engine.data.people() + 1,
+                _ => main.engine.notes().unwrap_or(usize::MAX),
+            };
+            main.select(row);
+            let open = main.open_chat();
+            main.input = Input::from("for here only");
+            let mut other = alone(home, &url);
+            let deadline = std::time::Instant::now() + Duration::from_secs(40);
+            let people = main.engine.data.people();
+            let mut asked = false;
+            while main.engine.data.people() == people {
+                while let Ok(ev) = main.engine.events.try_recv() {
+                    main.on_relay(ev);
+                }
+                while let Ok(ev) = other.events.try_recv() {
+                    other.on_relay(ev);
+                }
+                main.engine.tick();
+                other.tick();
+                if !asked && let Ok(invite) = main.engine.invite() {
+                    asked = other.add(&invite, false).is_ok();
+                }
+                until(deadline).await;
+            }
+            assert_eq!(main.open_chat(), open);
+            assert_eq!(&*main.input, "for here only");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn alone(home: &Path, relay_url: &str) -> Box<Engine> {
+        let setup = termchat_engine::Setup {
+            relay_url,
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        match Engine::setup(&home.join("state"), &setup) {
+            Ok(engine) => engine,
+            Err(e) => panic!("setup: {e}"),
+        }
     }
 
     /// ADR-071: a hit in a group thread opens that thread at the answer; a

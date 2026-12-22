@@ -16,6 +16,22 @@ the desktop app.
   password, the panic wipe and `WIPE` still erase without a question.
 - **Android reads a backup back** after saving it and says so if it did not
   arrive whole.
+- **Terminal:** a new contact no longer moves the open group or Notes, so what
+  you are typing cannot go to another chat. Sending in one channel keeps the
+  draft of `#general`.
+- **Desktop:** Shift+Enter breaks the line again instead of sending. An edit in
+  a thread stays an edit after the thread is closed and opened. A pin or a
+  reminder opens an answer in another channel.
+- **Android:** going to a pinned message in another channel ends an edit, which
+  could overwrite the wrong message. Search does not mark another channel read,
+  and a share to a group opens `#general`, where it went.
+- **Scheduled messages** for the same minute keep their order after a failed
+  save, and a star, reaction or pin in a chat that could not be saved
+  says so.
+- **Connections:** a dead link is noticed while you keep sending, and a message
+  the relay took is not left at "sending" when the link drops right after.
+- **Scripts:** `recv --follow` no longer gets a document it could not write
+  again and again; the next `recv` does.
 - **Travelling:** a new guide page on leaving your account at home,
   https://termchat.app/docs/travel/.
 

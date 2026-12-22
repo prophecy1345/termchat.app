@@ -36,6 +36,12 @@ fun SearchAll(m: Model) {
             is Place.Chat -> m.screen = Screen.Chat(place.index, target = jump)
             is Place.Group -> {
                 val root = target.threadRoot
+                // Its channel first: opening another marks that one read.
+                a.groups().firstOrNull { it.index == place.index }?.let { g ->
+                    val former = runCatching { a.groupChannels(g.index) }.getOrDefault(emptyList())
+                        .any { it.id == target.channel && it.former }
+                    m.groupChannel[g.id] = if (former) FORMER_CHANNELS else target.channel
+                }
                 m.screen = when (root) {
                     null -> Screen.Group(place.index, target = jump)
                     else -> Screen.Thread(place.index, root, target = jump)

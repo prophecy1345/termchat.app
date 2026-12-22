@@ -1778,6 +1778,9 @@ pub struct Msg {
     /// Absent in older files: everything there counts as taken.
     #[serde(default)]
     pub unfetched: bool,
+    /// A document given back unwritten, held for the next reader.
+    #[serde(skip)]
+    pub kept: bool,
     /// A group text received since ADR-033, still available to script readers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub group_unfetched: bool,
@@ -3037,15 +3040,16 @@ fn tmp_of(path: &Path, n: u64) -> PathBuf {
     path.with_file_name(format!(".tc-{n:016x}.tmp"))
 }
 
+fn tmp_name(n: &str) -> bool {
+    n.strip_prefix(".tc-")
+        .and_then(|r| r.strip_suffix(".tmp"))
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Temp files of `write_atomic` a crash left beside `path`.
 fn tmps_of(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else {
         return Vec::new();
-    };
-    let ours = |n: &str| {
-        n.strip_prefix(".tc-")
-            .and_then(|r| r.strip_suffix(".tmp"))
-            .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
     };
     fs::read_dir(if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -3055,7 +3059,7 @@ fn tmps_of(path: &Path) -> Vec<PathBuf> {
     .into_iter()
     .flatten()
     .flatten()
-    .filter(|e| ours(&e.file_name().to_string_lossy()))
+    .filter(|e| tmp_name(&e.file_name().to_string_lossy()))
     .map(|e| e.path())
     .collect()
 }
@@ -3673,36 +3677,106 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     for p in files {
         done = done.and(shred(&p));
     }
-    for p in found_backups(path) {
-        let _ = shred(&p);
+    let list = backups(path);
+    for line in fs::read_to_string(&list).unwrap_or_default().lines() {
+        // Only the file we wrote. A read-only or missing stick must not stop
+        // the wipe either.
+        if let Some((id, p)) = backup_line(line)
+            && matches!(backup_there(id, &p), Ok(true))
+        {
+            let _ = shred(&p);
+        }
     }
-    done = done.and(forget_backups(path));
+    done = done.and(shred(&list));
     sweep_spool(path, &BTreeSet::new());
     let _ = fs::remove_dir(spool_dir(path));
     done.and(remove_tor_dir(path))
 }
 
-/// The listed backups still in their place, which `wipe` erases. Only the
-/// files we wrote: a planted line must not name anything else. A missing
-/// stick is passed over. Looked at one by one: a slow disk must not hold up
-/// the erasing of those before it.
-pub(crate) fn found_backups(state: &Path) -> impl Iterator<Item = PathBuf> {
-    let list = fs::read_to_string(backups(state)).unwrap_or_default();
-    let lines: Vec<String> = list.lines().map(Into::into).collect();
-    lines.into_iter().filter_map(|line| {
-        let (id, p) = line.split_once(' ')?;
-        let p = match p.strip_prefix(B64_PATH) {
-            Some(enc) => String::from_utf8(B64.decode(enc).ok()?).ok()?,
-            None => p.to_owned(), // before 0.62.1: the path as is
-        };
-        let there = file_id(&fs::read(&p).ok()?)?;
-        (B64.encode(there) == id).then(|| p.into())
-    })
+/// One line of the list: the backup's id and where it was written.
+fn backup_line(line: &str) -> Option<(&str, PathBuf)> {
+    let (id, p) = line.split_once(' ')?;
+    let p = match p.strip_prefix(B64_PATH) {
+        Some(enc) => String::from_utf8(B64.decode(enc).ok()?).ok()?,
+        None => p.to_owned(), // before 0.62.1: the path as is
+    };
+    Some((id, p.into()))
 }
 
-/// ADR-093: the backups stay where they are; no wipe finds them any more.
-pub(crate) fn forget_backups(state: &Path) -> io::Result<()> {
-    shred(&backups(state))
+/// Whether backup `id` is still at `p`; `false`: gone, or another file is
+/// there: a planted line must not name anything else.
+fn backup_there(id: &str, p: &Path) -> io::Result<bool> {
+    match fs::read(p) {
+        Ok(b) => Ok(file_id(&b).is_some_and(|there| B64.encode(there) == id)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// ADR-093: every listed backup and whether it is there; an error where that
+/// cannot be told.
+pub(crate) fn listed_backups(state: &Path) -> io::Result<Vec<(PathBuf, io::Result<bool>)>> {
+    let list = match fs::read_to_string(backups(state)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        list => list?,
+    };
+    let lines = list.lines().filter_map(backup_line);
+    Ok(lines
+        .map(|(id, p)| (p.clone(), backup_there(id, &p)))
+        .collect())
+}
+
+/// ADR-093: only `keep` stays on the list, so the wipe finds nothing else.
+pub(crate) fn keep_listed(state: &Path, keep: &[PathBuf]) -> io::Result<()> {
+    let list = match fs::read_to_string(backups(state)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        list => list?,
+    };
+    let kept: String = (list.lines())
+        .filter(|l| backup_line(l).is_some_and(|(_, p)| keep.contains(&p)))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    write_atomic(&backups(state), kept.as_bytes())
+}
+
+/// Whether `file` is one of the app's own beside `state`: a backup there is
+/// overwritten, or erased by a wipe that promised to keep it.
+pub(crate) fn reserved(state: &Path, file: &Path) -> bool {
+    let own = [
+        state.to_path_buf(),
+        state.with_extension("tmp"),
+        state.with_extension("device"),
+        state.with_extension("device.new"),
+        settings_path(state),
+        backups(state),
+        state.with_file_name("lock"),
+        spool_dir(state),
+        tor_dir(state),
+    ];
+    // Any case: "Settings.json" is the same file on macOS and Windows.
+    let name = |p: &Path| {
+        let n = p.file_name().unwrap_or_default();
+        n.to_string_lossy().to_lowercase()
+    };
+    let named = |f: &Path| tmp_name(&name(f)) || own.iter().any(|o| name(o) == name(f));
+    let dir = |p: &Path| {
+        let d = p.parent().filter(|d| !d.as_os_str().is_empty());
+        d.unwrap_or(Path::new(".")).to_path_buf()
+    };
+    let home = dir(state);
+    own.iter().any(|o| same_file(o, file))
+        || same_file(&home, &dir(file)) && named(file)
+        || [spool_dir(state), tor_dir(state)].iter().any(|d| {
+            let inside = d.canonicalize().ok();
+            inside.is_some_and(|d| dir(file).canonicalize().is_ok_and(|f| f.starts_with(d)))
+        })
 }
 
 /// The file chosen for restore is erased only when a fresh read still has the

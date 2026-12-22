@@ -452,12 +452,17 @@ internal fun ShareTo(m: Model) {
                         m.slow({
                             if (share.bytes != null) a.sendGroupFile(g.index, g.id, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
                         }) { r ->
-                            r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Group(g.index)) }
+                            r.onSuccess {
+                                // Where it went, not the channel open last.
+                                m.groupChannel[g.id] = GENERAL_CHANNEL
+                                done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Group(g.index))
+                            }
                                 .onFailure { done(it.message ?: "$it", Screen.Chats) }
                         }
                     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar("# ${g.name}", 32.dp, g.icon)
-                        Text(g.name, style = Tc.mono, modifier = Modifier.padding(start = 10.dp))
+                        val tree = runCatching { a.groupChannels(g.index).size > 1 }.getOrDefault(false)
+                        Text(if (tree) "${g.name} #general" else g.name, style = Tc.mono, modifier = Modifier.padding(start = 10.dp))
                     }
                 }
             }

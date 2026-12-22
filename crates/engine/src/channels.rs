@@ -2941,6 +2941,32 @@ mod tests {
             "two chunks required"
         );
     }
+    /// Audit 2026-12-22, finding 18: only the last piece's answer changes
+    /// anything, so only that one saves.
+    #[tokio::test]
+    async fn a_middle_piece_accepted_saves_nothing() {
+        let (mut e, _) = offline("audit-file-saves");
+        let (g, ..) = channel_group(&mut e);
+        e.send_group_file(g, "one.bin", vec![3; 2 * proto::FILE_CHUNK])
+            .unwrap();
+        fake_group_link(&mut e, g);
+        let first = e.data.groups[g].next_client_id;
+        for _ in 0..2 {
+            e.chunk_budget.0 = 1.0;
+            e.send_group_chunks();
+        }
+        assert_eq!(
+            e.data.groups[g].messages[0].status,
+            Status::Sending(first + 1)
+        );
+        let saves = e.saves;
+        e.on_group_frame(g, ServerFrame::Accepted { client_id: first });
+        assert_eq!(e.saves, saves);
+        let client_id = first + 1;
+        e.on_group_frame(g, ServerFrame::Accepted { client_id });
+        assert_eq!(e.data.groups[g].messages[0].status, Status::Sent);
+        assert_eq!(e.saves, saves + 1);
+    }
     #[tokio::test]
     async fn a_channel_burst_sends_one_frame_per_post() {
         let (mut e, _) = offline("audit-batch");

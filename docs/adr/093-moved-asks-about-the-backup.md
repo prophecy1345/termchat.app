@@ -15,12 +15,14 @@ The owner chose "travel mode": a backup goes elsewhere, the phone is wiped with 
 1. **`MOVED` first looks at what it will erase.** A listed backup counts as found if the file is there and its id matches (the check the wipe already makes).
    - Found: the app shows where it is and asks: `Erase it too`, `Keep the backup` or `Cancel`. Beside it: "Kept on this device, it can be found by whoever searches it".
    - `Keep the backup` takes the backups found off the list, and the wipe leaves them alone. The list itself is erased as before.
+   - Only what was named is erased, and only if it is still the same file. A backup that could not be checked is named as such and stays; so does one that turns up after the question (audit 2026-12-22, finding 3).
    - This account never had a backup (`needs_backup`): "You have no backup. Without one this identity is gone for good." Go on or cancel.
    - Not found: as now, no question.
    - Android could not look: nothing is erased, and it says so.
 2. **Android reads the backup back** from where it saved it and compares the bytes, up to five times a second apart, as a cloud may take a moment. No match: an error, and the backup reminder stays. The terminal and the desktop app write the file themselves, with `fsync`, and do not need this.
-3. **The other wipes do not change.** The duress password, the panic wipe and `WIPE` erase backups silently and at once. A question there would give the person away or cost time.
-4. **There is no "travel mode" button.** The path is made of what exists: `Back up`, `MOVED`, `Restore`. The guide has the order, [Travelling](../guide/travel.md). One more row in the settings would add nothing (rule 18).
+3. **No backup among the app's own files.** A name such as `settings.json` beside the state is refused, as the wipe takes that file whatever was promised. For one saved there earlier `MOVED` stops and asks to move it (audit 2026-12-22, finding 4).
+4. **The other wipes do not change.** The duress password, the panic wipe and `WIPE` erase backups silently and at once. A question there would give the person away or cost time.
+5. **There is no "travel mode" button.** The path is made of what exists: `Back up`, `MOVED`, `Restore`. The guide has the order, [Travelling](../guide/travel.md). One more row in the settings would add nothing (rule 18).
 
 Android, desktop and terminal. The protocol, file formats and cryptography do not change, and there are no new dependencies.
 

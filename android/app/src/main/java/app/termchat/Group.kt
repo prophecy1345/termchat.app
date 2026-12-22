@@ -65,7 +65,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     // "handleave:" and a fingerprint (ADR-042), or a member's fingerprint to remove.
     var dialog by remember(index) { mutableStateOf<String?>(null) }
     // An answer or an edit of a message, by key: rows move as older ones expire.
-    var compose by remember(index) { mutableStateOf<Triple<MessageKey, Boolean, String>?>(null) }
+    // It ends with its channel, as the text it is about does (audit 2026-12-22, 2).
+    var compose by remember(index, channel) { mutableStateOf<Triple<MessageKey, Boolean, String>?>(null) }
     val updateText: (TextFieldValue) -> Unit = {
         if (text.text != it.text && compose?.second != true && channel != FORMER_CHANNELS) a.setGroupChannelDraft(index, channel, it.text)
         text = it
@@ -146,7 +147,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             }
         }
         val feed = messages.withIndex().filter { !it.value.inThread }.asReversed()
-        LaunchedEffect(pendingTarget, feed.size) {
+        // The channel too: two feeds may be equally long.
+        LaunchedEffect(pendingTarget, feed.size, channel) {
             val wanted = pendingTarget ?: return@LaunchedEffect
             val pos = targetPosition(feed, wanted)
             if (pos >= 0) {

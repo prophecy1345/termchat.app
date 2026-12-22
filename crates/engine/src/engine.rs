@@ -754,10 +754,10 @@ fn ring_due(list: &mut Vec<data::Later>, messages: &[Msg], t: u64) -> Option<u64
     rang
 }
 
-/// The next message in `list` due at `t`, taken out.
-fn next_due(list: &mut Vec<data::Later>, t: u64) -> Option<data::Later> {
+/// The next message in `list` due at `t`, taken out, and its place.
+fn next_due(list: &mut Vec<data::Later>, t: u64) -> Option<(usize, data::Later)> {
     let n = list.iter().position(|l| !l.remind && l.at <= t)?;
-    Some(list.remove(n))
+    Some((n, list.remove(n)))
 }
 
 /// PLAN Q3: whether `text` says `@nickname`, any case, as a whole name
@@ -4428,12 +4428,13 @@ impl Engine {
                 self.happened.push(Happened::Reminder { key: c.key, at });
             }
             // One at a time: each send saves its removal with its outbox entry.
-            while let Some(l) = next_due(&mut self.data.contacts[i].later, t) {
+            while let Some((n, l)) = next_due(&mut self.data.contacts[i].later, t) {
                 if let Err(e) = self.send(i, &l.text) {
                     // A chat that still takes messages failed only to save:
-                    // the message waits for the next try (audit 2026-12-06b, 3).
+                    // the message waits for the next try (audit 2026-12-06b, 3),
+                    // before others of the same second.
                     if self.writable(i).is_ok() {
-                        queue(&mut self.data.contacts[i].later, l);
+                        self.data.contacts[i].later.insert(n, l);
                         break;
                     }
                     self.note(format!("a message for later was not sent: {e}"));
@@ -4475,7 +4476,7 @@ impl Engine {
                     Ok(_) => {}
                     // Not saved: it waits for the next try.
                     Err(GroupScriptError::State(_)) => {
-                        queue(&mut self.data.groups[g].later, l);
+                        self.data.groups[g].later.insert(n, l);
                         break;
                     }
                     Err(e) => {
@@ -4651,11 +4652,12 @@ impl Engine {
         }
         let target = self.target(i, m)?;
         let c = &mut self.data.contacts[i];
+        let was = c.clone();
         c.messages[m].my_reaction = reaction;
         if !c.ai {
             c.outbox.push(Body::React { target, reaction });
         }
-        self.persist();
+        self.save_or_restore(i, was)?;
         self.deliver(i);
         Ok(())
     }
@@ -4715,13 +4717,14 @@ impl Engine {
             }),
         };
         let c = &mut self.data.contacts[i];
+        let was = c.clone();
         data::apply_pin(&mut c.pin, new, &own);
         c.outbox.push(Body::Pin {
             target,
             author: None,
             at,
         });
-        self.persist();
+        self.save_or_restore(i, was)?;
         self.deliver(i);
         Ok(())
     }
@@ -5190,30 +5193,52 @@ impl Engine {
         self.is_primary() && !self.data.backed_up
     }
 
-    /// ADR-093: what to ask before `leave(true)` on the word `MOVED`; `true`:
-    /// it is about a backup the wipe would erase, which `keep_backups` spares.
-    /// The panic wipe and the duress password never ask.
-    pub fn before_moved(&self) -> Option<(String, bool)> {
-        let paths: Vec<_> = data::found_backups(&self.path)
-            .map(|p| clean_text(&p.to_string_lossy()))
-            .collect();
-        if !paths.is_empty() {
-            let why = format!(
+    /// ADR-093: what to ask before `moved` on the word `MOVED`, and the
+    /// backups it would erase; an empty list: there never was one. `None`:
+    /// nothing to ask. The panic wipe and the duress password never ask.
+    pub fn before_moved(&self) -> Result<Option<(String, Vec<PathBuf>)>, String> {
+        let show = |p: &Path| clean_text(&p.to_string_lossy());
+        let mut found = Vec::new();
+        let mut unsure = Vec::new();
+        for (p, there) in data::listed_backups(&self.path).map_err(|e| {
+            format!("nothing erased: the list of your backups cannot be read ({e}); is a backup saved over it?")
+        })? {
+            match there {
+                Ok(true) if data::reserved(&self.path, &p) => {
+                    return Err(format!(
+                        "nothing erased: your backup {} is among the app's own files; move it elsewhere first",
+                        show(&p)
+                    ));
+                }
+                Ok(true) => found.push(p),
+                Ok(false) => {}
+                Err(_) => unsure.push(show(&p)),
+            }
+        }
+        let mut why = String::new();
+        if !found.is_empty() {
+            let paths: Vec<_> = found.iter().map(|p| show(p)).collect();
+            why = format!(
                 "This also erases your backup:\n{}\nWithout another copy, this identity is gone for good. \
                  Kept on this device, it can be found by whoever searches it.",
                 paths.join("\n")
             );
-            return Some((why, true));
+        } else if self.needs_backup() {
+            why = "You have no backup. Without one, this identity is gone for good.".into();
         }
-        (self.needs_backup()).then(|| {
-            let why = "You have no backup. Without one, this identity is gone for good.";
-            (why.into(), false)
-        })
+        if !unsure.is_empty() {
+            let more = format!("Could not be checked, so it stays:\n{}", unsure.join("\n"));
+            why = [why, more].join("\n").trim_start().into();
+        }
+        Ok((!why.is_empty()).then_some((why, found)))
     }
 
-    /// ADR-093: the wipe that follows leaves the backups where they are.
-    pub fn keep_backups(&self) -> Result<(), String> {
-        data::forget_backups(&self.path).map_err(|e| format!("nothing erased: {e}"))
+    /// ADR-093: erases this device as `leave(true)`, with only the backups in
+    /// `erase`: one that turns up after the question stays.
+    pub fn moved(&mut self, erase: &[PathBuf]) -> Result<(), String> {
+        data::keep_listed(&self.path, erase).map_err(|e| format!("nothing erased: {e}"))?;
+        self.leave(true);
+        Ok(())
     }
 
     /// Writes a backup of the identities and contacts (no messages) to `to`.
@@ -5256,7 +5281,7 @@ impl Engine {
         }
         // The state file is rewritten on the next save: a backup there is lost
         // (audit 2026-12-06, finding 2).
-        if data::same_file(to, &self.path) {
+        if data::reserved(&self.path, to) {
             return Err("pick another file: that one holds the app's own data".into());
         }
         let duress = duress.filter(|d| !d.is_empty());
@@ -5520,7 +5545,7 @@ impl Engine {
             }
             for m in &mut self.data.contacts[i].messages {
                 let whole = m.file.as_ref().is_none_or(|f| f.complete());
-                if m.unfetched && whole {
+                if m.unfetched && whole && !m.kept {
                     m.unfetched = false;
                     out.push((i, m.clone(), Fetched::Message));
                 }
@@ -5543,6 +5568,25 @@ impl Engine {
         }
         out.sort_by_key(|(_, m, _)| m.at);
         out
+    }
+
+    /// Document `file` of chat `i` was not written by who took it: `take_new`
+    /// passes over it until `offer_kept`, or the same reader gets it at once,
+    /// again and again. Saved as not taken.
+    pub fn keep_file(&mut self, i: usize, file: u32) {
+        if let Some(m) = self.file_row(i, file) {
+            self.edit(i, |c| {
+                (c.messages[m].unfetched, c.messages[m].kept) = (true, true)
+            });
+        }
+    }
+
+    /// A new reader came: what the others could not write is for it.
+    pub fn offer_kept(&mut self) {
+        let chats = self.data.contacts.iter_mut();
+        chats
+            .flat_map(|c| &mut c.messages)
+            .for_each(|m| m.kept = false);
     }
 
     /// Rows of a `take_new` batch that were not shown go back, to come
@@ -6586,9 +6630,9 @@ mod tests {
         };
         let mut list = vec![at(1, true), at(2, false), at(3, false), at(9, false)];
         // Each send saves its own removal: the second waits in the list meanwhile.
-        assert_eq!(next_due(&mut list, 5).map(|l| l.at), Some(2));
+        assert_eq!(next_due(&mut list, 5).map(|(_, l)| l.at), Some(2));
         assert_eq!(list.iter().map(|l| l.at).collect::<Vec<_>>(), [1, 3, 9]);
-        assert_eq!(next_due(&mut list, 5).map(|l| l.at), Some(3));
+        assert_eq!(next_due(&mut list, 5).map(|(_, l)| l.at), Some(3));
         assert!(next_due(&mut list, 5).is_none());
     }
 
@@ -6830,6 +6874,67 @@ mod tests {
         let both = vec![row("a", Some([1; 32])), row("b", Some([2; 32]))];
         assert_eq!(later_text(&old, &both), "", "ambiguous old reminder");
         assert_eq!(later_text(&old, &both[1..]), "b");
+    }
+
+    /// Audit 2026-12-22, finding 14: two sends for one second keep their
+    /// order when the disk refuses the first.
+    #[tokio::test]
+    async fn due_messages_keep_their_order_over_a_failed_save() {
+        let (mut e, dir) = offline("due-order");
+        let n = e.notes().unwrap();
+        let g = e.create_group("ops").unwrap();
+        for text in ["a", "b"] {
+            e.send_later(n, text, now() + 60).unwrap();
+            e.send_group_later(g, text, now() + 60).unwrap();
+        }
+        let past = now() - 1;
+        let later = |e: &Engine| {
+            let texts = |l: &[data::Later]| l.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+            (
+                texts(&e.data.contacts[n].later),
+                texts(&e.data.groups[g].later),
+            )
+        };
+        (e.data.contacts[n].later.iter_mut()).for_each(|l| l.at = past);
+        (e.data.groups[g].later.iter_mut()).for_each(|l| l.at = past);
+        let before = later(&e);
+        e.broken_disk = true;
+        e.send_due();
+        assert_eq!(later(&e), before);
+        e.broken_disk = false;
+        e.send_due();
+        let sent = |m: &[Msg]| m.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        assert_eq!(sent(&e.data.contacts[n].messages), ["a", "b"]);
+        assert_eq!(sent(&e.data.groups[g].messages), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-22, finding 15: a star, reaction or pin in a chat the
+    /// disk did not take is not shown, not sent and not reported as done. In
+    /// a group it stays queued (audit 2026-12-07, finding 3).
+    #[tokio::test]
+    async fn an_unsaved_reaction_or_pin_is_an_error() {
+        let (mut e, dir) = offline("react-disk");
+        let n = e.notes().unwrap();
+        e.send(n, "note").unwrap();
+        let c = e.data.push_person(contact(9, "ann"));
+        e.data.contacts[c].understands = proto::UNDERSTANDS;
+        let mut m = Msg::default();
+        (m.id, m.text, m.status) = (Some(5), "hi".into(), Status::Received);
+        e.data.contacts[c].messages.push(m);
+        let n = e.notes().unwrap();
+        e.broken_disk = true;
+        assert!(e.toggle_star(0).is_err());
+        assert!(e.react(c, 0, Some(1)).is_err());
+        assert!(e.pin_message(c, 0).is_err());
+        assert_eq!(e.data.contacts[n].messages[0].my_reaction, None);
+        let chat = &e.data.contacts[c];
+        assert!(chat.messages[0].my_reaction.is_none() && chat.pin.is_none());
+        assert!(chat.outbox.is_empty());
+        e.broken_disk = false;
+        e.toggle_star(0).unwrap();
+        assert!(e.data.contacts[n].messages[0].my_reaction.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Audit 2026-12-13, finding 5: a send for later waits out a mute.

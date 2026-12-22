@@ -194,10 +194,10 @@ pub enum Dialog {
     Leaving,
     /// The relay cannot be told; the reason.
     WipeAnyway(String),
-    /// ADR-093: what `MOVED` would lose; `backup`: one that can be kept.
+    /// ADR-093: what `MOVED` would lose, and the backups it would erase.
     Moved {
         why: String,
-        backup: bool,
+        backups: Vec<std::path::PathBuf>,
         error: String,
     },
     News,
@@ -3759,19 +3759,22 @@ impl Chat {
                             return false;
                         }
                         "MOVED" => {
-                            match self.engine.before_moved() {
-                                Some((why, backup)) => {
+                            let asked = self.engine.before_moved();
+                            let done = asked.and_then(|ask| match ask {
+                                Some((why, backups)) => {
                                     self.dialog = Some(Dialog::Moved {
                                         why,
-                                        backup,
+                                        backups,
                                         error: String::new(),
                                     });
+                                    Ok(())
                                 }
-                                None => {
-                                    self.engine.leave(true);
-                                }
+                                None => self.engine.moved(&[]),
+                            });
+                            match done {
+                                Ok(()) => return false,
+                                Err(e) => *error = e,
                             }
-                            return false;
                         }
                         _ => *error = "type WIPE or MOVED in capitals".into(),
                     }
@@ -3794,23 +3797,29 @@ impl Chat {
                 }
                 stay
             }
-            Dialog::Moved { why, backup, error } => {
+            Dialog::Moved {
+                why,
+                backups,
+                error,
+            } => {
                 ui.heading("Wipe everything");
                 ui.label(why.as_str());
                 error_line(ui, p, error);
                 let mut keep = false;
-                if *backup {
-                    ui.add_space(10.0);
-                    keep = (ui.add(egui::Button::new("Keep the backup")).raised()).clicked();
-                }
-                let (go, stay) = buttons(ui, p, if *backup { "Erase it too" } else { "Wipe" });
-                if keep && let Err(e) = self.engine.keep_backups() {
-                    *error = e;
-                    return true;
-                }
+                let erase = match backups.is_empty() {
+                    true => "Wipe",
+                    false => {
+                        ui.add_space(10.0);
+                        keep = (ui.add(egui::Button::new("Keep the backup")).raised()).clicked();
+                        "Erase it too"
+                    }
+                };
+                let (go, stay) = buttons(ui, p, erase);
                 if go || keep {
-                    self.engine.leave(true);
-                    return false;
+                    match self.engine.moved(if keep { &[] } else { backups }) {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
                 }
                 stay
             }

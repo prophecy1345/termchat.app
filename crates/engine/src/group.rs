@@ -2976,13 +2976,17 @@ impl Engine {
                         group.outbox.remove(i);
                     }
                 }
+                let mut changed = poll_sent;
                 for m in &mut group.messages {
                     if m.status == Status::Sending(client_id) {
                         m.status = Status::Sent;
                         m.group_accepted_at = Some(at);
+                        changed = true;
                     }
                 }
-                if self.persist() && poll_sent {
+                // All but the last piece of a document change nothing here:
+                // no save of the whole state for each.
+                if (changed || self.save_failed) && self.persist() && poll_sent {
                     self.flush_group(g);
                 }
             }
