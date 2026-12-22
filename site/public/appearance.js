@@ -14,10 +14,12 @@
     const valid = extra === undefined && looks.includes(look) && themes.includes(theme);
     root.dataset.look = valid ? look : looks[0];
     root.dataset.theme = valid ? theme : themes[0];
-    root.toggleAttribute("data-custom", valid);
+    // The first look and theme are the site as designed, also when picked again.
+    const custom = root.dataset.look !== looks[0] || root.dataset.theme !== themes[0];
+    root.toggleAttribute("data-custom", custom);
     const style = getComputedStyle(root);
-    colour.content = valid ? style.getPropertyValue("--crust").trim() : original;
-    scheme.content = valid ? style.colorScheme : "dark";
+    colour.content = custom ? style.getPropertyValue("--crust").trim() : original;
+    scheme.content = custom ? style.colorScheme : "dark";
     dispatchEvent(new Event("appearancechange"));
   }
 

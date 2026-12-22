@@ -818,14 +818,20 @@ footer .about {
   font-size: 0.9em;
 }
 
-/* Guide tables have no scrolling wrapper. Break long paths on narrow pages. */
+/* Guide tables have no scrolling wrapper. Break long paths, not words. */
 @media (max-width: 64rem) {
   main {
     overflow-wrap: break-word;
   }
 
-  .doc .md table {
+  .doc .md table code {
     overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 40rem) {
+  .doc .md :is(th, td) {
+    padding-inline: 0.4rem;
   }
 }
 
@@ -998,7 +1004,7 @@ footer li a {
   margin: 2.5rem 0 1rem;
 }
 
-/* Keep the original synth colours until a visitor chooses a palette. Bound
+/* The default look and theme keep the original colours. For the rest, bound
    the layers behind text to the contrast budget in themes.ts. */
 [data-custom] #cipher {
   opacity: 0.08;

@@ -19,8 +19,9 @@ export function parseThemes(source: string) {
     throw new Error("themes.rs: unexpected SLOTS order");
   }
   const looks = names("LOOKS", "[&str; 3]");
-  if (new Set(looks).size !== 3 || looks.length !== 3 || looks[0] !== "synth") {
-    throw new Error("themes.rs: expected three distinct LOOKS starting with synth");
+  // site.css and appearance.js know the looks by name.
+  if (looks.join(" ") !== "synth plain 2000s") {
+    throw new Error("themes.rs: unexpected LOOKS");
   }
   function palette(name: string, value: string) {
     const colours = value.split(/,\s*/);

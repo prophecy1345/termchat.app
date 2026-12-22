@@ -18,6 +18,7 @@ test("fail closed on missing declarations, reordered slots and empty or broken p
     assert.throws(() => parseThemes(source.replace(`const ${name}`, "const gone")), new RegExp(name));
   }
   assert.throws(() => parseThemes(source.replace('"text"', '"accent"')), /SLOTS/);
+  assert.throws(() => parseThemes(source.replace('"plain"', '"flat"')), /LOOKS/);
   assert.throws(() => parseThemes(source.replace(/= &\[[^;]+\];/, "= &[];")), /THEMES/);
   assert.throws(() => parseThemes(source.replace(/0x\w+, /, "")), /17 RGB colours in CLASSIC/);
   assert.throws(() => parseThemes(source.replace(/\("catppuccin", \[/, "$&0xffffff, ")), /17 RGB colours in catppuccin/);
