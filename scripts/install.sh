@@ -15,8 +15,9 @@
 # Downloads the release archive for this system, checks it against the
 # release's SHA256SUMS, and installs the `termchat` binary, with lyrebird next
 # to it for Tor bridges (ADR-015). Nothing else is
-# changed. The checksum catches broken or truncated downloads; to also check
-# who built the archive, use `gh attestation verify` (README, "Verify a release").
+# changed. The checksum catches broken or truncated downloads. If the GitHub CLI
+# is installed and signed in, the archive's build attestation is checked too:
+# it says who built the archive, and without a valid one nothing is installed.
 #
 # Settings (environment variables):
 #   TERMCHAT_VERSION      release tag, e.g. v0.1.1 (default: latest)
@@ -71,6 +72,21 @@ fi
 if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     echo "termchat: checksum mismatch for $archive, nothing installed" >&2
     exit 1
+fi
+
+# stdin is this script when it comes from `curl | sh`: gh must not read it.
+attested() {
+    GH_HOST=github.com gh attestation verify "$tmp/$archive" --repo "$1" </dev/null >/dev/null
+}
+if gh auth status --hostname github.com </dev/null >/dev/null 2>&1 &&
+    gh attestation verify --help </dev/null >/dev/null 2>&1; then
+    # Releases up to 0.78.0 were built under the repository's first name.
+    if ! attested "$repo" 2>"$tmp/why" && ! attested prophecy1345/termchat 2>/dev/null; then
+        cat "$tmp/why" >&2
+        echo "termchat: could not verify who built $archive, nothing installed" >&2
+        exit 1
+    fi
+    echo "Build attestation verified"
 fi
 
 tar -xzf "$tmp/$archive" -C "$tmp"

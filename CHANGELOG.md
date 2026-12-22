@@ -22,6 +22,8 @@ the desktop app.
 - **Linked devices:** removed devices and links nobody finished no longer
   use up the room for four devices.
 - **New version notices** come from your own relay only.
+- **install.sh** also checks who built the archive when the GitHub CLI is
+  installed and signed in, and installs nothing if that fails.
 - **Relay:** its storage counts no longer drift after deletions, and push
   addresses with an IPv4 address inside IPv6 are refused.
 

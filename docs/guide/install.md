@@ -122,6 +122,8 @@ Do this before the first run if it matters to you.
 
    The repository was renamed from `termchat` to `termchat.app` after 0.78.0. Files from 0.78.0 and earlier verify with `--repo prophecy1345/termchat`.
 
+   `install.sh` does this check itself when the GitHub CLI is installed and signed in, and installs nothing if it fails. The Windows installer checks only the checksum.
+
    This proves the file was built by this repository's release workflow from a known commit (Sigstore; no keys to trust). It works for the archives, the APK and the Android bundle.
 
 3. **Android signature.** The APK must be signed with this certificate (`apksigner verify --print-certs <apk>`, or the app's details in Android), SHA-256:
