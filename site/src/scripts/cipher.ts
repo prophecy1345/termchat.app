@@ -6,6 +6,13 @@ const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 const WORDS = [
   "hello", "привет", "ratchet", "safety", "olm", "nonce", "see you at 8",
   "ciphertext", "no accounts", "onion", "forward secrecy", "termchat",
+  "trust no one", "they are listening", "i want to believe", "tinfoil hat",
+  "the truth is out there", "birds aren't real", "area 51", "roswell",
+  "men in black", "numbers station", "room 641a", "mkultra", "cicada 3301",
+  "black helicopters", "wake up, neo", "burn after reading",
+  "the moon is a film set", "they know", "никому не верь", "они слушают",
+  "у стен есть уши", "шапочка из фольги", "зона 51", "не болтай",
+  "это не метеозонд", "совпадение? не думаю",
 ];
 const root = document.documentElement;
 const synth = () => !root.dataset.look || root.dataset.look === "synth";
