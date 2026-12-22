@@ -156,6 +156,8 @@ async fn blocking_deletes_the_queue_and_unblocking_makes_a_new_one() {
     let old = alice.data.contacts[0].mine.as_ref().unwrap().send_id;
     alice.block(0, true);
     assert!(alice.data.contacts[0].mine.is_none());
+    // Answered on the connection already open: nothing left to send again.
+    pump(&mut alice, &mut bob, |a, _| a.data.undeleted.is_empty()).await;
     // Bob's message finds no queue: refused for good.
     pump(&mut alice, &mut bob, |_, _| true).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -178,6 +180,61 @@ async fn blocking_deletes_the_queue_and_unblocking_makes_a_new_one() {
     .await;
     bob.send(0, "back again").unwrap();
     pump(&mut alice, &mut bob, |a, _| got("back again")(a)).await;
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A way to the relay at `url` that is open only while `up` says so.
+async fn bridge(url: &str, up: tokio::sync::watch::Receiver<bool>) -> String {
+    let to = url.trim_start_matches("ws://").trim_end_matches('/');
+    let to = to.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let here = format!("ws://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            let (to, mut up) = (to.clone(), up.clone());
+            tokio::spawn(async move {
+                if !*up.borrow_and_update() {
+                    return;
+                }
+                let mut to = tokio::net::TcpStream::connect(to).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
+                    _ = up.changed() => {}
+                }
+            });
+        }
+    });
+    here
+}
+
+/// ADR-090: blocked while the relay is away, app closed at once: the queue
+/// still goes once the relay is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_the_relay_missed_goes_after_a_restart() {
+    let (up, is_up) = tokio::sync::watch::channel(true);
+    let url = bridge(&start_relay().await, is_up).await;
+    let (mut alice, mut bob, d) = meet(&url, "lost-deletion").await;
+    up.send(false).unwrap();
+    alice.block(0, true);
+    assert_eq!(alice.data.undeleted.len(), 1);
+    // As if the first try had had its minute.
+    alice.data.undeleted[0].at -= 60;
+    assert!(alice.persist());
+    drop(alice);
+    let mut alice = match Engine::unlock(&d.join("alice"), PASSWORD.as_bytes()).unwrap() {
+        termchat_engine::Unlocked::Open(e) => e,
+        termchat_engine::Unlocked::Wiped => panic!("wiped"),
+    };
+    up.send(true).unwrap();
+    pump(&mut alice, &mut bob, |a, _| a.data.undeleted.is_empty()).await;
+    bob.send(0, "let me in").unwrap();
+    pump(&mut alice, &mut bob, |_, b| {
+        b.data.contacts[0]
+            .messages
+            .iter()
+            .any(|m| matches!(&m.status, Status::Failed(_)))
+    })
+    .await;
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -261,6 +318,7 @@ async fn one_shared_connection_carries_every_queue() {
 
     // Blocking deletes the queue but keeps the shared link for the rest.
     alice.block(0, true);
+    pump(&mut alice, &mut bob, |a, _| a.data.undeleted.is_empty()).await;
     alice.block(0, false);
     let old = bob.data.contacts[0].theirs.clone();
     pump(&mut alice, &mut bob, |_, b| {

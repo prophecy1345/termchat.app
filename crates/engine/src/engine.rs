@@ -25,6 +25,8 @@ mod device_state;
 #[path = "devices.rs"]
 mod devices;
 pub use device_state::{DeviceWrapper, device_state_lost};
+#[path = "deletions.rs"]
+mod deletions;
 #[path = "event_time.rs"]
 pub mod event_time;
 #[path = "group.rs"]
@@ -396,6 +398,8 @@ pub struct Engine {
     /// With the `DeleteQueue` sent on it, to send again if a new link for
     /// the same contact and relay starts before this one is done.
     retiring: Vec<(Link, Live, Instant, ClientFrame)>,
+    /// ADR-090: a deletion that got no answer, going again.
+    deletions: deletions::Retries,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -1273,6 +1277,7 @@ impl Engine {
             group_read: BTreeSet::new(),
             group_subscribing: BTreeSet::new(),
             retiring: Vec::new(),
+            deletions: deletions::Retries::default(),
             events,
             events_tx,
             connected: false,
@@ -1868,8 +1873,9 @@ impl Engine {
     }
 
     /// Deletes queue `q` of `who` on the relay; the link stays until it
-    /// says so, or for `RETIRE_TIMEOUT`.
+    /// says so, or for `RETIRE_TIMEOUT`. Unanswered, it goes again (ADR-090).
     fn delete_queue(&mut self, who: &Ed25519Key, q: &Queue) {
+        self.remember_deletion(q);
         let frame = ClientFrame::DeleteQueue {
             recv_id: q.recv_id,
             token: q.token,
@@ -2315,7 +2321,13 @@ impl Engine {
         (link, ev): RelayEvent,
         observe: &mut dyn FnMut(Ed25519Key, &str),
     ) {
+        if self.deletion_event(&link, &ev) {
+            return;
+        }
         if let Some(r) = self.retiring.iter().position(|(l, ..)| *l == link) {
+            if let Event::Frame(ServerFrame::QueueDeleted { recv_id }) = &ev {
+                self.deletion_done(recv_id);
+            }
             // Gone from the relay, or at least from here.
             if matches!(
                 ev,
@@ -2624,6 +2636,7 @@ impl Engine {
                 }
             }
             ServerFrame::QueueDeleted { recv_id } => {
+                self.deletion_done(&recv_id);
                 let Some(l) = &mut self.leaving else { return };
                 l.queues.retain(|q| *q != recv_id);
                 if l.queues.is_empty() {
@@ -3709,6 +3722,7 @@ impl Engine {
         self.leave_timeout();
         let t = Instant::now();
         self.retiring.retain(|(_, _, until, _)| *until > t);
+        self.retry_deletions();
         let before = self.happened.len();
         self.finish_ai();
         self.quiet_muted(before);

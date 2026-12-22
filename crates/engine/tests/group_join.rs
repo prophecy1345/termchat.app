@@ -596,6 +596,34 @@ async fn a_report_reaches_the_journal_and_blocks_the_author() {
     assert!(!log.contains(&hex(&bob)), "journal names the reported");
 }
 
+/// A report of a contact goes before the queue it names (ADR-023), which the
+/// block deletes (review 2026-12-21c).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_of_a_contact_goes_before_the_block() {
+    let dir = std::env::temp_dir().join(format!("termchat-contactrep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = dir.join("termchat-reports.log");
+    let url = start_relay_with_reports(&journal).await;
+    let mut e = [engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.fallback_published)).await;
+    settle(&mut e).await;
+    let invite = e[0].invite().unwrap();
+    e[1].add(&invite, false).unwrap();
+    let bob = e[1].me();
+    pump(&mut e, |e| {
+        let i = e[0].index(&bob);
+        i.is_some_and(|i| e[0].data.contacts[i].theirs.is_some())
+    })
+    .await;
+    let i = e[0].index(&bob).unwrap();
+    e[0].accept(i);
+    pump(&mut e, |e| e[0].data.contacts[i].mine.is_some()).await;
+    e[0].report(i, "their exact words".into());
+    pump(&mut e, |e| e[0].data.undeleted.is_empty()).await;
+    let log = std::fs::read_to_string(&journal).unwrap();
+    assert!(log.contains("their exact words"), "journal: {log}");
+}
+
 fn hex(key: &Ed25519Key) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }

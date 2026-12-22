@@ -41,6 +41,14 @@ impl Queue {
     }
 }
 
+/// ADR-090: a queue of ours whose deletion the relay has not confirmed.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Undeleted {
+    pub queue: Queue,
+    /// When we deleted it.
+    pub at: u64,
+}
+
 /// Where to write to someone (ADR-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Addr {
@@ -129,6 +137,9 @@ pub struct Data {
     pub groups: Vec<Group>,
     /// Invites into groups, waiting for an answer.
     pub group_invites: Vec<GroupInvite>,
+    /// ADR-090: sent again until the relay confirms; never in a backup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undeleted: Vec<Undeleted>,
     /// ADR-078: live join codes we issued, in the encrypted state so they
     /// survive a lock; stripped from backups with the conversations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2321,6 +2332,7 @@ impl Data {
             j.code.zeroize();
         }
         self.joining = None;
+        self.undeleted.clear();
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
         self.away = None;
