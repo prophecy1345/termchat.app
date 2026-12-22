@@ -288,6 +288,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     var f5 by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var aiIndex by remember { mutableStateOf(0u) }
+    var places by remember { mutableStateOf(emptyList<String>()) }
     fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
     fun openAi(base: String) { open("ai"); aiIndex = 0u; f1 = base }
     fun openAiEdit(index: UInt, base: String, model: String) { open("ai-edit"); aiIndex = index; f1 = base; f2 = model }
@@ -316,6 +317,15 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             )
             m.rememberBackup(uri, backupId(tmp.readBytes()))
             context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            // ADR-093: read back; a cloud may take a moment to show what it got.
+            val bytes = tmp.readBytes()
+            val arrived = (0 until 5).any { n ->
+                if (n > 0) Thread.sleep(1000)
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }.contentEquals(bytes)
+                }.getOrDefault(false)
+            }
+            if (!arrived) error("The backup could not be read back from there. Save it somewhere else.")
             // Only now is it where the user chose: the reminder may go.
             a.backupSaved()
         }) { r ->
@@ -791,6 +801,22 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                     }
                         }
                     }
+                    "moved" -> {
+                        // ADR-093: what `MOVED` would lose, before it is lost.
+                        Text(
+                            if (places.isEmpty()) "You have no backup. Without one, this identity is gone for good."
+                            else "This also erases your backup:\n${places.joinToString("\n")}\n" +
+                                "Without another copy, this identity is gone for good. " +
+                                "Kept on this phone, it can be found by whoever searches it.",
+                            style = Tc.small.copy(color = Tc.warn),
+                        )
+                        if (places.isNotEmpty()) Flat("Keep the backup") {
+                            runCatching { m.forgetBackups() }
+                                .onSuccess { form = null; a.leave(true) }
+                                .onFailure { result = "nothing erased: ${it.message}" }
+                        }
+                        Flat(if (places.isEmpty()) "Wipe" else "Erase it too", color = Tc.danger) { form = null; a.leave(true) }
+                    }
                     else -> {
                         Text(
                             "Erases keys, contacts and history from this phone. No undo.\n" +
@@ -799,10 +825,19 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                             style = Tc.small.copy(color = Tc.warn),
                         )
                         Field(f1, { f1 = it }, "Type WIPE or MOVED", Modifier.fillMaxWidth())
-                        Flat("Wipe", color = Tc.danger) {
+                        Flat("Wipe", enabled = !m.busy, color = Tc.danger) {
                             when (f1.trim()) {
                                 "WIPE" -> { form = null; if (a.leave(false)) m.leaving = true }
-                                "MOVED" -> { form = null; a.leave(true) }
+                                "MOVED" -> m.slow({ m.backupPlaces() }) { r ->
+                                    // Cancelled or locked meanwhile: nothing goes.
+                                    if (form != which || m.account !== a) return@slow
+                                    // Not known is not "none": it would go without a question.
+                                    places = r.getOrElse {
+                                        result = "nothing erased: could not look for your backups"
+                                        return@slow
+                                    }
+                                    if (places.isEmpty() && a.backedUp()) { form = null; a.leave(true) } else open("moved")
+                                }
                                 else -> result = "type WIPE or MOVED in capitals"
                             }
                         }

@@ -1,6 +1,6 @@
 # ADR-093: `MOVED` asks about the backup it is about to erase
 
-Status: **proposed 2026-12-22**, waiting for the owner (question below). No code yet. Русская версия: [093-moved-asks-about-the-backup.ru.md](093-moved-asks-about-the-backup.ru.md). Extends [ADR-003](003-duress-password.md) ("Backups on this device") and [ADR-009](009-leaving.md) (`MOVED`). Follows from option B of [ADR-092](092-a-second-password-opens-other-chats.md).
+Status: **implemented** for 0.92.0 (accepted by the owner 2026-12-22). Checked on an emulator with a backup in Downloads; a cloud and a USB stick are still to be tried on a real phone. Русская версия: [093-moved-asks-about-the-backup.ru.md](093-moved-asks-about-the-backup.ru.md). Extends [ADR-003](003-duress-password.md) ("Backups on this device") and [ADR-009](009-leaving.md) (`MOVED`). Follows from option B of [ADR-092](092-a-second-password-opens-other-chats.md).
 
 ## Context
 
@@ -17,7 +17,8 @@ The owner chose "travel mode": a backup goes elsewhere, the phone is wiped with 
    - `Keep the backup` takes the backups found off the list, and the wipe leaves them alone. The list itself is erased as before.
    - This account never had a backup (`needs_backup`): "You have no backup. Without one this identity is gone for good." Go on or cancel.
    - Not found: as now, no question.
-2. **Android reads the backup back** from where it saved it and compares the bytes. No match: an error, and the backup reminder stays. The terminal and the desktop app write the file themselves, with `fsync`, and do not need this.
+   - Android could not look: nothing is erased, and it says so.
+2. **Android reads the backup back** from where it saved it and compares the bytes, up to five times a second apart, as a cloud may take a moment. No match: an error, and the backup reminder stays. The terminal and the desktop app write the file themselves, with `fsync`, and do not need this.
 3. **The other wipes do not change.** The duress password, the panic wipe and `WIPE` erase backups silently and at once. A question there would give the person away or cost time.
 4. **There is no "travel mode" button.** The path is made of what exists: `Back up`, `MOVED`, `Restore`. The guide has the order, [Travelling](../guide/travel.md). One more row in the settings would add nothing (rule 18).
 

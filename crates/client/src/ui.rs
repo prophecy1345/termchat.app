@@ -3852,6 +3852,15 @@ no keys, no names. They get blocked in your groups either way.
             ];
             window(f, t, h, "wipe everything", lines, &buttons, 60, true);
         }
+        Popup::Moved(why, backup) => {
+            let mut buttons = vec![("y erase it too", true, key(KeyCode::Char('y')))];
+            match backup {
+                true => buttons.push(("k keep the backup", false, key(KeyCode::Char('k')))),
+                false => buttons[0].0 = "y wipe",
+            }
+            buttons.push(("esc cancel", false, esc));
+            window(f, t, h, "wipe everything", plain(why), &buttons, 64, true);
+        }
         Popup::Unsend(_) => {
             let lines = plain(match m.current().is_some_and(|c| c.notes) {
                 true => "Delete this note?\nIt goes from your other devices too.",

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -524,16 +525,36 @@ class Model(private val context: Context) : Listener {
         runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
     }
 
-    private fun eraseBackups() {
-        val list = safList.takeIf { it.exists() } ?: return
-        for (line in list.readLines()) {
+    /** The listed backups a wipe erases. Only the copies we wrote (Codex review
+     *  2026-12-05, 1). A line from before 0.56 has no id and counts as it did
+     *  then. One by one: a slow cloud must not hold up those before it. */
+    private fun foundBackups(): Sequence<Uri> =
+        safList.takeIf { it.exists() }?.readLines().orEmpty().asSequence().mapNotNull { line ->
             val parts = line.split(' ', limit = 2)
             val uri = Uri.parse(parts.last())
-            // Only the copy we wrote (Codex review 2026-12-05, 1). A line from
-            // before 0.56 has no id and goes as it did then.
-            val ours = parts.size == 1 || idAt(uri)?.let { b64(it) } == parts[0]
-            if (ours) runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            uri.takeIf { parts.size == 1 || idAt(uri)?.let { b64(it) } == parts[0] }
         }
+
+    /** ADR-093: where `MOVED` would erase a backup, for people. Off the main
+     *  thread: a cloud may take its time. */
+    fun backupPlaces(): List<String> = foundBackups().map { uri ->
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment
+        val pm = context.packageManager
+        val place = uri.authority?.let { pm.resolveContentProvider(it, 0)?.loadLabel(pm) ?: it }
+        "$name ($place)"
+    }.toList()
+
+    private fun eraseBackups() {
+        for (uri in foundBackups()) eraseBackup(uri)
+        forgetBackups()
+    }
+
+    /** ADR-093: the backups stay where they are; no wipe finds them any more. */
+    fun forgetBackups() {
+        val list = safList.takeIf { it.exists() } ?: return
         // Overwritten first, like the engine's own files.
         list.writeBytes(ByteArray(list.length().toInt()))
         list.delete()

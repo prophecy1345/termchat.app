@@ -255,6 +255,41 @@ async fn only_a_backup_is_restored() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// ADR-093: `MOVED` asks about a backup it would erase and can spare it; the
+/// panic wipe, the same call without the question, erases it as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn moved_asks_about_the_backup() {
+    let (mut e, dir) = world("moved").await;
+    let (kept, erased) = (dir.join("kept"), dir.join("erased"));
+    let (why, backup) = e[ALICE].before_moved().unwrap();
+    assert!(!backup && why.contains("no backup"), "{why}");
+    e[ALICE].backup(&kept, PASSWORD, None).unwrap();
+    let (why, backup) = e[ALICE].before_moved().unwrap();
+    assert!(backup && why.contains("kept"), "{why}");
+    // Moved away, or another file in its place: nothing to ask.
+    let bytes = std::fs::read(&kept).unwrap();
+    std::fs::remove_file(&kept).unwrap();
+    assert_eq!(e[ALICE].before_moved(), None);
+    std::fs::write(&kept, vec![7; 4096]).unwrap();
+    assert_eq!(e[ALICE].before_moved(), None);
+    std::fs::write(&kept, &bytes).unwrap();
+
+    let me = e[ALICE].me();
+    e[ALICE].keep_backups().unwrap();
+    assert!(e[ALICE].leave(true));
+    assert!(!state(&dir, "alice").exists());
+    assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+    match termchat_engine::engine::restore(&state(&dir, "new"), &kept, PASSWORD.as_bytes()) {
+        Ok(Unlocked::Open(x)) => assert_eq!(x.me(), me),
+        _ => panic!("the kept backup does not restore"),
+    }
+
+    e[BOB].backup(&erased, PASSWORD, None).unwrap();
+    assert!(e[BOB].leave(true));
+    assert!(!erased.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// ADR-003, amendment 1: a wrong restore password changes no byte on disk,
 /// writes no `backups` line and answers exactly as at unlock.
 #[tokio::test(flavor = "multi_thread")]

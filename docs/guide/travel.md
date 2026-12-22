@@ -49,6 +49,8 @@ For when there is no computer to leave it on. Nothing receives your messages mea
 
 termchat.app remembers where it wrote a backup, and **a wipe erases the backup that is still there, `MOVED` included**. That holds for a USB stick that is plugged in, and for a cloud folder picked in the save dialog: the file goes from the cloud too. So save to the phone first, copy the file elsewhere yourself, and only then wipe. A copy you made is not touched.
 
+Since 0.92.0 `MOVED` asks first: it says where the backup is and offers **Erase it too** or **Keep the backup**. Before a trip, erase the one on the phone, once you have checked your copy: a kept backup can be found, and with its password it opens your account. Older versions erase it without asking.
+
 ## On the trip
 
 - **A new identity.** An app that was just installed and is empty raises questions. Create a new identity, add the few people you need by invite, and compare safety numbers. They see it as a new contact.

@@ -194,6 +194,12 @@ pub enum Dialog {
     Leaving,
     /// The relay cannot be told; the reason.
     WipeAnyway(String),
+    /// ADR-093: what `MOVED` would lose; `backup`: one that can be kept.
+    Moved {
+        why: String,
+        backup: bool,
+        error: String,
+    },
     News,
     /// ADR-027: a new group's name.
     NewGroup {
@@ -3753,7 +3759,18 @@ impl Chat {
                             return false;
                         }
                         "MOVED" => {
-                            self.engine.leave(true);
+                            match self.engine.before_moved() {
+                                Some((why, backup)) => {
+                                    self.dialog = Some(Dialog::Moved {
+                                        why,
+                                        backup,
+                                        error: String::new(),
+                                    });
+                                }
+                                None => {
+                                    self.engine.leave(true);
+                                }
+                            }
                             return false;
                         }
                         _ => *error = "type WIPE or MOVED in capitals".into(),
@@ -3773,6 +3790,26 @@ impl Chat {
                 let (go, stay) = buttons(ui, p, "Wipe anyway");
                 if go {
                     self.engine.finish_wipe("");
+                    return false;
+                }
+                stay
+            }
+            Dialog::Moved { why, backup, error } => {
+                ui.heading("Wipe everything");
+                ui.label(why.as_str());
+                error_line(ui, p, error);
+                let mut keep = false;
+                if *backup {
+                    ui.add_space(10.0);
+                    keep = (ui.add(egui::Button::new("Keep the backup")).raised()).clicked();
+                }
+                let (go, stay) = buttons(ui, p, if *backup { "Erase it too" } else { "Wipe" });
+                if keep && let Err(e) = self.engine.keep_backups() {
+                    *error = e;
+                    return true;
+                }
+                if go || keep {
+                    self.engine.leave(true);
                     return false;
                 }
                 stay

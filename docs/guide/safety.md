@@ -57,7 +57,7 @@ Set it in settings → security (**duress password**, **Set a duress password**,
 Settings → security → wipe, then type:
 
 - **`WIPE`** to delete the account: keys, contacts and history are erased from this device, with no undo. Your contacts get a goodbye (their chat with you becomes read-only), and the relay deletes your queues. Without a connection, the app asks whether to wipe without telling them.
-- **`MOVED`** after restoring on another device: erases only this device and tells nobody.
+- **`MOVED`** after restoring on another device: erases only this device and tells nobody. If a backup is still where the app saved it, `MOVED` says where and asks whether to erase it too or keep it (since 0.92.0). `WIPE`, the duress password and the panic wipe erase it without asking.
 
 The duress password never says goodbye: it wipes silently.
 

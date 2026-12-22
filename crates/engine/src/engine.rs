@@ -5190,6 +5190,32 @@ impl Engine {
         self.is_primary() && !self.data.backed_up
     }
 
+    /// ADR-093: what to ask before `leave(true)` on the word `MOVED`; `true`:
+    /// it is about a backup the wipe would erase, which `keep_backups` spares.
+    /// The panic wipe and the duress password never ask.
+    pub fn before_moved(&self) -> Option<(String, bool)> {
+        let paths: Vec<_> = data::found_backups(&self.path)
+            .map(|p| clean_text(&p.to_string_lossy()))
+            .collect();
+        if !paths.is_empty() {
+            let why = format!(
+                "This also erases your backup:\n{}\nWithout another copy, this identity is gone for good. \
+                 Kept on this device, it can be found by whoever searches it.",
+                paths.join("\n")
+            );
+            return Some((why, true));
+        }
+        (self.needs_backup()).then(|| {
+            let why = "You have no backup. Without one, this identity is gone for good.";
+            (why.into(), false)
+        })
+    }
+
+    /// ADR-093: the wipe that follows leaves the backups where they are.
+    pub fn keep_backups(&self) -> Result<(), String> {
+        data::forget_backups(&self.path).map_err(|e| format!("nothing erased: {e}"))
+    }
+
     /// Writes a backup of the identities and contacts (no messages) to `to`.
     /// A duress password gives the copy its own erasing slot (ADR-003, amendment 2).
     pub fn backup(

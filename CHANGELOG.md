@@ -9,6 +9,15 @@ the desktop app.
   the time marks a message that went from phone to phone. It is not saved, so
   the phone keeps no record of when two people were in one place: lock or
   restart the app and the icons are gone.
+- **`MOVED` asks about your backup** (ADR-093). Typing `MOVED` to wipe a device
+  you moved away from also erased the backup still where it was saved, a
+  plugged-in stick or a cloud folder included. It now says where that backup
+  is and lets you keep it, and it warns you if there never was one. The duress
+  password, the panic wipe and `WIPE` still erase without a question.
+- **Android reads a backup back** after saving it and says so if it did not
+  arrive whole.
+- **Travelling:** a new guide page on leaving your account at home,
+  https://termchat.app/docs/travel/.
 
 ## 0.91.0
 

@@ -152,6 +152,8 @@ pub enum Popup {
     Leaving,
     /// The relay cannot be told; the reason, then "wipe anyway?".
     WipeAnyway(String),
+    /// ADR-093: what `MOVED` would lose; `true`: a backup that can be kept.
+    Moved(String, bool),
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -3372,6 +3374,21 @@ impl Main {
                 }
                 None
             }
+            Popup::Moved(why, backup) => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Char('y') => {
+                    self.engine.leave(true);
+                    None
+                }
+                KeyCode::Char('k') if backup => match self.engine.keep_backups() {
+                    Ok(()) => {
+                        self.engine.leave(true);
+                        None
+                    }
+                    Err(e) => Some(Popup::Notice(e)),
+                },
+                _ => Some(Popup::Moved(why, backup)),
+            },
             Popup::Pager { .. } if k.code == KeyCode::Esc => None,
             Popup::Pager {
                 doc, mut filter, ..
@@ -3818,10 +3835,13 @@ impl Main {
                 Action::Cancel => None,
                 Action::Submit if f.kind == Kind::Wipe => match f.fields[0].trim() {
                     "WIPE" => self.engine.leave(false).then_some(Popup::Leaving),
-                    "MOVED" => {
-                        self.engine.leave(true);
-                        None
-                    }
+                    "MOVED" => match self.engine.before_moved() {
+                        Some((why, backup)) => Some(Popup::Moved(why, backup)),
+                        None => {
+                            self.engine.leave(true);
+                            None
+                        }
+                    },
                     _ => {
                         f.error = "type WIPE or MOVED in capitals".into();
                         Some(Popup::Form(f))
@@ -5180,6 +5200,43 @@ mod tests {
         assert_eq!(m.engine.data.nickname, NEW_DEVICE_NICKNAME);
         assert!(m.linking, "waits for the relay");
         assert!(m.popup.is_none(), "nothing in the way of the code");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-093: `MOVED` stops at the backup it would erase; Esc changes
+    /// nothing, `k` wipes and spares it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn moved_asks_about_the_backup() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let dir = std::env::temp_dir().join(format!("termchat-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let password = "correct horse battery staple violin";
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password,
+        };
+        let (state, backup) = (dir.join("state"), dir.join("backup"));
+        let Ok(engine) = Engine::setup(&state, &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        let mut settings = Settings::default();
+        assert!(main.engine.backup(&backup, password, None).is_ok());
+        for (answer, wiped) in [(KeyCode::Esc, false), (KeyCode::Char('k'), true)] {
+            let mut form = Form::new(Kind::Wipe);
+            form.fields[0] = "MOVED".into();
+            main.popup = Some(Popup::Form(form));
+            for key in [KeyCode::Enter, answer] {
+                assert!(state.exists(), "wiped before the answer");
+                main.on_key(KeyEvent::new(key, KeyModifiers::NONE), true, &mut settings);
+            }
+            assert_eq!(state.exists(), !wiped);
+            assert!(backup.exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

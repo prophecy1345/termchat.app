@@ -3673,34 +3673,36 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     for p in files {
         done = done.and(shred(&p));
     }
-    let list = backups(path);
-    for line in fs::read_to_string(&list).unwrap_or_default().lines() {
-        let Some((id, p)) = line.split_once(' ') else {
-            continue;
-        };
-        let p = match p.strip_prefix(B64_PATH) {
-            Some(enc) => match B64.decode(enc).ok().and_then(|b| String::from_utf8(b).ok()) {
-                Some(p) => p,
-                None => continue,
-            },
-            None => p.to_owned(), // before 0.62.1: the path as is
-        };
-        let p = p.as_str();
-        // Only the file we wrote: a planted line must not erase anything else.
-        // A read-only or missing stick must not stop the wipe either.
-        if fs::read(p)
-            .ok()
-            .and_then(|b| file_id(&b))
-            .map(|f| B64.encode(f))
-            == Some(id.into())
-        {
-            let _ = shred(Path::new(p));
-        }
+    for p in found_backups(path) {
+        let _ = shred(&p);
     }
-    done = done.and(shred(&list));
+    done = done.and(forget_backups(path));
     sweep_spool(path, &BTreeSet::new());
     let _ = fs::remove_dir(spool_dir(path));
     done.and(remove_tor_dir(path))
+}
+
+/// The listed backups still in their place, which `wipe` erases. Only the
+/// files we wrote: a planted line must not name anything else. A missing
+/// stick is passed over. Looked at one by one: a slow disk must not hold up
+/// the erasing of those before it.
+pub(crate) fn found_backups(state: &Path) -> impl Iterator<Item = PathBuf> {
+    let list = fs::read_to_string(backups(state)).unwrap_or_default();
+    let lines: Vec<String> = list.lines().map(Into::into).collect();
+    lines.into_iter().filter_map(|line| {
+        let (id, p) = line.split_once(' ')?;
+        let p = match p.strip_prefix(B64_PATH) {
+            Some(enc) => String::from_utf8(B64.decode(enc).ok()?).ok()?,
+            None => p.to_owned(), // before 0.62.1: the path as is
+        };
+        let there = file_id(&fs::read(&p).ok()?)?;
+        (B64.encode(there) == id).then(|| p.into())
+    })
+}
+
+/// ADR-093: the backups stay where they are; no wipe finds them any more.
+pub(crate) fn forget_backups(state: &Path) -> io::Result<()> {
+    shred(&backups(state))
 }
 
 /// The file chosen for restore is erased only when a fresh read still has the

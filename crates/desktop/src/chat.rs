@@ -4419,6 +4419,8 @@ mod tests {
         .encode();
         let key = |n: usize| MsgKey::of(&chat.engine.data.contacts[alice].messages[n]);
         let forward_key = key(0);
+        let mut news = termchat_engine::engine::news().lines();
+        let newest = news.find_map(|l| l.strip_prefix("## ")).unwrap();
         let dialogs = [
             (Dialog::Verify, "Safety number"),
             (Dialog::Rename(String::new()), "Rename"),
@@ -4471,8 +4473,16 @@ mod tests {
                 "Type WIPE or MOVED",
             ),
             (Dialog::WipeAnyway("offline".into()), "Wipe without telling"),
+            (
+                Dialog::Moved {
+                    why: "a backup".into(),
+                    backup: true,
+                    error: String::new(),
+                },
+                "Keep the backup",
+            ),
             // The newest heading: older ones may be scrolled out of sight.
-            (Dialog::News, env!("CARGO_PKG_VERSION")),
+            (Dialog::News, newest),
         ];
         for (d, want) in dialogs {
             chat.dialog = Some(d);
