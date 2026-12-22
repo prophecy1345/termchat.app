@@ -23,6 +23,7 @@ pub use engine::{
     DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked, clean,
     device_state_lost,
 };
+pub use nearby::Bind as BindSocket;
 pub use relay::*;
 
 /// Keys must not end up in a core file after a crash.

@@ -237,7 +237,7 @@ fn announce(e: &mut [Box<Engine>]) {
         .collect();
     for x in e.iter_mut() {
         at.iter()
-            .for_each(|(name, addr)| x.nearby_found(name, &[*addr]));
+            .for_each(|(name, addr)| x.nearby_found(name, &[*addr], None));
     }
 }
 
@@ -490,8 +490,8 @@ async fn off_blocked_and_incognito_contacts_get_no_link() {
     let (name, port) = e[0].nearby_start().unwrap();
     assert_eq!(e[0].nearby_start().unwrap(), (name.clone(), port));
     let far: SocketAddr = "8.8.8.8:443".parse().unwrap();
-    e[0].nearby_found("zz", &[far]);
-    e[0].nearby_found(&name, &[SocketAddr::from(([127, 0, 0, 1], port))]);
+    e[0].nearby_found("zz", &[far], None);
+    e[0].nearby_found(&name, &[SocketAddr::from(([127, 0, 0, 1], port))], None);
     assert!(e[0].near.found.is_empty());
 
     meet(&mut e).await;
@@ -521,6 +521,12 @@ async fn off_blocked_and_incognito_contacts_get_no_link() {
     })
     .await;
     assert!(!e[1].nearby_with(&a));
+
+    // An app that finds nearby off, but keys in the state, ends that too.
+    e[1].near.on = false;
+    assert!(chat(&e[1], a).near.ours.is_some());
+    e[1].set_nearby(false);
+    assert!(chat(&e[1], a).near.ours.is_none() && chat(&e[1], a).near.owed);
 
     // An incognito contact never gets keys: one phone would tie two
     // identities together.

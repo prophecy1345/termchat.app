@@ -28,7 +28,7 @@ use termchat_core::proto::{
     read_near_hello,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
@@ -48,6 +48,10 @@ const FRAME_BURST: u32 = 512;
 const FRAMES_PER_SECOND: u32 = 20;
 /// Addresses tried for one phone.
 pub const MAX_ADDRS: usize = 4;
+
+/// Ties a socket, by its number, to the network a phone was found on. Without
+/// it Android would call a phone on a Wi-Fi with no internet over mobile data.
+pub type Bind = Arc<dyn Fn(i32) + Send + Sync>;
 
 /// What the handshake needs to know of one contact.
 #[derive(Clone)]
@@ -330,10 +334,21 @@ async fn answer(
 /// We come to the phone at `addr`, showing `peers` (at most a hello's worth).
 async fn call(
     addr: SocketAddr,
+    bind: Option<&Bind>,
     peers: &[Peer],
     filler: &[NearTag],
 ) -> io::Result<(Ed25519Key, TlsStream<TcpStream>)> {
-    let mut stream = TcpStream::connect(addr).await?;
+    let socket = match addr {
+        SocketAddr::V4(_) => TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => TcpSocket::new_v6()?,
+    };
+    #[cfg(unix)]
+    if let Some(bind) = bind {
+        bind(std::os::fd::AsRawFd::as_raw_fd(&socket));
+    }
+    #[cfg(not(unix))]
+    let _ = bind;
+    let mut stream = socket.connect(addr).await?;
     let mut places: Vec<(NearTag, Option<&Peer>)> = (peers.iter().map(|p| (p.show, Some(p))))
         .chain(filler.iter().map(|t| (*t, None)))
         .take(NEAR_HELLO_TAGS)
@@ -471,8 +486,15 @@ pub async fn listen(listener: TcpListener, book: SharedBook, out: Out) {
     }
 }
 
+/// Where a phone was found.
+#[derive(Clone)]
+pub struct Spot {
+    pub addrs: Vec<SocketAddr>,
+    pub bind: Option<Bind>,
+}
+
 /// One try to reach the phone `name`; the peers shown start at `turn`.
-pub async fn dial(name: String, addrs: Vec<SocketAddr>, book: SharedBook, turn: usize, out: Out) {
+pub async fn dial(name: String, spot: Spot, book: SharedBook, turn: usize, out: Out) {
     let (peers, filler) = look(&book, |b| {
         let shown = b.peers.iter().cycle().skip(turn % b.peers.len().max(1));
         let shown: Vec<Peer> = shown
@@ -482,8 +504,9 @@ pub async fn dial(name: String, addrs: Vec<SocketAddr>, book: SharedBook, turn: 
         (shown, b.filler.clone())
     });
     let mut known = false;
-    for addr in addrs {
-        if let Ok(Ok((who, stream))) = timeout(HANDSHAKE, call(addr, &peers, &filler)).await {
+    for addr in spot.addrs {
+        let call = call(addr, spot.bind.as_ref(), &peers, &filler);
+        if let Ok(Ok((who, stream))) = timeout(HANDSHAKE, call).await {
             known = true;
             talk(who, stream, &out).await;
             break;
@@ -530,7 +553,7 @@ mod tests {
             Ok(who)
         };
         let client = async {
-            let (who, mut tls) = call(addr, &[alice], &filler()).await?;
+            let (who, mut tls) = call(addr, None, &[alice], &filler()).await?;
             // Under TLS 1.3 the client hears only here that it was refused.
             tls.read_u8().await?;
             Ok(who)
@@ -579,7 +602,7 @@ mod tests {
                 hello
             };
             let filler = filler();
-            let (refused, hello) = tokio::join!(call(addr, &peers, &filler), server);
+            let (refused, hello) = tokio::join!(call(addr, None, &peers, &filler), server);
             assert!(refused.is_err());
             let tags = read_near_hello(&hello).unwrap();
             let filled = tags.iter().filter(|t| filler.contains(t)).count();
@@ -612,7 +635,7 @@ mod tests {
             wake_with,
         };
         tokio::spawn(listen(listener, book, out));
-        let (_, mut tls) = call(addr, &[alice], &filler()).await.unwrap();
+        let (_, mut tls) = call(addr, None, &[alice], &filler()).await.unwrap();
         let have = NearFrame::Have(Vec::new());
         let start = Instant::now();
         for _ in 0..FRAME_BURST + 200 {

@@ -2,6 +2,7 @@
 //! with plain methods, and a `Listener` the engine calls back.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -102,6 +103,20 @@ pub trait StateWrapper: Send + Sync {
     fn forget(&self, alias: u8);
     /// Deletes both platform keys, best effort, on every wipe.
     fn delete(&self);
+}
+
+/// ADR-091: ties a socket to an Android network, by its handle: a phone
+/// nearby may be on a Wi-Fi with no internet beside mobile data.
+#[uniffi::export(with_foreign)]
+pub trait SocketBinder: Send + Sync {
+    fn bind(&self, network: u64, socket: i32);
+}
+
+/// ADR-091: what to announce on the local network.
+#[derive(uniffi::Record)]
+pub struct NearbyService {
+    pub name: String,
+    pub port: u16,
 }
 
 struct ForeignDeviceWrapper(Arc<dyn StateWrapper>);
@@ -422,6 +437,8 @@ pub struct ContactView {
     pub archived: bool,
     /// Its link has not reached the relay yet: its messages wait (ADR-038).
     pub connecting: bool,
+    /// ADR-091: their phone is on the same network, and we talk to it.
+    pub nearby: bool,
     /// ADR-068: their status, only with the Status setting on.
     pub status: Option<StatusView>,
     /// ADR-068: "Notify during do not disturb", ours alone.
@@ -1942,6 +1959,7 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         icon: known_icon(c.icon.as_deref()),
         archived: c.archived,
         connecting: e.chat_connecting(&c.key),
+        nearby: e.nearby_with(&c.key),
         status: e.status_of(c).map(status_view),
         dnd_notify: c.dnd_notify && e.status_enabled(),
     }
@@ -2206,6 +2224,47 @@ impl Account {
     pub fn set_receipts(&self, delivered: bool, read: bool) {
         let mut e = self.lock();
         (e.receipts, e.read_receipts) = (delivered, read);
+    }
+
+    /// ADR-091: nearby, off by default. Off tells the contacts and closes
+    /// everything. The app keeps it with its settings.
+    pub fn set_nearby(&self, on: bool) {
+        let _rt = runtime().enter();
+        self.lock().set_nearby(on);
+    }
+
+    /// ADR-091: listens on the local network; announce the answer there.
+    pub fn nearby_start(&self) -> Result<NearbyService> {
+        let _rt = runtime().enter();
+        let (name, port) = self.lock().nearby_start()?;
+        Ok(NearbyService { name, port })
+    }
+
+    pub fn nearby_stop(&self) {
+        self.lock().nearby_stop();
+    }
+
+    /// ADR-091: another phone announced itself. `network`: the handle of the
+    /// Android network it was found on, if the system says.
+    pub fn nearby_found(
+        &self,
+        name: String,
+        addrs: Vec<String>,
+        port: u16,
+        network: Option<u64>,
+        binder: Arc<dyn SocketBinder>,
+    ) {
+        let addrs: Vec<SocketAddr> = (addrs.iter())
+            .filter_map(|a| Some(SocketAddr::new(a.parse().ok()?, port)))
+            .collect();
+        let bind = network.map(|n| -> termchat_engine::BindSocket {
+            Arc::new(move |socket| binder.bind(n, socket))
+        });
+        self.lock().nearby_found(&name, &addrs, bind);
+    }
+
+    pub fn nearby_gone(&self, name: String) {
+        self.lock().nearby_gone(&name);
     }
 
     /// ADR-068: statuses, off by default. Off clears ours for everyone it

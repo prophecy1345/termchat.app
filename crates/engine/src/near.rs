@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::data::{Kept, NearOurs, NearTheirs};
-use crate::nearby::{self, NearEvent, Peer, SharedBook};
+use crate::nearby::{self, Bind, NearEvent, Peer, SharedBook, Spot};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use std::net::SocketAddr;
 use termchat_core::proto::{NEAR_HELLO_TAGS, NEAR_LEVEL, NearFrame, NearHave, NearTag};
@@ -68,7 +68,7 @@ struct NearLink {
 }
 
 struct Found {
-    addrs: Vec<SocketAddr>,
+    spot: Spot,
     next: Instant,
     wait: Duration,
     busy: bool,
@@ -151,7 +151,9 @@ impl Engine {
     /// Off tells the contacts who have our keys, and closes everything.
     /// Turned on, the app also calls [`Self::nearby_start`].
     pub fn set_nearby(&mut self, on: bool) {
-        if on == self.near.on {
+        // Off again also ends what an app left on in the state.
+        let left = self.data.contacts.iter().any(|c| c.near.ours.is_some());
+        if on == self.near.on && (on || !left) {
             return;
         }
         self.near.on = on;
@@ -209,8 +211,8 @@ impl Engine {
     }
 
     /// A phone announced itself on the local network. The one with the
-    /// smaller name makes the connection.
-    pub fn nearby_found(&mut self, name: &str, addrs: &[SocketAddr]) {
+    /// smaller name makes the connection, on a socket given to `bind` first.
+    pub fn nearby_found(&mut self, name: &str, addrs: &[SocketAddr], bind: Option<Bind>) {
         let addrs: Vec<SocketAddr> = (addrs.iter().copied())
             .filter(|a| nearby::local(a.ip()))
             .take(nearby::MAX_ADDRS)
@@ -220,11 +222,12 @@ impl Engine {
         if !ours || addrs.is_empty() || name.len() > 63 {
             return;
         }
+        let spot = Spot { addrs, bind };
         if let Some(f) = found.get_mut(name) {
-            f.addrs = addrs;
+            f.spot = spot;
         } else if found.len() < MAX_FOUND {
             let f = Found {
-                addrs,
+                spot,
                 next: Instant::now(),
                 wait: RETRY_MIN,
                 busy: false,
@@ -727,8 +730,8 @@ impl Engine {
         for (name, f) in &mut self.near.found {
             if !f.busy && f.next <= t {
                 f.busy = true;
-                let (addrs, book) = (f.addrs.clone(), Arc::clone(&run.book));
-                tokio::spawn(nearby::dial(name.clone(), addrs, book, f.turn, out.clone()));
+                let (spot, book) = (f.spot.clone(), Arc::clone(&run.book));
+                tokio::spawn(nearby::dial(name.clone(), spot, book, f.turn, out.clone()));
             }
         }
     }
