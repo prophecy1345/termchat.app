@@ -6,8 +6,8 @@ name: Pages
 on:
   push:
     branches: [main]
-    # The site also builds from CHANGELOG.md and the docs (guide, threat model).
-    paths: ["site/**", "docs/**", "CHANGELOG.md", ".github/workflows/pages.yml"]
+    # The site also builds from CHANGELOG.md, the docs (guide, threat model) and engine themes.
+    paths: ["site/**", "docs/**", "CHANGELOG.md", "crates/engine/src/themes.rs", ".github/workflows/pages.yml"]
   # A release made public gives its changelog entry and RSS item a date.
   release:
     types: [published]
@@ -49,6 +49,7 @@ jobs:
       - id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - run: npm ci --ignore-scripts
+      - run: npm test
       - run: npm run build
         env:
           SITE_BASE: ${{ steps.pages.outputs.base_path }}
