@@ -1,6 +1,6 @@
 # ADR-091: nearby, without the internet (Android, first slice)
 
-Status: **accepted** by the owner 2026-12-22 (questions 1–4 as proposed; checked on his phones with Android 17). The engine is done, the Android app is the next step. Русская версия: [091-nearby-without-internet.ru.md](091-nearby-without-internet.ru.md). PLAN H1. Builds on [ADR-023](023-anonymous-queues.md) (queues), [ADR-020](020-send-retry.md) (resending), [ADR-030](030-keys-by-someones-word.md) (a repeated envelope), [ADR-012](012-push.md) ("stay connected").
+Status: **accepted** by the owner 2026-12-22 (questions 1–4 as proposed; checked on his phones with Android 17). The engine and the Android app are done; two real phones are next. Русская версия: [091-nearby-without-internet.ru.md](091-nearby-without-internet.ru.md). PLAN H1. Builds on [ADR-023](023-anonymous-queues.md) (queues), [ADR-020](020-send-retry.md) (resending), [ADR-030](030-keys-by-someones-word.md) (a repeated envelope), [ADR-012](012-push.md) ("stay connected").
 
 ## Context
 

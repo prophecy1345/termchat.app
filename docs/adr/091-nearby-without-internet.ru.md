@@ -1,6 +1,6 @@
 # ADR-091: рядом, без интернета (Android, первый срез)
 
-Статус: **принято** владельцем 2026-12-22 (вопросы 1–4 как предложено; проверка на его телефонах с Android 17). Движок готов, приложение Android следующим шагом. English version: [091-nearby-without-internet.md](091-nearby-without-internet.md). PLAN H1. Опирается на [ADR-023](023-anonymous-queues.ru.md) (очереди), [ADR-020](020-send-retry.ru.md) (повтор отправки), [ADR-030](030-keys-by-someones-word.ru.md) (повтор конверта), [ADR-012](012-push.ru.md) («stay connected»).
+Статус: **принято** владельцем 2026-12-22 (вопросы 1–4 как предложено; проверка на его телефонах с Android 17). Движок и приложение Android готовы; дальше два настоящих телефона. English version: [091-nearby-without-internet.md](091-nearby-without-internet.md). PLAN H1. Опирается на [ADR-023](023-anonymous-queues.ru.md) (очереди), [ADR-020](020-send-retry.ru.md) (повтор отправки), [ADR-030](030-keys-by-someones-word.ru.md) (повтор конверта), [ADR-012](012-push.ru.md) («stay connected»).
 
 ## Контекст
 

@@ -323,6 +323,22 @@ that shows when someone was active, for as long as Prometheus keeps it.
   written without one have no such password. No help if the disk was copied
   before. The code is open, so an adversary knows about the feature. Destroying
   data after a seizure can be a crime and can increase the pressure.
+- **Nearby, without the relay (ADR-091).** Off by default, on Android. Two
+  contacts' phones on one local network exchange the same end-to-end encrypted
+  envelopes inside TLS 1.3, each accepting only the key the other gave it
+  inside Olm. The relay learns nothing of a message confirmed that way. The
+  local network learns more: anyone on it sees that the phone has termchat.app
+  with nearby on, its address and the time; whoever runs the network or
+  listens to an open one sees that two phones know each other, when they talk
+  and how much. The tags a phone shows are random and change daily, so within
+  one day a listener in two places can recognise it. Whoever repeats an
+  overheard tag sees that pair's random TLS key before being refused, and can
+  recognise the pair by it on another day. Someone in the middle can cut the
+  link, not read, forge or confirm anything. A contact learns that you turned
+  nearby on and that you are near. It goes past Tor and gives an icon disguise
+  away on that network. Incognito contacts are left out, or one phone would
+  tie two identities together. An unlocked phone also gives up these keys and
+  tags; backups hold none of them.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

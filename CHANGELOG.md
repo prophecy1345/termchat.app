@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.91.0
+
+- **Nearby, without the internet** (Android, ADR-091). Two contacts on the
+  same Wi-Fi, or on the hotspot of one of the phones, write to each other
+  from phone to phone. The relay hears nothing of what the other phone has
+  confirmed. Off by default: Settings, Security, Nearby, on both phones.
+  Texts between two people for now; documents and groups wait for the relay.
+  Others on that Wi-Fi can see that the phone has termchat.app.
+
 ## 0.90.1
 
 Fixes from the third review of 2026-12-21, now closed; the report is in

@@ -50,6 +50,21 @@ Messages arrive while the app is open. For new messages while it is closed, pick
 
 **New messages** turns the notification on or off. It always says just "termchat.app: New message", with no name and no text, because Android keeps a history of notifications outside the app. **Notification sound** opens Android's settings for the messages channel, where you choose the sound; the app stores no path, so there is nothing to put in a backup. Android keeps the choice when the channel is created again at startup.
 
+## Nearby, without the internet
+
+Two contacts on the same Wi-Fi can write to each other from phone to phone, with no relay and no internet. It is off by default: **Settings → Security → Nearby**, on both phones.
+
+- You must be contacts already, and both apps must have had internet once after Nearby was turned on, to give each other the keys for it. That takes about a minute.
+- **NEARBY** under the name in a chat means the two phones talk directly now. What you write goes that way first; the relay hears nothing of a message the other phone has confirmed.
+- With no Wi-Fi around, turn on the hotspot of one phone and join it with the other. It needs no mobile data. Whether a hotspot works in airplane mode depends on the phone.
+- Texts, edits, deletes and reactions in a chat between two people go nearby. Documents, groups, incognito contacts and linked devices wait for the relay.
+- If you sent a document that may still be waiting on the relay, newer messages to that contact wait for the internet too, so that nothing is lost.
+- It works while the app is open and unlocked, or with **Stay connected in the background**.
+
+Everyone on that Wi-Fi can see that your phone has termchat.app, and whoever runs or listens to the network can see that your two phones talk. They cannot read or change anything. Nearby goes directly, not through Tor. Leave it off where being found is a danger.
+
+Android 17 asks for access to nearby devices when you turn it on. termchat.app never asks for your location.
+
 ## Privacy on the phone
 
 - The app's screen cannot be captured: screenshots and the recent-apps preview stay blank.
