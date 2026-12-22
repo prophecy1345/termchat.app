@@ -6963,6 +6963,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "ring",
  "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",

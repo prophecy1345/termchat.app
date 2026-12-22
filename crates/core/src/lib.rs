@@ -98,6 +98,8 @@ pub struct Received {
     /// key Olm and the contact request vouch for.
     pub sender: Ed25519Key,
     pub body: Body,
+    /// Its number in the session (ADR-091).
+    pub seq: u64,
     /// Messages known to be missing in this session (dropped or not yet arrived).
     pub missed: u64,
     /// ADR-030 amendment 1: messages of this session that came, authentic,
@@ -397,6 +399,7 @@ impl Client {
                 if unreadable {
                     s.received.unreadable += 1;
                 }
+                let seq = inner.seq;
                 let missed = s.received.missed();
                 let unreadable = s.received.unreadable;
                 remember_nickname(c, &inner.body);
@@ -406,6 +409,7 @@ impl Client {
                 return Ok(Received {
                     sender,
                     body: inner.body,
+                    seq,
                     missed,
                     unreadable,
                     new_session: false,
@@ -510,6 +514,7 @@ impl Client {
         }
         Ok(Received {
             sender,
+            seq: inner.seq,
             body: inner.body,
             missed,
             unreadable: 0,
@@ -968,6 +973,33 @@ impl Client {
             .to_bytes())
     }
 
+    /// ADR-091: the session and number of the last message to `contact`.
+    pub fn last_sent(&self, contact: &Ed25519Key) -> Option<([u8; 16], u64)> {
+        let s = self.contacts.get(contact)?.sessions.last()?;
+        Some((session_name(&s.session), s.sent))
+    }
+
+    /// ADR-091: what of `contact`'s messages this side has read.
+    pub fn progress(&self, contact: &Ed25519Key) -> Vec<proto::NearHave> {
+        let sessions = self.contacts.get(contact).map_or(&[][..], |c| &c.sessions);
+        let have = |s: &SessionState| proto::NearHave {
+            session: session_name(&s.session),
+            last: s.received.last,
+            settled: s.received.settled,
+            missing: s.received.missing.iter().copied().collect(),
+        };
+        sessions.iter().map(have).collect()
+    }
+
+    /// ADR-091: message `seq` of `contact`'s active session, the one just
+    /// read, came through the relay, and nothing before it is still there.
+    pub fn settle(&mut self, contact: &Ed25519Key, seq: u64) {
+        let active = (self.contacts.get_mut(contact)).and_then(|c| c.sessions.last_mut());
+        if let Some(s) = active {
+            s.received.settled = s.received.settled.max(seq.min(s.received.last));
+        }
+    }
+
     pub fn has_session(&self, contact: &Ed25519Key) -> bool {
         self.contacts
             .get(contact)
@@ -1079,6 +1111,17 @@ struct SeqTracker {
     /// ADR-030 amendment 1: numbers that came but could not be read.
     #[serde(default)]
     unreadable: u64,
+    /// ADR-091: the highest number that came through the relay.
+    #[serde(default)]
+    settled: u64,
+}
+
+/// ADR-091: a session's name between its two sides.
+fn session_name(s: &Session) -> [u8; 16] {
+    let full = sha512(s.session_id().as_bytes());
+    let mut name = [0; 16];
+    name.copy_from_slice(&full[..16]);
+    name
 }
 
 impl SeqTracker {

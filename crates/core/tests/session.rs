@@ -548,3 +548,39 @@ fn medium_body_bytes_splits_the_buckets() {
     }
     assert!((6 * 1024..16 * 1024).contains(&MEDIUM_BODY_BYTES));
 }
+
+/// ADR-091: both sides name a session alike, and its reader can say what
+/// came, what did not, and how far the relay got; also after a restart.
+#[test]
+fn progress_says_what_came_and_by_which_path() {
+    let (mut alice, mut bob) = pair();
+    let (a, b) = (ed(&alice), ed(&bob));
+    assert!(bob.progress(&a).is_empty() && bob.last_sent(&a).is_none());
+    let sent: Vec<_> = (0..5)
+        .map(|_| alice.encrypt(&b, text("x")).unwrap())
+        .collect();
+    let (session, last) = alice.last_sent(&b).unwrap();
+    assert_eq!(last, 5);
+    for n in [0, 3] {
+        let got = bob.decrypt(Some(&a), &sent[n]).unwrap();
+        assert_eq!(got.seq, n as u64 + 1);
+    }
+    let have = |c: &Client| {
+        let p = c.progress(&a).remove(0);
+        assert_eq!(p.session, session);
+        (p.last, p.settled, p.missing)
+    };
+    assert_eq!(have(&bob), (4, 0, vec![2, 3]));
+    bob.settle(&a, 1);
+    assert_eq!(have(&bob), (4, 1, vec![2, 3]));
+    bob.settle(&a, 9);
+    assert_eq!(have(&bob).1, 4, "never past what was read");
+    bob.settle(&a, 2);
+    bob.decrypt(Some(&a), &sent[1]).unwrap();
+    assert_eq!(have(&bob), (4, 4, vec![3]));
+    let back = Client::import(&bob.export().unwrap()).unwrap();
+    assert_eq!(have(&back), (4, 4, vec![3]));
+    // An unknown contact has nothing and changes nothing.
+    bob.settle(&[9; 32], 1);
+    assert!(bob.progress(&[9; 32]).is_empty());
+}

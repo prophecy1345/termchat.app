@@ -49,6 +49,78 @@ pub struct Undeleted {
     pub at: u64,
 }
 
+/// ADR-091: what we gave one contact to find us nearby.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NearOurs {
+    /// Our TLS key for them, PKCS#8 in base64: no `Debug`, erased on drop.
+    pub secret: String,
+    pub key: [u8; 32],
+    /// The tags we show them, one a day from this UTC day on.
+    pub first_day: u32,
+    pub tags: Vec<proto::NearTag>,
+}
+
+impl Drop for NearOurs {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+/// ADR-091: what a contact gave us to know them nearby.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NearTheirs {
+    pub key: [u8; 32],
+    pub first_day: u32,
+    pub tags: Vec<proto::NearTag>,
+}
+
+/// ADR-091: a sent envelope, kept until the contact has it nearby or the
+/// relay had its time to deliver it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Kept {
+    pub at: u64,
+    pub client_id: u64,
+    /// Its Olm session and number there; `None` for a copy to a linked
+    /// device, which goes through the relay alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<([u8; 16], u64)>,
+    /// Where such a copy goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addr: Option<Addr>,
+    /// The envelope as on the wire, in base64.
+    pub envelope: String,
+    /// The relay has it, or refused it for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relayed: bool,
+    /// When it was made, in this run.
+    #[serde(skip)]
+    pub since: Option<std::time::Instant>,
+}
+
+/// ADR-091: nearby, for one contact.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Near {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ours: Option<NearOurs>,
+    /// They have not heard `ours`, or that it is gone, since it changed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub owed: bool,
+    /// When it goes if nothing else does (as ADR-068: no burst over all queues).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<NearTheirs>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
+}
+
+impl Near {
+    pub fn is_empty(&self) -> bool {
+        self.ours.is_none() && self.theirs.is_none() && !self.owed && self.kept.is_empty()
+    }
+}
+
 /// Where to write to someone (ADR-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Addr {
@@ -73,6 +145,10 @@ pub struct Data {
     /// relay's repeat after a lost ack is acked in silence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_envelopes: Vec<[u8; 16]>,
+    /// ADR-091: the random tags that fill our hellos on this UTC day. The
+    /// same all day, or repeats would show which of them are contacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_filler: Option<(u32, Vec<proto::NearTag>)>,
     /// ADR-045: introductions in flight, whatever our part in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intros: Vec<Intro>,
@@ -1670,6 +1746,9 @@ pub struct Contact {
     /// ADR-068: "Notify during do not disturb", ours alone, never sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnd_notify: bool,
+    /// ADR-091: keys, tags and waiting envelopes for nearby.
+    #[serde(default, skip_serializing_if = "Near::is_empty")]
+    pub near: Near,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -2293,7 +2372,10 @@ impl Data {
             c.acks_due.clear();
             c.unreadable = 0;
             c.queue_lost_at = None;
+            // ADR-091: this phone's keys, tags and envelopes.
+            c.near = Near::default();
         }
+        self.near_filler = None;
         for g in &mut self.groups {
             g.messages.clear();
             g.unread = 0;
@@ -2784,7 +2866,17 @@ impl Data {
             }
             g.clear_colliding_reactions();
         }
-        let contacts = data.contacts.iter_mut().flat_map(|c| &mut c.messages);
+        let contacts = data.contacts.iter_mut().flat_map(|c| {
+            // ADR-091: a kept envelope goes on by itself.
+            let kept: BTreeSet<u64> = (c.near.kept.iter().filter(|k| !k.relayed))
+                .map(|k| k.client_id)
+                .collect();
+            let goes_on = move |m: &&mut Msg| match m.status {
+                Status::Sending(id) => !kept.contains(&id),
+                _ => true,
+            };
+            c.messages.iter_mut().filter(goes_on)
+        });
         let groups = data.groups.iter_mut().flat_map(|g| &mut g.messages);
         for m in contacts.chain(groups) {
             if matches!(m.status, Status::Sending(_)) {

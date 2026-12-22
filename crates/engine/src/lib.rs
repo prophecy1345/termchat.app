@@ -9,6 +9,7 @@ pub mod emoji;
 pub mod engine;
 pub mod icons;
 pub mod markdown;
+mod nearby;
 pub mod notify;
 pub mod password;
 pub mod picture;

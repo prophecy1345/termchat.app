@@ -982,6 +982,7 @@ mod tests {
                 heartbeats: BTreeMap::new(),
                 version: None,
                 tor: false,
+                handed: BTreeSet::new(),
                 forward: tokio::spawn(async {}).abort_handle(),
             },
         );

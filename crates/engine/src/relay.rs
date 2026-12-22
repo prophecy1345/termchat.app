@@ -43,6 +43,8 @@ pub enum Event {
     Frame(ServerFrame),
     /// The relay's version, sent before `Connected` if it said one (ADR-010).
     RelayVersion(String),
+    /// ADR-091: a contact nearby has something for us; from no relay.
+    Nearby,
 }
 
 /// How to reach the relay.

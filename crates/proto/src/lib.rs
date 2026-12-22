@@ -348,6 +348,93 @@ impl ServerFrame {
     }
 }
 
+/// ADR-091: what one side presents to a contact nearby on one day.
+pub type NearTag = [u8; 16];
+/// Tags in one `Body::Near`.
+pub const MAX_NEAR_TAGS: usize = 48;
+/// Tags in the first bytes of a nearby connection, random filler included.
+pub const NEAR_HELLO_TAGS: usize = 64;
+/// A nearby connection's first bytes: a version, then the tags.
+pub const NEAR_HELLO_BYTES: usize = 1 + NEAR_HELLO_TAGS * 16;
+const NEAR_HELLO_VERSION: u8 = 1;
+/// Sessions one side reports, and gaps in one of them.
+const MAX_NEAR_SESSIONS: usize = 5;
+const MAX_NEAR_MISSING: usize = 1000;
+
+/// ADR-091: the bytes before TLS, always the same length.
+pub fn near_hello(tags: &[NearTag; NEAR_HELLO_TAGS]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(NEAR_HELLO_BYTES);
+    out.push(NEAR_HELLO_VERSION);
+    out.extend(tags.iter().flatten());
+    out
+}
+
+pub fn read_near_hello(bytes: &[u8]) -> Result<[NearTag; NEAR_HELLO_TAGS], Error> {
+    let (Some((&NEAR_HELLO_VERSION, tags)), NEAR_HELLO_BYTES) = (bytes.split_first(), bytes.len())
+    else {
+        return Err(Error::Malformed);
+    };
+    let mut out = [[0; 16]; NEAR_HELLO_TAGS];
+    for (to, from) in out.iter_mut().zip(tags.as_chunks().0) {
+        *to = *from;
+    }
+    Ok(out)
+}
+
+/// ADR-091: how much of one Olm session its reader has, by `seq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NearHave {
+    /// The session's name, a digest both sides can compute.
+    pub session: [u8; 16],
+    /// The highest `seq` read.
+    pub last: u64,
+    /// The highest that came through the relay, which keeps the order: what
+    /// is missing below it is not on its way there any more.
+    pub settled: u64,
+    /// Numbers up to `last` that did not come, ascending.
+    #[serde(deserialize_with = "missing_bounded")]
+    pub missing: Vec<u64>,
+}
+
+/// ADR-091: frames inside TLS between two contacts nearby.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NearFrame {
+    /// Everything this side has saved; sent first, and after what comes.
+    Have(#[serde(deserialize_with = "haves_bounded")] Vec<NearHave>),
+    Envelope(Envelope),
+    /// Nothing to say, still here.
+    Ping,
+}
+
+impl NearFrame {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).unwrap_or_default()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let frame: Self = decode_exact(bytes)?;
+        match &frame {
+            Self::Have(all) => {
+                let wrong = |h: &NearHave| {
+                    let rising = h.missing.windows(2).all(|w| w[0] < w[1]);
+                    let ends = h.missing.first().is_none_or(|m| *m > 0)
+                        && h.missing.last().is_none_or(|m| *m < h.last);
+                    h.settled > h.last || !rising || !ends
+                };
+                if all.iter().any(wrong) {
+                    return Err(Error::Malformed);
+                }
+            }
+            Self::Envelope(envelope) => envelope.check()?,
+            Self::Ping => {}
+        }
+        Ok(frame)
+    }
+}
+
 /// Self-certifying identity: the Ed25519 key signs the Curve25519 key
 /// (`"termchat-id-v1" || curve25519`). Sent in invites and contact requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -970,6 +1057,16 @@ pub enum Body {
         #[serde(deserialize_with = "proofs_bounded")]
         proofs: Vec<Identity>,
     },
+    /// ADR-091: how to find and check each other on a local network, from one
+    /// contact's primary device to the other's. No tags: nearby is off.
+    Near {
+        /// The Ed25519 key of our TLS side for this contact alone.
+        tls_key: [u8; 32],
+        /// The UTC day of the first tag, one tag a day.
+        first_day: u32,
+        #[serde(deserialize_with = "tags_bounded")]
+        tags: Vec<NearTag>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1002,7 +1099,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 67;
+const KNOWN_KINDS: u32 = 68;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1026,6 +1123,8 @@ pub const GROUP_JOIN_LEVEL: u16 = 22;
 pub const GROUP_DEVICES_LEVEL: u16 = 23;
 /// ADR-084: the level from which members prove their roster key.
 pub const ROSTER_PROOF_LEVEL: u16 = 24;
+/// ADR-091: the level from which a contact takes `Near`.
+pub const NEAR_LEVEL: u16 = 25;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1185,8 +1284,8 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077),
 /// 22 = joining a group with a one-time code (ADR-078), 23 = a code
 /// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
-/// prove their key (ADR-084).
-pub const UNDERSTANDS: u16 = ROSTER_PROOF_LEVEL;
+/// prove their key (ADR-084), 25 = nearby without the internet (ADR-091).
+pub const UNDERSTANDS: u16 = NEAR_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1846,6 +1945,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::GroupJoinResult { .. }
             | Body::GroupMemberDevices { .. }
             | Body::GroupDeviceGrant { .. }
+            // ADR-091: keys and tags are for one contact.
+            | Body::Near { .. }
     )
 }
 
@@ -1877,6 +1978,19 @@ fn channels_bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
     bounded::<D, T, MAX_GROUP_CHANNEL_ENTRIES>(d)
+}
+
+/// ADR-091: as `channels_bounded`, for the nearby lists.
+fn tags_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NearTag>, D::Error> {
+    bounded::<D, NearTag, MAX_NEAR_TAGS>(d)
+}
+
+fn missing_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Error> {
+    bounded::<D, u64, MAX_NEAR_MISSING>(d)
+}
+
+fn haves_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NearHave>, D::Error> {
+    bounded::<D, NearHave, MAX_NEAR_SESSIONS>(d)
 }
 
 /// ADR-074 I16: as `channels_bounded`, for a channel's speakers.
@@ -2243,6 +2357,13 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             list.check()
         }
+        Body::Near { tags, .. } => {
+            let doubled = (tags.iter().enumerate()).any(|(i, t)| tags[..i].contains(t));
+            match tags.len() > MAX_NEAR_TAGS || doubled {
+                true => Err(Error::Malformed),
+                false => Ok(()),
+            }
+        }
         Body::GroupDeviceGrant {
             group,
             device,
@@ -2596,6 +2717,13 @@ mod tests {
         assert_eq!(raw[head.len()], 65);
         let raw = postcard::to_allocvec(&with(proofs(2))).unwrap();
         assert_eq!(raw[head.len()], 66);
+        let near = Body::Near {
+            tls_key: [3; 32],
+            first_day: 1,
+            tags: Vec::new(),
+        };
+        let raw = postcard::to_allocvec(&with(near)).unwrap();
+        assert_eq!(raw[head.len()], 67);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3452,6 +3580,95 @@ mod tests {
             assert!(with(bad.clone()).to_padded().is_err());
             assert!(group_with(bad).to_padded().is_err());
         }
+    }
+
+    /// ADR-091: keys and tags go to one contact, bounded, no tag twice.
+    #[test]
+    fn near_roundtrips_and_is_direct_only() {
+        let near = |n: u8| Body::Near {
+            tls_key: [3; 32],
+            first_day: 20_000,
+            tags: (0..n).map(|k| [k; 16]).collect(),
+        };
+        for n in [0, MAX_NEAR_TAGS as u8] {
+            let inner = with(near(n));
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        }
+        let mut doubled = near(2);
+        if let Body::Near { tags, .. } = &mut doubled {
+            tags[1] = tags[0];
+        }
+        for bad in [
+            doubled,
+            near(MAX_NEAR_TAGS as u8 + 1),
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(near(1)),
+            },
+        ] {
+            assert!(with(bad).to_padded().is_err());
+        }
+        assert!(group_with(near(1)).to_padded().is_err());
+    }
+
+    #[test]
+    fn near_hello_has_one_length_and_version() {
+        let mut tags = [[0; 16]; NEAR_HELLO_TAGS];
+        for (i, t) in tags.iter_mut().enumerate() {
+            *t = [i as u8; 16];
+        }
+        let hello = near_hello(&tags);
+        assert_eq!(hello.len(), NEAR_HELLO_BYTES);
+        assert_eq!(read_near_hello(&hello), Ok(tags));
+        assert!(read_near_hello(&hello[1..]).is_err());
+        assert!(read_near_hello(&[&hello[..], &[0]].concat()).is_err());
+        assert!(read_near_hello(&[&[2], &hello[1..]].concat()).is_err());
+        assert!(read_near_hello(&[]).is_err());
+    }
+
+    #[test]
+    fn near_frames_roundtrip_and_are_bounded() {
+        let have = |last, settled, missing: &[u64]| {
+            NearFrame::Have(vec![NearHave {
+                session: [1; 16],
+                last,
+                settled,
+                missing: missing.to_vec(),
+            }])
+        };
+        let envelope = |body| {
+            NearFrame::Envelope(Envelope {
+                version: VERSION,
+                olm_type: 1,
+                body,
+            })
+        };
+        for ok in [
+            have(9, 9, &[1, 8]),
+            NearFrame::Have(Vec::new()),
+            envelope(vec![1; 512]),
+            NearFrame::Ping,
+        ] {
+            assert_eq!(NearFrame::decode(&ok.encode()), Ok(ok));
+        }
+        let many: Vec<u64> = (1..=MAX_NEAR_MISSING as u64 + 1).collect();
+        let NearFrame::Have(one) = have(1, 0, &[]) else {
+            unreachable!()
+        };
+        for bad in [
+            have(9, 10, &[]),
+            have(9, 0, &[0]),
+            have(9, 0, &[9]),
+            have(9, 0, &[3, 3]),
+            have(9, 0, &[4, 3]),
+            have(5000, 0, &many),
+            NearFrame::Have(vec![one[0].clone(); MAX_NEAR_SESSIONS + 1]),
+            envelope(vec![0; MAX_BODY_BYTES + 1]),
+        ] {
+            assert!(NearFrame::decode(&bad.encode()).is_err());
+        }
+        assert!(NearFrame::decode(&vec![0; MAX_FRAME_BYTES + 1]).is_err());
+        assert!(NearFrame::decode(&[3]).is_err());
     }
 
     /// ADR-078, amendment 1: the device bodies are one to one, exact and

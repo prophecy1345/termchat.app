@@ -33,6 +33,8 @@ pub mod event_time;
 mod group;
 #[path = "intro.rs"]
 mod intro;
+#[path = "near.rs"]
+mod near;
 pub use intro::{IntroAnswer, PendingIntro};
 #[path = "large.rs"]
 mod large;
@@ -400,6 +402,8 @@ pub struct Engine {
     retiring: Vec<(Link, Live, Instant, ClientFrame)>,
     /// ADR-090: a deletion that got no answer, going again.
     deletions: deletions::Retries,
+    /// ADR-091: nearby, as it is in this run.
+    near: near::Nearby,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -500,6 +504,8 @@ fn file_row(msgs: &[Msg], id: u32) -> Option<usize> {
 enum Unsaved {
     Link(Link, QueueId, u64),
     Group(proto::GroupId, QueueId, u64),
+    /// ADR-091: what this contact's phone gave us nearby.
+    Near(Ed25519Key),
 }
 
 /// queue, or a contact) and the relay it goes to (ADR-023).
@@ -531,6 +537,8 @@ struct Live {
     version: Option<(u32, u32, u32)>,
     /// Through Tor: a refused queue may be paid for with a puzzle (ADR-056).
     tor: bool,
+    /// ADR-091: kept envelopes given to this connection.
+    handed: BTreeSet<(Ed25519Key, u64)>,
     forward: tokio::task::AbortHandle,
 }
 
@@ -1012,6 +1020,7 @@ fn start(
         heartbeats: BTreeMap::new(),
         version: None,
         tor: data.tor,
+        handed: BTreeSet::new(),
         forward,
     })
 }
@@ -1278,6 +1287,7 @@ impl Engine {
             group_subscribing: BTreeSet::new(),
             retiring: Vec::new(),
             deletions: deletions::Retries::default(),
+            near: near::Nearby::new(settings.nearby),
             events,
             events_tx,
             connected: false,
@@ -2035,13 +2045,18 @@ impl Engine {
         let slot = self.slot_for(key).ok_or(MISSING_PROFILE)?;
         let i = self.index(key).ok_or(MISSING_PROFILE)?;
         let to = self.out_addr(i).cloned().ok_or(NEEDS_INVITE)?;
-        let envelope = self
-            .core_at(slot)
-            .encrypt(key, body)
-            .map_err(|e| e.to_string())?;
+        let keep = self.near_keeps(i, &body);
+        let (envelope, seq) = {
+            let mut core = self.core_at(slot);
+            let envelope = core.encrypt(key, body).map_err(|e| e.to_string())?;
+            (envelope, core.last_sent(key))
+        };
         let next = &mut self.data.contacts[i].next_client_id;
         let client_id = *next;
         *next += 1;
+        if keep && self.near_keep(i, client_id, seq, None, &envelope)? {
+            return Ok(client_id);
+        }
         let frame = ClientFrame::Send {
             client_id,
             send_id: to.send_id,
@@ -2195,6 +2210,10 @@ impl Engine {
                 Err(e) => return self.note(e),
             }
         }
+        // ADR-091: our keys and tags for nearby, or that it is off.
+        if let Err(e) = self.near_tell(i) {
+            return self.note(e);
+        }
         // ADR-068: a changed status rides with whatever else goes now.
         let c = &self.data.contacts[i];
         let busy = !c.receipts.delivered.is_empty()
@@ -2321,6 +2340,9 @@ impl Engine {
         (link, ev): RelayEvent,
         observe: &mut dyn FnMut(Ed25519Key, &str),
     ) {
+        if ev == Event::Nearby {
+            return self.near_events(observe);
+        }
         if self.deletion_event(&link, &ev) {
             return;
         }
@@ -2405,6 +2427,10 @@ impl Engine {
                         }
                         self.resume_large(i);
                     }
+                    // ADR-091: a linked device's copy may go here, too.
+                    if let Some(i) = contact {
+                        self.near_relay(i);
+                    }
                 }
                 if let Some(g) = self.group_of_link(&link) {
                     self.group_connected(g);
@@ -2424,6 +2450,8 @@ impl Engine {
                 }
             }
             Event::Frame(frame) => self.on_frame(&link, frame, observe),
+            // Handled above.
+            Event::Nearby => {}
         }
     }
 
@@ -2570,18 +2598,8 @@ impl Engine {
                 }
             }
             ServerFrame::Accepted { client_id } => {
-                self.chunks.remove(&client_id);
-                if let Some((key, id, index)) = self.parts_out.remove(&client_id) {
-                    self.part_accepted(&key, id, index);
-                }
-                if let Some((key, id)) = self.acks_out.remove(&client_id) {
-                    self.ack_accepted(&key, id);
-                }
-                if let Some((key, sent)) = self.status_out.remove(&client_id) {
-                    self.status_accepted(&key, sent);
-                }
-                self.set_status(client_id, Status::Sent);
-                self.goodbye_done(Some(client_id));
+                self.near_relayed(client_id);
+                self.accepted(client_id);
             }
             ServerFrame::Error {
                 client_id: Some(id),
@@ -2593,6 +2611,7 @@ impl Engine {
                 self.parts_out.remove(&id);
                 self.acks_out.remove(&id);
                 self.status_out.remove(&id);
+                self.near_relayed(id);
                 if let Some((key, file)) = self.chunks.remove(&id) {
                     self.file_failed(&key, file, why(code));
                 }
@@ -2654,6 +2673,23 @@ impl Engine {
             // The link solves it (ADR-056).
             ServerFrame::Puzzle { .. } => {}
         }
+    }
+
+    /// The relay has envelope `client_id`, or its contact took it nearby.
+    fn accepted(&mut self, client_id: u64) {
+        self.chunks.remove(&client_id);
+        if let Some((key, id, index)) = self.parts_out.remove(&client_id) {
+            self.part_accepted(&key, id, index);
+        }
+        if let Some((key, id)) = self.acks_out.remove(&client_id) {
+            self.ack_accepted(&key, id);
+        }
+        if let Some((key, sent)) = self.status_out.remove(&client_id) {
+            self.status_accepted(&key, sent);
+        }
+        self.near_told(client_id);
+        self.set_status(client_id, Status::Sent);
+        self.goodbye_done(Some(client_id));
     }
 
     /// A queue the relay made for `who`.
@@ -2800,6 +2836,7 @@ impl Engine {
     /// Erases the device; `note` goes on the first-run screen.
     pub fn finish_wipe(&mut self, note: &str) {
         self.leaving = None;
+        self.nearby_stop();
         self.delete_device_key();
         let happened = match data::wipe(&self.path) {
             Ok(()) => {
@@ -2902,6 +2939,7 @@ impl Engine {
                         self.group_send(g, ClientFrame::Ack { recv_id, relay_id });
                     }
                 }
+                Unsaved::Near(key) => self.near_have(&key),
             }
         }
     }
@@ -2969,6 +3007,10 @@ impl Engine {
         let mut got = match result {
             Ok(got) => {
                 self.restarts.extend(self.restart_of(&got));
+                // ADR-091: the relay keeps the order of the contact's queue.
+                if let Some(k) = via.filter(|_| !self.near.receiving) {
+                    self.core_at(slot).settle(&k, got.seq);
+                }
                 let seen = &mut self.data.read_envelopes;
                 if seen.len() >= READ_ENVELOPES {
                     seen.remove(0);
@@ -3035,6 +3077,8 @@ impl Engine {
                     | Body::FileAck { .. }
                     | Body::FileStop { .. }
                     | Body::FilePart { .. }
+                    // ADR-091: nearby is between primary devices.
+                    | Body::Near { .. }
             ) {
                 return self.persist();
             }
@@ -3291,6 +3335,16 @@ impl Engine {
                 read,
             } => {
                 self.take_receipt(i, &messages, &files, read);
+                return self.persist();
+            }
+            Body::Near {
+                tls_key,
+                first_day,
+                tags,
+            } => {
+                if !got.request {
+                    self.near_heard(i, tls_key, first_day, tags);
+                }
                 return self.persist();
             }
             // ADR-025: a kind from a newer client; its `seq` counted.
@@ -3723,6 +3777,7 @@ impl Engine {
         let t = Instant::now();
         self.retiring.retain(|(_, _, until, _)| *until > t);
         self.retry_deletions();
+        self.near_tick();
         let before = self.happened.len();
         self.finish_ai();
         self.quiet_muted(before);
@@ -4823,7 +4878,7 @@ impl Engine {
             let Some(m) = c.messages.iter().position(queued) else {
                 continue;
             };
-            if c.blocked || c.left || !self.has_session(&key) {
+            if c.blocked || c.left || !self.has_session(&key) || self.near_waits(i) {
                 continue;
             }
             // Audit 2026-12-20, finding 5: the timer it was queued with.

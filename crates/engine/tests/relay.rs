@@ -80,7 +80,8 @@ impl Peer {
                 Event::Frame(ServerFrame::KeyCount { .. } | ServerFrame::Subscribed { .. })
                 | Event::Connected
                 | Event::RelayVersion(_)
-                | Event::Disconnected => {}
+                | Event::Disconnected
+                | Event::Nearby => {}
                 Event::Frame(f) => return f,
             }
         }

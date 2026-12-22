@@ -999,6 +999,13 @@ impl Engine {
             let next = &mut self.data.contacts[i].next_client_id;
             let client_id = *next;
             *next += 1;
+            // ADR-091: the message may not go to the relay at all, so the
+            // copy is kept until the relay has it.
+            if self.near_keeps(i, &body)
+                && self.near_keep(i, client_id, None, Some(addr.clone()), &envelope)?
+            {
+                continue;
+            }
             let frame = ClientFrame::Send {
                 client_id,
                 send_id: addr.send_id,

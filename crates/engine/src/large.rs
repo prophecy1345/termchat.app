@@ -313,6 +313,9 @@ impl Engine {
             let Some(m) = self.data.contacts[i].messages.iter().position(wanted) else {
                 continue;
             };
+            if self.near_waits(i) {
+                continue;
+            }
             let relay = self.out_addr(i).map(|a| a.relay_url.clone());
             let version = relay
                 .and_then(|r| self.live(&key, &r))

@@ -46,6 +46,9 @@ pub struct Settings {
     /// Rule 18: AI contacts leave no trace in the interface until this is on
     /// or one already exists; off by default.
     pub ai_contacts: bool,
+    /// ADR-091: exchange messages with contacts on the same local network
+    /// without the relay; off by default.
+    pub nearby: bool,
 }
 
 /// The lock times a user can pick, in minutes; no "never" (ADR-021).
@@ -70,6 +73,7 @@ impl Default for Settings {
             read_receipts: false,
             status: false,
             ai_contacts: false,
+            nearby: false,
         }
     }
 }
