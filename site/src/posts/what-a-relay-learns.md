@@ -1,9 +1,8 @@
 ---
 title: "What an end-to-end encrypted chat still tells the server"
 description: "I run a relay for an encrypted messenger. Here is the whole database row it keeps for a queue, and what I could still work out from it, from connections and from a clock."
-date: 2026-12-23T09:46:00Z
+date: 2026-12-23T09:52:00Z
 lang: en
-draft: true
 ---
 
 I run a server that passes encrypted messages between people. If someone carries it out of the data centre tonight, this is the table they will want to see first. The comments are mine, the columns are [the real ones](https://github.com/prophecy1345/termchat.app/blob/v0.92.0/crates/relay/src/db.rs#L30-L43):
