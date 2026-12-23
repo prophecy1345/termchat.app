@@ -263,6 +263,32 @@ A packet, integers little-endian:
 - No answer: again after 2, 5 and 15 minutes, then every hour for a day, then
   once the contact is heard. At most 360 s of air in an hour.
 
+### In a file carried by hand (ADR-097)
+
+With the setting on, everything a contact has not confirmed can be written to
+one file, oldest first. The engine makes and reads the bytes; the app reads and
+writes the file. Integers little-endian:
+
+```
+"termchat-pack", version: u8 = 1, count: u16, then count × (length: u32, Envelope)
+```
+
+- 1 to 256 envelopes and at most 1 MiB, nothing after the last one. A file is
+  read whole or not at all.
+- Only `olm_type` 1: the first messages of a session carry the sender's key.
+  Older ones of that kind are left out; if the newest is one, no file is made.
+- The file names nobody. Its own name is random: 8 hex digits and `.pack`.
+- `Carry { have }` (level 27, section 7) goes with the rest if what the sender
+  read has changed since they last said so. What it covers is delivered and does
+  not go to the relay.
+- The reader tries the 8 newest envelopes it has not read before with each
+  contact. The first contact that opens one is the sender, and the rest are
+  tried with that contact only.
+- That happens on copies of the sessions. If numbers above `settled` are
+  missing, the person is asked before anything is read: they may still be on
+  the relay, and Olm keeps few skipped keys.
+- Repeats are dropped by digest; the last 1024 are remembered.
+
 ## 6. Envelope
 
 ```
@@ -321,6 +347,10 @@ day from `first_day`, at most 48. No tags: nearby is off.
 `Lora { on: bool, have: Vec<NearHave> }` (ADR-095, `Understands` level 26) goes
 one to one between primary devices: whether the sender's LoRa radio is on, and
 what they read (section 5).
+
+`Carry { have: Vec<NearHave> }` (ADR-097, `Understands` level 27) goes one to
+one between primary devices: what the sender read, for a file carried by hand
+(section 5).
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 

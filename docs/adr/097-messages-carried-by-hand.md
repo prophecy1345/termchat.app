@@ -1,6 +1,6 @@
 # ADR-097: messages carried by hand
 
-Status: **accepted 2026-12-23** (owner: all five questions as proposed). Русская версия: [097-messages-carried-by-hand.ru.md](097-messages-carried-by-hand.ru.md). PLAN H8. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes, `have`) and [ADR-095](095-lora-through-meshtastic.md) (trying the sessions, no first messages of a session).
+Status: **accepted and implemented** 2026-12-23, for 0.94.0 (owner: all five questions as proposed). Checked between the terminal, the desktop app and an Android emulator, with an external disk and FAT32 and exFAT images; a real phone with a stick is still to be tried. Review: [2026-12-23c](../security/review-2026-12-23c.md). Русская версия: [097-messages-carried-by-hand.ru.md](097-messages-carried-by-hand.ru.md). PLAN H8. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes, `have`) and [ADR-095](095-lora-through-meshtastic.md) (trying the sessions, no first messages of a session).
 
 ## Context
 
@@ -49,6 +49,8 @@ A message stays "waiting" after it was saved to a file. Writing a file proves no
 ### 4. No first messages of a session
 
 As in ADR-095: they carry the sender's permanent key in the open, and a stick can be found. If the session is that new, the app says that both must write to each other over the relay first, and writes no file.
+
+Clarified while building: what decides is the newest envelope. A session starts with such messages and leaves them behind once the contact has answered. Older ones of that kind that are still kept are left out of the file, they went by the relay; what the contact lacks of them shows as a gap (section 5).
 
 ### 5. Opening
 
