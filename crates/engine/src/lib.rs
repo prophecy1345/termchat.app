@@ -3,11 +3,14 @@
 //! app are shells over this crate.
 
 pub mod ai;
+#[cfg(not(target_os = "android"))]
+pub mod board;
 pub mod contact_icons;
 pub mod data;
 pub mod emoji;
 pub mod engine;
 pub mod icons;
+pub mod lora;
 pub mod markdown;
 #[cfg(not(target_os = "android"))]
 mod mdns;

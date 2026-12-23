@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 const PASSWORD: &str = "correct horse battery staple violin";
 
-struct Net {
+pub(in crate::engine) struct Net {
     url: String,
     metrics: SocketAddr,
     up: watch::Sender<bool>,
@@ -19,7 +19,7 @@ struct Net {
 }
 
 impl Net {
-    async fn new(label: &str) -> Self {
+    pub(in crate::engine) async fn new(label: &str) -> Self {
         let bind = || TcpListener::bind("127.0.0.1:0");
         let (relay, metrics, gate) = (
             bind().await.unwrap(),
@@ -73,7 +73,7 @@ impl Net {
         }
     }
 
-    fn engine(&self, name: &str) -> Box<Engine> {
+    pub(in crate::engine) fn engine(&self, name: &str) -> Box<Engine> {
         let setup = Setup {
             relay_url: &self.url,
             onion_url: None,
@@ -85,7 +85,7 @@ impl Net {
     }
 
     /// The app again after a restart, nearby on as its settings say.
-    fn restart(&self, name: &str) -> Box<Engine> {
+    pub(in crate::engine) fn restart(&self, name: &str) -> Box<Engine> {
         let state = self.dir.join(name);
         let Ok(Unlocked::Open(mut e)) = Engine::unlock(&state, PASSWORD.as_bytes()) else {
             panic!("{name} does not open");
@@ -94,11 +94,11 @@ impl Net {
         e
     }
 
-    fn off(&self) {
+    pub(in crate::engine) fn off(&self) {
         self.up.send(false).unwrap();
     }
 
-    fn on(&self, e: &[Box<Engine>]) {
+    pub(in crate::engine) fn on(&self, e: &[Box<Engine>]) {
         self.up.send(true).unwrap();
         e.iter()
             .flat_map(|x| x.links.values())
@@ -106,7 +106,7 @@ impl Net {
     }
 
     /// Envelopes the relay ever took.
-    async fn envelopes(&self) -> u64 {
+    pub(in crate::engine) async fn envelopes(&self) -> u64 {
         let mut s = TcpStream::connect(self.metrics).await.unwrap();
         let ask = b"GET /metrics HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n";
         s.write_all(ask).await.unwrap();
@@ -125,7 +125,7 @@ impl Drop for Net {
     }
 }
 
-fn turn(e: &mut [Box<Engine>]) {
+pub(in crate::engine) fn turn(e: &mut [Box<Engine>]) {
     for x in e.iter_mut() {
         while let Ok(ev) = x.events.try_recv() {
             x.on_relay(ev);
@@ -135,7 +135,10 @@ fn turn(e: &mut [Box<Engine>]) {
 }
 
 #[track_caller]
-fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) -> impl Future<Output = ()> {
+pub(in crate::engine) fn pump(
+    e: &mut [Box<Engine>],
+    done: impl Fn(&[Box<Engine>]) -> bool,
+) -> impl Future<Output = ()> {
     let step = Location::caller();
     async move {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -147,25 +150,25 @@ fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) -> impl Fu
     }
 }
 
-async fn settle(e: &mut [Box<Engine>]) {
+pub(in crate::engine) async fn settle(e: &mut [Box<Engine>]) {
     let until = Instant::now() + Duration::from_millis(1200);
     pump(e, |_| Instant::now() > until).await;
 }
 
-fn linked(e: &[Box<Engine>]) -> bool {
+pub(in crate::engine) fn linked(e: &[Box<Engine>]) -> bool {
     e.iter().all(|x| x.links.values().all(|l| l.connected))
 }
 
-fn offline(e: &[Box<Engine>]) -> bool {
+pub(in crate::engine) fn offline(e: &[Box<Engine>]) -> bool {
     e.iter().all(|x| x.links.values().all(|l| !l.connected))
 }
 
 /// The chat of `x` with `who`.
-fn chat(x: &Engine, who: Ed25519Key) -> &Contact {
+pub(in crate::engine) fn chat(x: &Engine, who: Ed25519Key) -> &Contact {
     &x.data.contacts[x.index(&who).unwrap()]
 }
 
-fn texts(x: &Engine, who: Ed25519Key) -> Vec<&str> {
+pub(in crate::engine) fn texts(x: &Engine, who: Ed25519Key) -> Vec<&str> {
     let real = |m: &&Msg| m.status != Status::System && m.file.is_none();
     let rows = chat(x, who).messages.iter().filter(real);
     rows.map(|m| m.text.as_str()).collect()
@@ -178,13 +181,13 @@ fn row(x: &Engine, who: Ed25519Key, text: &str) -> usize {
 }
 
 /// Every message of ours to them counts as sent.
-fn all_sent(x: &Engine, who: Ed25519Key) -> bool {
+pub(in crate::engine) fn all_sent(x: &Engine, who: Ed25519Key) -> bool {
     let mut mine = chat(x, who).messages.iter().filter(|m| m.mine);
     mine.all(|m| m.status == Status::Sent)
 }
 
 /// Nothing doubled, nothing said to be missing.
-fn whole(x: &Engine, who: Ed25519Key) {
+pub(in crate::engine) fn whole(x: &Engine, who: Ed25519Key) {
     let c = chat(x, who);
     let system: Vec<_> = (c.messages.iter())
         .filter(|m| m.status == Status::System && m.text.contains("message(s)"))
@@ -198,7 +201,7 @@ fn whole(x: &Engine, who: Ed25519Key) {
     assert_eq!(ids.len(), all, "a message came twice");
 }
 
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
+pub(in crate::engine) async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
     pump(e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
     let invite = e[b].invite().unwrap();
     e[a].add(&invite, false).unwrap();
@@ -215,7 +218,7 @@ async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
 }
 
 /// Alice and bob, contacts with nearby on and their keys exchanged.
-async fn friends(net: &Net) -> Vec<Box<Engine>> {
+pub(in crate::engine) async fn friends(net: &Net) -> Vec<Box<Engine>> {
     let mut e = vec![net.engine("alice"), net.engine("bob")];
     befriend(&mut e, 0, 1).await;
     e.iter_mut().for_each(|x| x.set_nearby(true));
@@ -820,6 +823,8 @@ async fn tags_last_and_overlap_and_backups_hold_none() {
 
 fn kept(client_id: u64, relayed: bool) -> Kept {
     Kept {
+        radio: false,
+        air: data::Air::No,
         at: now(),
         client_id,
         seq: Some(([1; 16], client_id)),
@@ -1038,7 +1043,8 @@ async fn the_store_is_bounded_and_drops_nothing_unsent() {
     };
     assert!(!e.near_full(i));
     let seq = Some(([1; 16], 1000));
-    e.near_keep(i, 1000, seq, None, None, &envelope).unwrap();
+    e.near_keep(i, 1000, seq, (None, data::Air::No), None, &envelope)
+        .unwrap();
     assert_eq!(ids(&e).len(), MAX_KEPT);
     assert!(!ids(&e).contains(&5));
     assert!(e.near_full(i));
@@ -1050,7 +1056,7 @@ async fn the_store_is_bounded_and_drops_nothing_unsent() {
     // A save that fails keeps nothing: the ratchet must not go out unsaved.
     e.data.contacts[i].near.kept.clear();
     e.broken_disk = true;
-    let failed = e.near_keep(i, 1002, seq, None, None, &envelope);
+    let failed = e.near_keep(i, 1002, seq, (None, data::Air::No), None, &envelope);
     assert!(failed.is_err() && ids(&e).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

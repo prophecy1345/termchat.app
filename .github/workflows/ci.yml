@@ -46,6 +46,27 @@ jobs:
       - run: |
           cargo test -p termchat-engine --no-default-features --lib --locked -- mdns:: nearby:: computers_meet the_second_calls calls_that_cross
 
+  # ADR-095: two engines through two real Meshtastic firmwares, which run
+  # without a radio. No board was ever near this code.
+  lora:
+    runs-on: ubuntu-latest
+    env:
+      # 2.7.26
+      FIRMWARE: meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: |
+          for n in 1 2; do
+            docker run -d --name mesh$n -p 127.0.0.1:$((4402 + n)):4403 --entrypoint sh "$FIRMWARE" \
+              -c "mkdir -p /tmp/vfs && exec meshtasticd -s -h 10$n -d /tmp/vfs"
+          done
+      - env:
+          TERMCHAT_MESH: 127.0.0.1:4403,127.0.0.1:4404
+        run: cargo test -p termchat-engine --no-default-features --lib --locked -- --ignored two_real_firmwares
+      - if: failure()
+        run: for n in 1 2; do docker logs mesh$n 2>&1 | tail -200; done
+
   vet:
     runs-on: ubuntu-latest
     steps:

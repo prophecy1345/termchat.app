@@ -49,6 +49,9 @@ pub struct Settings {
     /// ADR-091: exchange messages with contacts on the same local network
     /// without the relay; off by default.
     pub nearby: bool,
+    /// ADR-095: the USB port or address of a LoRa board; off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lora: Option<String>,
 }
 
 /// The lock times a user can pick, in minutes; no "never" (ADR-021).
@@ -74,6 +77,7 @@ impl Default for Settings {
             status: false,
             ai_contacts: false,
             nearby: false,
+            lora: None,
         }
     }
 }

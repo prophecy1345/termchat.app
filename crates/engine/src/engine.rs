@@ -36,6 +36,9 @@ mod intro;
 #[path = "near.rs"]
 mod near;
 pub use intro::{IntroAnswer, PendingIntro};
+#[path = "radio.rs"]
+mod radio;
+pub use radio::{LORA_TEXT, RadioView};
 #[path = "large.rs"]
 mod large;
 pub use large::{DocumentRead, PendingOffer, SealedOffer};
@@ -412,6 +415,8 @@ pub struct Engine {
     deletions: deletions::Retries,
     /// ADR-091: nearby, as it is in this run.
     near: near::Nearby,
+    /// ADR-095: the LoRa radio, as it is in this run.
+    radio: radio::Radio,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -514,6 +519,9 @@ enum Unsaved {
     Group(proto::GroupId, QueueId, u64),
     /// ADR-091: what this contact's phone gave us nearby.
     Near(Ed25519Key),
+    /// ADR-095: a message off the air: the board it came from, its number
+    /// there and who wrote it.
+    Radio(u32, u32, Option<Ed25519Key>),
 }
 
 /// queue, or a contact) and the relay it goes to (ADR-023).
@@ -1296,6 +1304,7 @@ impl Engine {
             retiring: Vec::new(),
             deletions: deletions::Retries::default(),
             near: near::Nearby::new(settings.nearby),
+            radio: radio::Radio::new(settings.lora.is_some()),
             events,
             events_tx,
             connected: false,
@@ -2054,7 +2063,7 @@ impl Engine {
         let i = self.index(key).ok_or(MISSING_PROFILE)?;
         let to = self.out_addr(i).cloned().ok_or(NEEDS_INVITE)?;
         let keep = self.near_keeps(i, &body);
-        let msg = message_id(&body);
+        let what = (message_id(&body), data::Air::of(&body));
         let (envelope, seq) = {
             let mut core = self.core_at(slot);
             let envelope = core.encrypt(key, body).map_err(|e| e.to_string())?;
@@ -2064,7 +2073,7 @@ impl Engine {
         let client_id = *next;
         *next += 1;
         if keep {
-            self.near_keep(i, client_id, seq, msg, None, &envelope)?;
+            self.near_keep(i, client_id, seq, what, None, &envelope)?;
             return Ok(client_id);
         }
         let frame = ClientFrame::Send {
@@ -2229,6 +2238,9 @@ impl Engine {
         if let Err(e) = self.near_tell(i) {
             return self.note(e);
         }
+        if let Err(e) = self.radio_tell(i) {
+            return self.note(e);
+        }
         // ADR-068: a changed status rides with whatever else goes now.
         let c = &self.data.contacts[i];
         let busy = !c.receipts.delivered.is_empty()
@@ -2365,7 +2377,8 @@ impl Engine {
         observe: &mut dyn FnMut(Ed25519Key, &str),
     ) {
         if ev == Event::Nearby {
-            return self.near_events(observe);
+            self.near_events(observe);
+            return self.radio_events(observe);
         }
         if self.deletion_event(&link, &ev) {
             return;
@@ -2721,6 +2734,7 @@ impl Engine {
             self.status_accepted(&key, sent);
         }
         self.near_told(client_id);
+        self.radio_told(client_id);
     }
 
     /// A queue the relay made for `who`.
@@ -2868,6 +2882,7 @@ impl Engine {
     pub fn finish_wipe(&mut self, note: &str) {
         self.leaving = None;
         self.nearby_stop();
+        self.radio_stop();
         self.delete_device_key();
         let happened = match data::wipe(&self.path) {
             Ok(()) => {
@@ -2966,6 +2981,7 @@ impl Engine {
                     }
                 }
                 Unsaved::Near(key) => self.near_have(&key),
+                Unsaved::Radio(node, id, who) => self.radio_opened(node, id, who),
             }
         }
     }
@@ -3036,7 +3052,8 @@ impl Engine {
             Ok(got) => {
                 self.restarts.extend(self.restart_of(&got));
                 // ADR-091: the relay keeps the order of the contact's queue.
-                if let Some(k) = via.filter(|_| !self.near.receiving) {
+                let relay = !self.near.receiving && !self.radio.receiving;
+                if let Some(k) = via.filter(|_| relay) {
                     self.core_at(slot).settle(&k, got.seq);
                 }
                 let seen = &mut self.data.read_envelopes;
@@ -3049,6 +3066,11 @@ impl Engine {
             Err(CoreError::Duplicate) => return true,
             // The status bar, not the chat: a relay must not be able to plant
             // doubts in any chat.
+            // ADR-095: on the radio the caller tries one contact after another.
+            Err(_) if self.radio.receiving => {
+                self.radio.missed = true;
+                return true;
+            }
             Err(e) => {
                 if from.is_some() {
                     self.note(format!("a message could not be decrypted ({e})"));
@@ -3056,6 +3078,9 @@ impl Engine {
                 return true;
             }
         };
+        if via == from && !matches!(got.body, Body::Lora { .. }) {
+            self.radio_read(&got.sender);
+        }
         let original_direct_text = from == Some(got.sender)
             && via == from
             && !got.request
@@ -3105,8 +3130,9 @@ impl Engine {
                     | Body::FileAck { .. }
                     | Body::FileStop { .. }
                     | Body::FilePart { .. }
-                    // ADR-091: nearby is between primary devices.
+                    // ADR-091, ADR-095: between primary devices.
                     | Body::Near { .. }
+                    | Body::Lora { .. }
             ) {
                 return self.persist();
             }
@@ -3188,7 +3214,13 @@ impl Engine {
         }
         let c = &mut self.data.contacts[i];
         show_unreadable_in(&mut c.messages, &mut c.unreadable, got.unreadable);
-        show_missed(c, got.missed, self.data.away);
+        // ADR-095: over the air what they read overtakes their texts, and long
+        // ones wait for the relay: a gap there is no loss.
+        let missed = match self.radio.receiving {
+            true => got.missed.min(c.missed),
+            false => got.missed,
+        };
+        show_missed(c, missed, self.data.away);
         let alert = |request| Happened::Alert {
             key: sender,
             request,
@@ -3372,6 +3404,12 @@ impl Engine {
             } => {
                 if !got.request {
                     self.near_heard(i, tls_key, first_day, tags);
+                }
+                return self.persist();
+            }
+            Body::Lora { on, have } => {
+                if !got.request {
+                    self.radio_heard(i, on, have);
                 }
                 return self.persist();
             }
@@ -3601,6 +3639,7 @@ impl Engine {
                     expires_at: expires_in.map(|s| at + u64::from(s)),
                     status: Status::Received,
                     nearby: self.near.receiving,
+                    radio: self.radio.receiving,
                     file: None,
                     poll: None,
                     event: None,
@@ -3635,6 +3674,7 @@ impl Engine {
                     expires_at: Some(at + u64::from(ttl)),
                     status: Status::Received,
                     nearby: self.near.receiving,
+                    radio: self.radio.receiving,
                     // Not for `termchat recv`: a script would only get the word "Secret".
                     unfetched: false,
                     id: Some(id),
@@ -3808,6 +3848,7 @@ impl Engine {
         self.retiring.retain(|(_, _, until, _)| *until > t);
         self.retry_deletions();
         self.near_tick();
+        self.radio_tick();
         let before = self.happened.len();
         self.finish_ai();
         self.quiet_muted(before);

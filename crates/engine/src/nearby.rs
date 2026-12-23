@@ -715,12 +715,15 @@ mod tests {
         tokio::spawn(listen(listener, book, out));
         let start = Instant::now();
         let have = NearFrame::Have(Vec::new());
+        // Open to the end: Windows drops what was not read of a closed one.
+        let mut open = Vec::new();
         for _ in 0..4 {
             let alone = std::slice::from_ref(&alice);
             let (_, mut tls) = call(addr, None, None, alone, &filler()).await.unwrap();
             for _ in 0..600 {
                 write_frame(&mut tls, &have).await.unwrap();
             }
+            open.push(tls);
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         let mut frames = 0;

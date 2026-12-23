@@ -95,6 +95,12 @@ pub struct Kept {
     /// The relay has it, or refused it for good.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relayed: bool,
+    /// ADR-095: someone on the radio said it came. That proves nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub radio: bool,
+    /// ADR-095: whether the radio may carry it.
+    #[serde(default, skip_serializing_if = "Air::is_no")]
+    pub air: Air,
     /// When it was made, in this run.
     #[serde(skip)]
     pub since: Option<std::time::Instant>,
@@ -121,6 +127,63 @@ pub struct Near {
 impl Near {
     pub fn is_empty(&self) -> bool {
         self.ours.is_none() && self.theirs.is_none() && !self.owed && self.kept.is_empty()
+    }
+}
+
+/// ADR-095: what the LoRa radio does with an envelope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Air {
+    /// It waits for the relay.
+    #[default]
+    No,
+    /// A text, an edit, a deletion or a reaction.
+    Yes,
+    /// What we read of theirs: before anything else, or both sides could
+    /// wait for each other's.
+    First,
+}
+
+impl Air {
+    fn is_no(&self) -> bool {
+        *self == Self::No
+    }
+
+    pub fn of(body: &proto::Body) -> Self {
+        use proto::Body;
+        match body {
+            Body::Text { .. }
+            | Body::Message { .. }
+            | Body::Edit { .. }
+            | Body::Delete { .. }
+            | Body::React { .. } => Self::Yes,
+            Body::Lora { .. } => Self::First,
+            _ => Self::No,
+        }
+    }
+}
+
+/// ADR-095: the LoRa radio, for one contact.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lora {
+    /// We told them that ours is on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ours: bool,
+    /// Theirs is on, and what they had read when they last said so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub theirs: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub have: Vec<proto::NearHave>,
+    /// They have not heard yet that ours is on or off, or what we read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub owed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<u64>,
+}
+
+impl Lora {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -1752,6 +1815,9 @@ pub struct Contact {
     /// ADR-091: keys, tags and waiting envelopes for nearby.
     #[serde(default, skip_serializing_if = "Near::is_empty")]
     pub near: Near,
+    /// ADR-095: the LoRa radio with them.
+    #[serde(default, skip_serializing_if = "Lora::is_empty")]
+    pub lora: Lora,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1793,6 +1859,9 @@ pub struct Msg {
     /// does not say when two people were in one place.
     #[serde(skip)]
     pub nearby: bool,
+    /// It went over the LoRa radio (ADR-095). Never saved either.
+    #[serde(skip)]
+    pub radio: bool,
     /// Who wrote it, in a group (ADR-027); a chat has two sides and no need.
     #[serde(default)]
     pub author: Option<Ed25519Key>,
@@ -2384,6 +2453,7 @@ impl Data {
             c.queue_lost_at = None;
             // ADR-091: this phone's keys, tags and envelopes.
             c.near = Near::default();
+            c.lora = Lora::default();
         }
         self.near_filler = None;
         for g in &mut self.groups {

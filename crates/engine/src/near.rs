@@ -130,7 +130,7 @@ fn tag_of(first_day: u32, tags: &[NearTag], day: u32) -> Option<NearTag> {
 }
 
 /// When a changed `Near` goes: tests do not wait.
-fn due() -> u64 {
+pub(super) fn due() -> u64 {
     let spread = getrandom::u64().unwrap_or(0) % (WAIT_MAX - WAIT_MIN + 1);
     now() + if cfg!(test) { 0 } else { WAIT_MIN + spread }
 }
@@ -349,7 +349,7 @@ impl Engine {
     /// Someone nearby is for: an accepted contact of the main identity, from
     /// this account's primary device. Not an incognito contact: one phone on
     /// one network would tie two identities together.
-    fn near_person(&self, i: usize) -> bool {
+    pub(super) fn near_person(&self, i: usize) -> bool {
         let c = &self.data.contacts[i];
         let person = !c.own && !c.notes && !c.ai && c.profile.is_none();
         person && !c.blocked && !c.left && self.is_primary() && !self.is_request(&c.key)
@@ -370,14 +370,17 @@ impl Engine {
     }
 
     fn near_first(&self, i: usize) -> bool {
-        self.near_ready(i) || self.data.contacts[i].near.kept.iter().any(|k| !k.relayed)
+        self.near_ready(i)
+            || self.lora_ready(i)
+            || self.data.contacts[i].near.kept.iter().any(|k| !k.relayed)
     }
 
     /// As many envelopes wait for the contact as we keep: newer messages stay
     /// queued behind them. What keeps the link working still goes.
     pub(super) fn near_full(&self, i: usize) -> bool {
         let waiting = self.data.contacts[i].near.kept.iter();
-        over(waiting.filter(|k| !k.relayed && k.seq.is_some()), LONGEST)
+        let waiting = waiting.filter(|k| !k.relayed && k.seq.is_some());
+        over(waiting.clone(), LONGEST) || self.radio_full(i, waiting.count())
     }
 
     /// Pieces of documents wait while something kept has not been given to
@@ -393,14 +396,15 @@ impl Engine {
         kept.any(|k| !k.relayed && !l.handed.contains(&(c.key, k.client_id)))
     }
 
-    /// Keeps an encrypted envelope, saves, and sends it by whatever path is
+    /// Keeps an encrypted envelope, with the message of ours it carries and
+    /// whether the radio may take it, saves, and sends it by whatever path is
     /// there.
     pub(super) fn near_keep(
         &mut self,
         i: usize,
         client_id: u64,
         seq: Option<([u8; 16], u64)>,
-        msg: Option<u64>,
+        (msg, air): (Option<u64>, data::Air),
         addr: Option<Addr>,
         envelope: &proto::Envelope,
     ) -> Result<(), String> {
@@ -427,6 +431,8 @@ impl Engine {
             msg,
             envelope,
             relayed: false,
+            radio: false,
+            air,
             since: Some(Instant::now()),
         });
         if !self.persist() {
@@ -544,7 +550,7 @@ impl Engine {
     }
 
     /// They told us what they have: that is delivered, the rest can go.
-    fn near_they_have(&mut self, i: usize, have: Vec<NearHave>) {
+    pub(super) fn near_they_have(&mut self, i: usize, have: Vec<NearHave>) {
         let got = |k: &Kept| {
             k.seq.is_some_and(|(session, seq)| {
                 (have.iter())
@@ -966,10 +972,10 @@ fn over<'a>(kept: impl Iterator<Item = &'a Kept>, next: usize) -> bool {
     n >= MAX_KEPT || bytes + next > MAX_KEPT_BYTES
 }
 
-fn opened(k: &Kept) -> Option<proto::Envelope> {
+pub(super) fn opened(k: &Kept) -> Option<proto::Envelope> {
     proto::Envelope::decode(&B64.decode(&k.envelope).ok()?).ok()
 }
 
 #[cfg(test)]
 #[path = "near_tests.rs"]
-mod tests;
+pub(super) mod tests;
