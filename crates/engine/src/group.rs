@@ -5330,14 +5330,6 @@ impl Engine {
             && Self::moderation_rank(group, actor) > Self::moderation_rank(group, target)
     }
 
-    /// ADR-042, amendment 5: whether key `member` currently has the role.
-    pub fn is_moderator(&self, g: usize, member: &Ed25519Key) -> bool {
-        self.data
-            .groups
-            .get(g)
-            .is_some_and(|group| group.moderator_keys().contains(member))
-    }
-
     /// ADR-042, amendment 5: the main admin makes an ordinary member a
     /// moderator. The list is complete, signed for the exact admin list and
     /// distributed with the same roster.

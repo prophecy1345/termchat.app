@@ -80,7 +80,7 @@ use crate::relay::jitter;
 use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
-pub use search::{Hit, HitChat, hit_row, search_channel_rows, search_rows};
+pub use search::{Hit, HitChat, hit_row, search_rows};
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 

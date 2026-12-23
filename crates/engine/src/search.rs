@@ -190,22 +190,6 @@ pub fn search_rows(messages: &[Msg], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// ADR-074: rows of one channel matching `query`, oldest first. The channel
-/// filter runs before the caller's result limit, never after it.
-pub fn search_channel_rows(messages: &[Msg], channel: [u8; 16], query: &str) -> Vec<usize> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let at = now();
-    messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.channel == channel && matches(m, &needle, at))
-        .map(|(row, _)| row)
-        .collect()
-}
-
 /// The row of a hit now: first its positional hint, then a fresh key lookup.
 /// A deleted or expired target is gone; nothing else is substituted.
 pub fn hit_row(messages: &[Msg], key: &MsgKey, hint: usize) -> Option<usize> {
@@ -554,7 +538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn channel_search_filters_before_the_limit_and_stale_hits_open_nothing() {
+    async fn a_hit_names_its_channel_and_a_stale_one_opens_nothing() {
         let (mut e, dir) = offline("channels");
         let me = e.me();
         e.data.groups.push(group("team", me));
@@ -566,19 +550,6 @@ mod tests {
         general_hit.author = Some([2; 32]);
         e.data.groups[0].messages.push(dev_hit);
         e.data.groups[0].messages.push(general_hit);
-        assert_eq!(
-            search_channel_rows(&e.data.groups[0].messages, dev, "needle"),
-            vec![0]
-        );
-        assert_eq!(
-            search_channel_rows(
-                &e.data.groups[0].messages,
-                termchat_core::proto::GENERAL_CHANNEL,
-                "needle"
-            ),
-            vec![1]
-        );
-
         let hit = e.search_all("dev needle", 1).remove(0);
         assert_eq!(hit.channel, dev);
         assert_eq!(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::{Dial as AiDial, Endpoint, Preset, Request};
+use crate::ai::{Dial as AiDial, Endpoint, Request};
 use crate::data::{AiConfig, AiKey, new_ai_key};
 use zeroize::Zeroize;
 
@@ -120,10 +120,6 @@ impl Engine {
             model: c.model.clone(),
             key_stored: c.key.is_some(),
         })
-    }
-
-    pub fn preset_url(preset: Preset) -> &'static str {
-        preset.base_url()
     }
 
     pub fn validate_ai_endpoint(base_url: &str) -> Result<Endpoint, String> {

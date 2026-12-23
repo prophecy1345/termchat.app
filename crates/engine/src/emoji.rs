@@ -479,10 +479,6 @@ pub fn builtin_sprite(name: &str) -> Option<Sprite> {
     })
 }
 
-pub fn builtin_names() -> &'static [&'static str] {
-    &BUILTIN_NAMES
-}
-
 pub const BUILTIN_NAMES: [&str; 50] = [
     "smile",
     "grin",

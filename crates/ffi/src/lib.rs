@@ -1877,26 +1877,6 @@ fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
     group_msg_views_where(e, g, |_| true)
 }
 
-/// Positions of full-history `rows` in the filtered view `keep` builds.
-/// Search results are display positions only; mutations still use stable keys.
-fn filtered_view_rows(
-    messages: &[Msg],
-    rows: Vec<usize>,
-    mut keep: impl FnMut(&Msg) -> bool,
-) -> Vec<u32> {
-    let positions: std::collections::HashMap<usize, usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| keep(m))
-        .enumerate()
-        .map(|(view, (row, _))| (row, view))
-        .collect();
-    rows.into_iter()
-        .filter_map(|row| positions.get(&row))
-        .map(|row| u32::try_from(*row).unwrap_or(u32::MAX))
-        .collect()
-}
-
 fn event(e: &Engine, h: Happened) -> Event {
     match h {
         Happened::Alert { key, request } => Event::Alert {
@@ -2294,11 +2274,6 @@ impl Account {
         self.lock().my_status().map(status_view)
     }
 
-    /// ADR-068: our notifications are quiet now.
-    pub fn do_not_disturb(&self) -> bool {
-        self.lock().dnd()
-    }
-
     /// ADR-068: an empty text is none; `until` in Unix seconds.
     pub fn set_my_status(&self, dnd: bool, text: Option<String>, until: Option<u64>) -> Result<()> {
         let _rt = runtime().enter();
@@ -2637,46 +2612,6 @@ impl Account {
                 m.channel != termchat_core::proto::GENERAL_CHANNEL && !active.contains(&m.channel)
             })
         })
-    }
-
-    /// ADR-074: rows matching `query` in one channel, oldest first. Each
-    /// number is a position in `group_channel_messages` for that channel.
-    pub fn search_group_channel_rows(
-        &self,
-        group: u32,
-        channel: String,
-        query: String,
-    ) -> Result<Vec<u32>> {
-        let channel = channel_key(&channel)?;
-        Ok(self.with_group(group, |e, g| {
-            if !e.data.groups[g].channel_known(&channel) {
-                return Err(String::from("no such channel"));
-            }
-            let rows = engine::search_channel_rows(&e.data.groups[g].messages, channel, &query);
-            Ok::<_, String>(filtered_view_rows(&e.data.groups[g].messages, rows, |m| {
-                m.channel == channel
-            }))
-        })??)
-    }
-
-    /// Rows matching `query` in the shared former-channel view. Each number
-    /// is a position in `former_group_messages`.
-    pub fn search_former_group_rows(&self, group: u32, query: String) -> Result<Vec<u32>> {
-        Ok(self.with_group(group, |e, g| {
-            let active: Vec<_> = e.data.groups[g]
-                .channels
-                .as_ref()
-                .map(|w| w.channels.iter().map(|c| c.id).collect())
-                .unwrap_or_default();
-            let keep = |m: &Msg| {
-                m.channel != termchat_core::proto::GENERAL_CHANNEL && !active.contains(&m.channel)
-            };
-            let rows = engine::search_rows(&e.data.groups[g].messages, &query)
-                .into_iter()
-                .filter(|row| keep(&e.data.groups[g].messages[*row]))
-                .collect();
-            Ok::<_, String>(filtered_view_rows(&e.data.groups[g].messages, rows, keep))
-        })??)
     }
 
     /// ADR-071: rows matching `query` in one contact's visible history,
@@ -3448,11 +3383,6 @@ impl Account {
         let _ = self.with(index, |e, i| e.data.contacts[i].draft = text);
     }
 
-    pub fn group_draft(&self, group: u32) -> String {
-        self.with_group(group, |e, g| e.data.groups[g].draft.clone())
-            .unwrap_or_default()
-    }
-
     pub fn set_group_draft(&self, group: u32, text: String) {
         let _ = self.with_group(group, |e, g| e.data.groups[g].draft = text);
     }
@@ -3939,26 +3869,6 @@ impl Account {
             .map_err(Into::into)
     }
 
-    /// ADR-074: mute one channel for exactly `seconds` (`u64::MAX` means always).
-    pub fn mute_group_channel(&self, group: u32, channel: String, seconds: u64) -> Result<()> {
-        let channel = channel_key(&channel)?;
-        self.with_group(group, |e, g| {
-            let until = match seconds {
-                u64::MAX => u64::MAX,
-                seconds => engine::now().saturating_add(seconds),
-            };
-            e.set_channel_mute(g, channel, Some(until))
-        })?
-        .map_err(Into::into)
-    }
-
-    /// ADR-074: take one channel's mute off; the group mute is untouched.
-    pub fn unmute_group_channel(&self, group: u32, channel: String) -> Result<()> {
-        let channel = channel_key(&channel)?;
-        self.with_group(group, |e, g| e.set_channel_mute(g, channel, None))?
-            .map_err(Into::into)
-    }
-
     /// Cycles the disappearing timer like Ctrl+T; returns the new one.
     pub fn next_timer(&self, index: u32) -> Result<Option<u32>> {
         self.with(index, |e, i| e.cycle_chat_timer(i))
@@ -4187,20 +4097,6 @@ mod tests {
 
     fn wrapper() -> Arc<dyn StateWrapper> {
         Arc::new(TestWrap)
-    }
-
-    #[test]
-    fn filtered_search_positions_match_the_filtered_message_view() {
-        let mut general = Msg::default();
-        general.text = "general".into();
-        let mut dev = Msg::default();
-        dev.text = "dev".into();
-        dev.channel = [1; 16];
-        let messages = vec![general, dev];
-        assert_eq!(
-            filtered_view_rows(&messages, vec![1], |m| m.channel == [1; 16]),
-            vec![0]
-        );
     }
 
     #[test]

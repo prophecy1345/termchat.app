@@ -175,10 +175,6 @@ impl NearOurs {
 }
 
 impl Engine {
-    pub fn nearby_enabled(&self) -> bool {
-        self.near.on
-    }
-
     /// Off tells the contacts who have our keys, and closes everything.
     /// Turned on, the app also calls [`Self::nearby_start`].
     pub fn set_nearby(&mut self, on: bool) {
