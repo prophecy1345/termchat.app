@@ -1,0 +1,70 @@
+---
+title: "termchat.app on a Raspberry Pi and cyberdecks"
+description: "An end-to-end encrypted messenger for a Raspberry Pi, a cyberdeck or any small Linux terminal: which build to take, how it works on a 40 by 12 screen, and a relay of your own at home."
+---
+
+# Raspberry Pi and cyberdecks
+
+Русская версия: [raspberry-pi.ru.md](raspberry-pi.ru.md).
+
+`termchat` is one static program for the terminal. It needs no desktop, no browser and no libraries, so it suits a Pi with a small screen, a home-made cyberdeck, or an SSH session into either.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
+```
+
+The script picks the build:
+
+| Board | System | Build |
+|---|---|---|
+| Pi 3, 4, 5, Zero 2 W | 64-bit | `aarch64-unknown-linux-musl` |
+| Pi 2, 3, 4, Zero 2 W | 32-bit | `armv7-unknown-linux-musleabihf`, from 0.93.0 |
+| Pi 1, Zero, Zero W | any | none: their ARMv6 processor is too old |
+
+`uname -m` tells which system you have: `aarch64` or `armv7l`. The [desktop app](desktop.md) needs a 64-bit system.
+
+## A small screen
+
+The terminal client works down to 40 columns by 12 rows, and is still usable at 32 by 10.
+
+- The contact list hides in a narrow window. **↑/↓** switch chats, and the name of the open one is at the top.
+- A menu or a form taller than the screen follows the highlighted row or the field you type in. **PgUp/PgDn** or the mouse wheel show the rest; a mark on the lower edge says there is more.
+- The QR code of a safety number needs a larger screen. On a smaller one, compare the digits.
+- **Ctrl+P**, **s**: the theme `terminal` uses the terminal's own colours.
+
+The bare console, with no desktop running, has no clipboard. To take your invite to another device, quit the app and write it to a file:
+
+```sh
+termchat invite > invite.txt
+```
+
+## Start with the device
+
+For a cyberdeck that is only a messenger, let the system log in to the console by itself (`sudo raspi-config`, **System Options**), and add this to the end of `~/.profile`:
+
+```sh
+if [ "$(tty)" = /dev/tty1 ]; then ~/.local/bin/termchat; fi
+```
+
+Your messages stay encrypted until you type the termchat.app password, but anyone who picks the device up gets a shell. Set a short idle lock in the settings, and see [Backups, locking, wiping](safety.md): an SD card is easy to lose and wears out, so make a backup.
+
+## Your own relay on the Pi
+
+A relay is light: it stores ciphertext until it is delivered. Install it into the system folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sudo TERMCHAT_RELAY=1 TERMCHAT_INSTALL_DIR=/usr/local/bin sh
+```
+
+Then follow [Run a relay](../self-host.md) from the service file on. At home, note:
+
+- It needs a domain name and ports 80 and 443 open from the internet to the Pi. Apps connect only over `wss://`, so an address like `192.168.1.5` does not work.
+- Anyone who knows the relay's domain can look up your home IP address. A rented server does not have that problem.
+- On an SD card, limit the queues: `--max-queue-gib 2`.
+- While the Pi is off, messages to the people whose queues are on it wait on the senders' devices.
+
+## Without the internet
+
+Messages wait until the relay can be reached again. Writing [nearby](android.md#nearby-without-the-internet), with no relay, works between Android phones only.

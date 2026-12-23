@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.93.0
+
+- **Terminal on small screens**, down to 40 columns by 12 rows. A menu, form or
+  question taller than the screen follows the highlighted row or the field you
+  type in, and PgUp and PgDn show the rest; before, its lower part and buttons
+  were cut off. A message about a wrong password or address stands right under
+  the field.
+- **The highlighted row** of a menu shows in the `terminal` theme too.
+- **A build for 32-bit ARM** (ARMv7): `termchat` and the relay on a 32-bit
+  Raspberry Pi OS. The install script picks it, and installs the relay as well
+  with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/
+
 ## 0.92.0
 
 - **Which messages went nearby** (Android). A small icon of two phones beside

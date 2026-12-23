@@ -91,7 +91,7 @@ A slash followed by a letter starts a command. Unknown commands stay local. To s
 |---|---|
 | **Enter** | send |
 | **↑ / ↓** | choose contact |
-| **PgUp / PgDn** | scroll the chat |
+| **PgUp / PgDn** | scroll the chat, or a window taller than the screen |
 | **Shift+↑** or **Ctrl+N** | pick a message: **Enter** answer (in a group: open its thread), **e** edit, **d** delete for both, **1**–**7** react (again to take back), **m** remind me, **P** pin (again on the pinned one to unpin), **K** add an SSH key from a verified contact ([SSH keys](ssh-keys.md)), **Space** mark, **x** delete the marked on this device, **Esc** back |
 | **P** with nothing picked, or a click on the pinned bar | jump to the pinned message, opening its thread for a thread reply |
 | **Ctrl+A** | add a contact from an invite |

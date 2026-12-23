@@ -29,7 +29,7 @@ brew install prophecy1345/tap/termchat
 curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
-Если `~/.local/bin` нет в `PATH`, скрипт напечатает строку, которую нужно добавить в `~/.zshrc` или `~/.bashrc`. Другая папка: `TERMCHAT_INSTALL_DIR=/some/folder` перед `sh`.
+Если `~/.local/bin` нет в `PATH`, скрипт напечатает строку, которую нужно добавить в `~/.zshrc` или `~/.bashrc`. Другая папка: `TERMCHAT_INSTALL_DIR=/some/folder` перед `sh`. С `TERMCHAT_RELAY=1` установится и `termchat-relay`, [сервер](../self-host.ru.md). Про маленькие платы — [Raspberry Pi и кибердеки](raspberry-pi.ru.md).
 
 **Одна команда** (Windows, в PowerShell). Ставит в `%LOCALAPPDATA%\Programs\termchat` и добавляет эту папку в `PATH`:
 
@@ -86,10 +86,11 @@ Google Play обновляет приложение сам. Установлен
 | Mac на Apple Silicon (M1 и новее) | `termchat-<версия>-aarch64-apple-darwin.tar.gz` |
 | Mac на Intel | `termchat-<версия>-x86_64-apple-darwin.tar.gz` |
 | Linux, 64-битный ПК | `termchat-<версия>-x86_64-unknown-linux-musl.tar.gz` |
-| Linux на ARM (Raspberry Pi 4/5, ARM-серверы) | `termchat-<версия>-aarch64-unknown-linux-musl.tar.gz` |
+| Linux на ARM, 64-битный (Raspberry Pi, ARM-серверы) | `termchat-<версия>-aarch64-unknown-linux-musl.tar.gz` |
+| Linux на ARM, 32-битный (ARMv7), с версии 0.93.0 | `termchat-<версия>-armv7-unknown-linux-musleabihf.tar.gz` |
 | Windows 10/11 | `termchat-<версия>-x86_64-pc-windows-msvc.zip` |
 
-- **Linux:** `tar -xzf termchat-*-linux-musl.tar.gz`, затем `./termchat` в этой папке. Файл статический: ничего доустанавливать не нужно.
+- **Linux:** `tar -xzf termchat-*-linux-musl*.tar.gz`, затем `./termchat` в этой папке. Файл статический: ничего доустанавливать не нужно.
 - **macOS:** `tar -xzf termchat-*-apple-darwin.tar.gz`, затем `./termchat` в этой папке. Если macOS пишет, что программу «нельзя открыть, так как не удалось проверить разработчика» (так бывает с файлами, скачанными браузером), один раз выполните `xattr -d com.apple.quarantine termchat`.
 - **Windows:** распакуйте `.zip` и дважды щёлкните `termchat.exe`; лучше всего он выглядит в Windows Terminal. SmartScreen может предупредить о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».
 

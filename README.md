@@ -154,6 +154,7 @@ the same pages are in [docs/guide](docs/guide/):
   [Travelling](docs/guide/travel.md) ·
   [Settings and data](docs/guide/settings.md) ·
   [Scripts and servers](docs/guide/scripts.md) ·
+  [Raspberry Pi and cyberdecks](docs/guide/raspberry-pi.md) ·
   [Run a relay](docs/self-host.md) · [If something goes wrong](docs/guide/trouble.md)
 
 In the terminal client, **?** lists the keys and **Ctrl+P**, **m** opens the

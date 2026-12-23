@@ -29,7 +29,7 @@ brew install prophecy1345/tap/termchat
 curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
-If `~/.local/bin` is not in your `PATH`, the script prints the line to add to `~/.zshrc` or `~/.bashrc`. Another folder: put `TERMCHAT_INSTALL_DIR=/some/folder` before `sh`.
+If `~/.local/bin` is not in your `PATH`, the script prints the line to add to `~/.zshrc` or `~/.bashrc`. Another folder: put `TERMCHAT_INSTALL_DIR=/some/folder` before `sh`. `TERMCHAT_RELAY=1` installs `termchat-relay`, the [server](../self-host.md), as well. For small boards see [Raspberry Pi and cyberdecks](raspberry-pi.md).
 
 **One command** (Windows, in PowerShell). It installs to `%LOCALAPPDATA%\Programs\termchat` and adds that folder to your `PATH`:
 
@@ -86,10 +86,11 @@ Download the archive for your computer from the [releases](https://github.com/pr
 | Mac with Apple Silicon (M1 and later) | `termchat-<version>-aarch64-apple-darwin.tar.gz` |
 | Mac with Intel | `termchat-<version>-x86_64-apple-darwin.tar.gz` |
 | Linux, 64-bit PC | `termchat-<version>-x86_64-unknown-linux-musl.tar.gz` |
-| Linux on ARM (Raspberry Pi 4/5, ARM servers) | `termchat-<version>-aarch64-unknown-linux-musl.tar.gz` |
+| Linux on ARM, 64-bit (Raspberry Pi, ARM servers) | `termchat-<version>-aarch64-unknown-linux-musl.tar.gz` |
+| Linux on ARM, 32-bit (ARMv7), from 0.93.0 | `termchat-<version>-armv7-unknown-linux-musleabihf.tar.gz` |
 | Windows 10/11 | `termchat-<version>-x86_64-pc-windows-msvc.zip` |
 
-- **Linux:** `tar -xzf termchat-*-linux-musl.tar.gz`, then `./termchat` in that folder. The binary is static: nothing else to install.
+- **Linux:** `tar -xzf termchat-*-linux-musl*.tar.gz`, then `./termchat` in that folder. The binary is static: nothing else to install.
 - **macOS:** `tar -xzf termchat-*-apple-darwin.tar.gz`, then `./termchat` in that folder. If macOS says it "cannot be opened because the developer cannot be verified" (it does for files downloaded with a browser), run `xattr -d com.apple.quarantine termchat` once.
 - **Windows:** extract the `.zip` and double-click `termchat.exe`; Windows Terminal looks best. SmartScreen may warn about an unknown publisher: "More info" → "Run anyway".
 

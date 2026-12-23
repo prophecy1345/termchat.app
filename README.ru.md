@@ -154,6 +154,7 @@ irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/ins
   [Поездка](docs/guide/travel.ru.md) ·
   [Настройки и данные](docs/guide/settings.ru.md) ·
   [Скрипты и серверы](docs/guide/scripts.ru.md) ·
+  [Raspberry Pi и кибердеки](docs/guide/raspberry-pi.ru.md) ·
   [Свой relay](docs/self-host.ru.md) · [Если что-то не так](docs/guide/trouble.ru.md)
 
 В клиенте для терминала **?** показывает клавиши, а **Ctrl+P**, **m** открывает
