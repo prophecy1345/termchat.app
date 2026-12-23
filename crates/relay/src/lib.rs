@@ -7,7 +7,7 @@
 pub mod db;
 mod push;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -73,6 +73,8 @@ pub struct Limits {
     pub parts_per_queue: Rate,
     /// Each `PublishKeys` costs up to 100 inserts; a client needs a handful per day.
     pub publishes_per_queue: Rate,
+    /// ADR-096: one small `Subscribe` sends out the whole queue.
+    pub subscribes_per_queue: Rate,
     pub claims_per_connection: Rate,
     /// Past this only the fallback key is handed out.
     pub claims_per_queue: Rate,
@@ -161,6 +163,10 @@ impl Default for Limits {
                 per_sec: 10.0,
             },
             publishes_per_queue: Rate::per(30.0, HOUR),
+            subscribes_per_queue: Rate {
+                burst: 30.0,
+                per_sec: 0.1,
+            },
             claims_per_connection: Rate::per(30.0, HOUR),
             claims_per_queue: Rate::per(100.0, DAY),
             stored_one_time_keys: 100,
@@ -191,13 +197,6 @@ enum Origin {
 }
 
 impl Limits {
-    fn connections(&self, o: Origin) -> usize {
-        match o {
-            Origin::Ip(_) => self.connections_per_ip,
-            Origin::Onion => self.onion_connections,
-        }
-    }
-
     fn queues(&self, o: Origin) -> Rate {
         match o {
             Origin::Ip(_) => self.queues_per_ip,
@@ -236,6 +235,7 @@ pub async fn serve_with_metrics(
         online: HashMap::new(),
         mem: HashMap::new(),
         connections: HashMap::new(),
+        onion: BTreeMap::new(),
         creations: HashMap::new(),
         reporters: HashMap::new(),
         ingress: HashMap::new(),
@@ -295,7 +295,8 @@ struct Conn {
     /// Missed a ping: a phone in deep sleep (ADR-012).
     asleep: AtomicBool,
     /// Its channel overflowed: end it, so the client reconnects and gets the
-    /// whole queue from the database (ADR-007).
+    /// whole queue from the database (ADR-007). Or its place over Tor went
+    /// to a newer one (ADR-096).
     kill: Notify,
 }
 
@@ -306,6 +307,9 @@ struct Relay {
     /// Queues and groups used lately; one at rest is forgotten by `cleanup`.
     mem: HashMap<QueueId, QueueMem>,
     connections: HashMap<Origin, usize>,
+    /// ADR-096: the connections over Tor by age, one that was told to go not
+    /// among them.
+    onion: BTreeMap<u64, Arc<Conn>>,
     creations: HashMap<Origin, Bucket>,
     /// ADR-085: (reports, text bytes) per origin; forgotten once full again.
     reporters: HashMap<Origin, (Bucket, Bucket)>,
@@ -321,6 +325,7 @@ struct QueueMem {
     sends: Bucket,
     parts: Bucket,
     publishes: Bucket,
+    subscribes: Bucket,
     claimed: Bucket,
     reports: Bucket,
     /// The last UnifiedPush wake-up sent for this queue (ADR-012).
@@ -333,6 +338,7 @@ impl QueueMem {
             sends: Bucket::full(l.sends_per_queue, now),
             parts: Bucket::full(l.parts_per_queue, now),
             publishes: Bucket::full(l.publishes_per_queue, now),
+            subscribes: Bucket::full(l.subscribes_per_queue, now),
             claimed: Bucket::full(l.claims_per_queue, now),
             reports: Bucket::full(l.reports_per_queue, now),
             pushed: None,
@@ -349,6 +355,7 @@ impl QueueMem {
         full(&mut self.sends, l.sends_per_queue)
             & full(&mut self.parts, l.parts_per_queue)
             & full(&mut self.publishes, l.publishes_per_queue)
+            & full(&mut self.subscribes, l.subscribes_per_queue)
             & full(&mut self.claimed, l.claims_per_queue)
             & full(&mut self.reports, l.reports_per_queue)
             && self
@@ -592,49 +599,37 @@ fn client_ip(config: &Config, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
 }
 
 async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
-    let limits = &shared.config.limits;
-    let allowed = {
-        let mut relay = shared.lock();
-        // ADR-060: a reconnect does not refill the IP's byte budget; one
-        // that cannot pay for a largest frame takes no new connection.
-        let spent = match origin {
-            Origin::Ip(ip) => relay.ingress.get_mut(&ip).is_some_and(|b| {
-                b.refill(limits.bytes_per_ip, Instant::now());
-                b.tokens < MAX_FRAME_BYTES as f64
-            }),
-            Origin::Onion => false,
-        };
-        if spent {
-            over_budget(&mut relay, origin);
-        }
-        // Counted only once taken: a refused IP must not stay at zero for
-        // ever (audit 2026-12-07, finding 11).
-        let ok = !spent
-            && relay.connections.get(&origin).copied().unwrap_or(0) < limits.connections(origin);
-        if ok {
-            *relay.connections.entry(origin).or_default() += 1;
-            relay.stats.connections[via(origin)] += 1;
-        }
-        ok
-    };
-    if !allowed {
-        let _ = send(&shared, &mut ws, &error(None, ErrorCode::RateLimited)).await;
-        return;
-    }
-
     // ADR-022: a slow reader holds at most one queue page here.
     let (tx, rx) = mpsc::channel(QUEUE_PAGE);
-    let conn = {
-        let mut relay = shared.lock();
-        relay.next_conn += 1;
-        Arc::new(Conn {
-            id: relay.next_conn,
-            tx,
-            asleep: AtomicBool::new(false),
-            kill: Notify::new(),
-        })
+    let Some(conn) = shared.lock().let_in(&shared.config.limits, origin, tx) else {
+        let _ = send(&shared, &mut ws, &error(None, ErrorCode::RateLimited)).await;
+        return;
     };
-    let hello = match tokio::time::timeout(limits.hello_timeout, recv(&mut ws)).await {
+    // Outside, so it also ends one that never says `Hello` or does not read.
+    tokio::select! {
+        () = talk(&shared, &mut ws, &conn, rx, origin) => {}
+        () = conn.kill.notified() => {}
+    }
+
+    let mut relay = shared.lock();
+    relay.online.retain(|_, c| c.id != conn.id);
+    relay.onion.remove(&conn.id);
+    if let Some(n) = relay.connections.get_mut(&origin) {
+        *n -= 1;
+        if *n == 0 {
+            relay.connections.remove(&origin);
+        }
+    }
+}
+
+async fn talk(
+    shared: &Shared,
+    ws: &mut WebSocket,
+    conn: &Arc<Conn>,
+    rx: mpsc::Receiver<ServerFrame>,
+    origin: Origin,
+) {
+    let hello = match tokio::time::timeout(shared.config.limits.hello_timeout, recv(ws)).await {
         Ok(Ok(ClientFrame::Hello { version })) if version == VERSION => Ok(()),
         // A version 1 client reads this as its own `Error` (proto, ServerFrame).
         Ok(Ok(ClientFrame::Hello { .. })) => Err(ErrorCode::UnsupportedVersion),
@@ -643,20 +638,72 @@ async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
         Err(_) => Err(ErrorCode::Malformed),
     };
     let result = match hello {
-        Ok(()) => serve_client(&shared, &mut ws, &conn, rx, origin).await,
+        Ok(()) => serve_client(shared, ws, conn, rx, origin).await,
         Err(code) => Err(code),
     };
     if let Err(code) = result {
-        let _ = send(&shared, &mut ws, &error(None, code)).await;
+        let _ = send(shared, ws, &error(None, code)).await;
+    }
+}
+
+impl Relay {
+    /// A place for a new connection, or `None`: refused.
+    fn let_in(
+        &mut self,
+        limits: &Limits,
+        origin: Origin,
+        tx: mpsc::Sender<ServerFrame>,
+    ) -> Option<Arc<Conn>> {
+        // ADR-060: a reconnect does not refill the IP's byte budget; one
+        // that cannot pay for a largest frame takes no new connection.
+        let spent = match origin {
+            Origin::Ip(ip) => self.ingress.get_mut(&ip).is_some_and(|b| {
+                b.refill(limits.bytes_per_ip, Instant::now());
+                b.tokens < MAX_FRAME_BYTES as f64
+            }),
+            Origin::Onion => false,
+        };
+        if spent {
+            over_budget(self, origin);
+            return None;
+        }
+        // Counted only once taken: a refused IP must not stay at zero for
+        // ever (audit 2026-12-07, finding 11).
+        let room = match origin {
+            Origin::Ip(_) => {
+                self.connections.get(&origin).copied().unwrap_or(0) < limits.connections_per_ip
+            }
+            Origin::Onion => self.onion.len() < limits.onion_connections || self.make_room(),
+        };
+        if !room {
+            return None;
+        }
+        self.next_conn += 1;
+        let conn = Arc::new(Conn {
+            id: self.next_conn,
+            tx,
+            asleep: AtomicBool::new(false),
+            kill: Notify::new(),
+        });
+        if origin == Origin::Onion {
+            self.onion.insert(conn.id, Arc::clone(&conn));
+        }
+        *self.connections.entry(origin).or_default() += 1;
+        self.stats.connections[via(origin)] += 1;
+        Some(conn)
     }
 
-    let mut relay = shared.lock();
-    relay.online.retain(|_, c| c.id != conn.id);
-    if let Some(n) = relay.connections.get_mut(&origin) {
-        *n -= 1;
-        if *n == 0 {
-            relay.connections.remove(&origin);
+    /// ADR-096: ends the oldest connection over Tor that reads no queue.
+    /// `false` if every one reads some.
+    fn make_room(&mut self) -> bool {
+        let reads: HashSet<u64> = self.online.values().map(|c| c.id).collect();
+        let Some(&idle) = self.onion.keys().find(|id| !reads.contains(id)) else {
+            return false;
+        };
+        if let Some(conn) = self.onion.remove(&idle) {
+            conn.kill.notify_one();
         }
+        true
     }
 }
 
@@ -724,7 +771,6 @@ async fn serve_client(
                 Some(frame) => send(shared, ws, &frame).await?,
                 None => return Ok(()),
             },
-            () = conn.kill.notified() => return Ok(()),
             _ = ping.tick() => {
                 if last_seen.elapsed() > limits.idle_timeout {
                     return Ok(());
@@ -862,6 +908,13 @@ fn handle(
         ClientFrame::Subscribe { recv_id, token } => {
             if !owned(relay, &recv_id, &token)? {
                 return unknown(None);
+            }
+            let q = relay
+                .mem
+                .entry(recv_id)
+                .or_insert_with(|| QueueMem::new(limits, now));
+            if !q.subscribes.take(limits.subscribes_per_queue, now) {
+                return Err(over_budget(relay, origin));
             }
             db(relay.db.touch(&recv_id, unix_now()))?;
             // A newer connection takes the queue over; the old one just stops getting it.

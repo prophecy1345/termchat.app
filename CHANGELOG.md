@@ -50,6 +50,9 @@ the desktop app.
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/
 - **SSH host keys:** if `known_hosts` has hashed lines, the window warns that one
   may hold a different key for the same host and shows how to check.
+- **Relay:** idle connections over Tor no longer keep other Tor users out: when
+  all places are taken, the oldest that reads nothing goes. How often one queue
+  can be read out again now has a limit (ADR-096).
 - **Updating from a version before 0.70.0** (2026-12-11): install 0.92.0 first and
   open it once, then this one. Straight to 0.93.0, chats and contacts stay, but
   the settings of an AI contact made before 0.54.0 and a few small marks are

@@ -1,6 +1,6 @@
 # ADR-096: полный relay освобождает место, а очередь читают не чаще меры
 
-Статус: **предложено**, ждёт владельца. English version: [096-a-full-relay-makes-room.md](096-a-full-relay-makes-room.md). Отвечает на две находки аудита 2026-12-23b. Дополняет [ADR-004](004-tor.ru.md), [ADR-056](056-queue-puzzle.ru.md) и [ADR-060](060-relay-ingress-budget.ru.md).
+Статус: **принято** (владелец, 2026-12-23), сделано в 0.93.0. English version: [096-a-full-relay-makes-room.md](096-a-full-relay-makes-room.md). Отвечает на две находки аудита 2026-12-23b. Дополняет [ADR-004](004-tor.ru.md), [ADR-056](056-queue-puzzle.ru.md) и [ADR-060](060-relay-ingress-budget.ru.md).
 
 ## Контекст
 

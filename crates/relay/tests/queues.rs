@@ -28,6 +28,22 @@ async fn start(limits: Limits) -> String {
     url
 }
 
+/// The address its Tor daemon would forward to.
+async fn start_onion(limits: Limits) -> String {
+    let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let onion = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", onion.local_addr().unwrap().port());
+    let config = Config {
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        db: None,
+        reports: None,
+        limits,
+    };
+    tokio::spawn(termchat_relay::serve(direct, Some(onion), config));
+    url
+}
+
 struct Ws(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Ws {
@@ -73,6 +89,12 @@ impl Ws {
                 next => panic!("unexpected {next:?}"),
             }
         }
+    }
+
+    /// The relay ends the connection, whatever it says before.
+    async fn closed(&mut self) {
+        let end = async { while let Some(Ok(_)) = self.0.next().await {} };
+        tokio::time::timeout(WAIT, end).await.expect("still open");
     }
 
     async fn create(&mut self) -> Queue {
@@ -1385,4 +1407,80 @@ async fn a_solved_puzzle_buys_a_queue_over_tor_once() {
     assert_eq!(d.recv().await, err(None, ErrorCode::Malformed));
     d.send(solved(solutions)).await;
     assert_eq!(d.recv().await, err(None, ErrorCode::RateLimited));
+}
+
+/// ADR-096: over Tor, with every place taken, the oldest connection that
+/// reads no queue goes; one that reads a queue stays.
+#[tokio::test]
+async fn a_full_onion_side_drops_the_oldest_that_reads_nothing() {
+    let url = start_onion(Limits {
+        onion_connections: 3,
+        hello_timeout: Duration::from_secs(60),
+        ..Limits::default()
+    })
+    .await;
+    let mut reader = Ws::new(&url).await;
+    let q = reader.create().await;
+    reader.subscribe(&q).await;
+    // One that never says `Hello` holds a place no better than the others.
+    let mut mute = Ws::raw(&url).await;
+    let mut idle = Ws::new(&url).await;
+    let other = idle.create().await;
+
+    let mut third = Ws::new(&url).await;
+    mute.closed().await;
+    let mine = third.create().await;
+    third.subscribe(&mine).await;
+    assert!(matches!(
+        idle.put(1, q.send_id, 7).await,
+        ServerFrame::Accepted { client_id: 1 }
+    ));
+    assert!(matches!(reader.recv().await, ServerFrame::Deliver { .. }));
+
+    // All three read a queue: nobody is put out, the new one is refused.
+    idle.subscribe(&other).await;
+    let mut late = Ws::raw(&url).await;
+    assert_eq!(late.recv().await, err(None, ErrorCode::RateLimited));
+    late.closed().await;
+
+    // A queue counts for the connection that reads it now: `third` takes
+    // over the reader's, and the reader's place is free to take.
+    third.subscribe(&q).await;
+    let mut next = Ws::new(&url).await;
+    reader.closed().await;
+    next.create().await;
+    idle.quiet().await;
+    third.quiet().await;
+}
+
+/// ADR-096: a queue is read out again only so often; nothing in it is lost,
+/// and another queue is not held up.
+#[tokio::test]
+async fn subscriptions_are_limited_per_queue_across_connections() {
+    let url = start(Limits {
+        subscribes_per_queue: Rate {
+            burst: 2.0,
+            per_sec: 0.5,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut ws = Ws::new(&url).await;
+    let (q, other) = (ws.create().await, ws.create().await);
+    ws.put(1, q.send_id, 7).await;
+    ws.subscribe(&q).await;
+    let mut again = Ws::new(&url).await;
+    assert_eq!(again.subscribe(&q).await.len(), 1);
+    let ask = ClientFrame::Subscribe {
+        recv_id: q.recv_id,
+        token: q.token,
+    };
+    let mut over = Ws::new(&url).await;
+    over.subscribe(&other).await;
+    over.send(ask).await;
+    assert_eq!(over.recv().await, err(None, ErrorCode::RateLimited));
+    over.closed().await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let mut later = Ws::new(&url).await;
+    assert_eq!(later.subscribe(&q).await.len(), 1);
 }

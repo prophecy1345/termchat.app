@@ -1,6 +1,6 @@
 # ADR-096: a full relay makes room, and a queue is read at a pace
 
-Status: **proposed**, waits for the owner. Русская версия: [096-a-full-relay-makes-room.ru.md](096-a-full-relay-makes-room.ru.md). Answers the two findings of the audit of 2026-12-23b. Builds on [ADR-004](004-tor.md), [ADR-056](056-queue-puzzle.md) and [ADR-060](060-relay-ingress-budget.md).
+Status: **accepted** (owner, 2026-12-23), built in 0.93.0. Русская версия: [096-a-full-relay-makes-room.ru.md](096-a-full-relay-makes-room.ru.md). Answers the two findings of the audit of 2026-12-23b. Builds on [ADR-004](004-tor.md), [ADR-056](056-queue-puzzle.md) and [ADR-060](060-relay-ingress-budget.md).
 
 ## Context
 

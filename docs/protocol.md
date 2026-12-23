@@ -578,6 +578,7 @@ fingerprint as one specific person: ~2^99 tries.
 | `Send` into one queue, from everyone | token bucket: 30 in a burst, then 1 a second (ADR-043) |
 | `Send` of a body over 8 KiB (the 16 KiB and 64 KiB buckets: mostly document chunks) into one queue | a budget of its own: 60 in a burst, then 10 a second (ADR-043 amendment 1, ADR-047) |
 | Connections per IP | 50 (CGNAT: many people behind one IP) |
+| Connections over onion, all together | 2000; past it a new one takes the place of the oldest that is subscribed to no queue, or is refused if there is none (ADR-096) |
 | Any frame, per connection | token bucket: 2000 in a burst (a whole queue acknowledged after a reconnect), then 20 per second; past it the connection is closed |
 | Bytes of any frame, per connection | token bucket: 4 MiB in a burst, then 1 MiB per second; past it the connection is closed (ADR-060) |
 | Bytes from one IP, all its connections | token bucket: 16 MiB in a burst, then 4 MiB per second, not refilled by a reconnect; past it the connection is closed and new ones refused. Not over onion (ADR-060) |
@@ -585,6 +586,7 @@ fingerprint as one specific person: ~2^99 tries.
 | New queues per IP | 20 per hour (over onion: a shared budget of 200 per hour, ADR-004; past it, a puzzle of 6 Equi-X solutions per queue, `--puzzle-effort`, ADR-056) |
 | One-time keys per queue | an invite queue gets 50 (`Account::max_number_of_one_time_keys()`), a contact's queue 2; the relay stores at most the 100 newest |
 | `PublishKeys` per queue | 30 per hour |
+| `Subscribe` to one queue | token bucket: 30 in a burst, then 6 a minute; past it the connection is closed (ADR-096) |
 | `ClaimKey` per connection | 30 per hour |
 | `ClaimKey` towards one queue, from everyone | 100 per day (past that, only the fallback key) |
 | Time to send `Hello` | 10 seconds after connecting |
