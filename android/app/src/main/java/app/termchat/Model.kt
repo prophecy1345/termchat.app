@@ -82,6 +82,8 @@ class Model(private val context: Context) : Listener {
     /** What was typed in a thread's composer, and which thread it belongs to. */
     var threadDraft by mutableStateOf("")
     var threadDraftKey by mutableStateOf("")
+    /** The message the draft changes, or none: it is a new answer. */
+    var threadEdit by mutableStateOf<MessageKey?>(null)
     var leaving by mutableStateOf(false)
     /** Shown on the first-run screen after a wipe. */
     var wipedNote by mutableStateOf("")
@@ -397,6 +399,7 @@ class Model(private val context: Context) : Listener {
     private fun dropThreadDraft() {
         threadDraft = ""
         threadDraftKey = ""
+        threadEdit = null
     }
 
     private fun nearbyEnd() { nearby?.stop(); nearby = null }

@@ -47,13 +47,15 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         val saved = m.threadDraft.takeIf { m.threadDraftKey == draftKey }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
+    // An edit of our message, by key: rows move as older ones expire. It comes
+    // back with its text, or that would go out as a new answer.
+    var edit by remember(thread.root) { mutableStateOf(m.threadEdit.takeIf { m.threadDraftKey == draftKey }) }
     val updateText: (TextFieldValue) -> Unit = {
         text = it
         m.threadDraftKey = draftKey
         m.threadDraft = it.text
+        m.threadEdit = edit
     }
-    // An edit of our message, by key: rows move as older ones expire.
-    var edit by remember(thread.root) { mutableStateOf<Pair<MessageKey, String>?>(null) }
     var unsend by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var moddelete by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
@@ -100,8 +102,8 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 Bubble(msg.copy(quote = null), true, { what ->
                     when (what) {
                         "edit" -> {
-                            edit = key to ""
-                            text = TextFieldValue(msg.text, TextRange(msg.text.length))
+                            edit = key
+                            updateText(TextFieldValue(msg.text, TextRange(msg.text.length)))
                         }
                         "delete" -> unsend = key
                         "mod-delete" -> moddelete = key
@@ -166,13 +168,12 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
-        edit?.let { (key, _) ->
+        if (edit != null) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconText("edit", "Editing your message", Tc.mono, Tc.lime, Modifier.weight(1f))
                 IconTap("close", "Cancel") {
-                    text = TextFieldValue("")
-                    updateText(TextFieldValue(""))
                     edit = null
+                    updateText(TextFieldValue(""))
                 }
             }
         }
@@ -207,7 +208,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 runCatching {
                     val ed = edit
                     if (ed != null) {
-                        a.editGroupMessage(thread.index, ed.first, text.text)
+                        a.editGroupMessage(thread.index, ed, text.text)
                     } else {
                         a.replyGroupInThread(thread.index, thread.root, text.text)
                     }
@@ -216,6 +217,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                     edit = null
                     m.threadDraft = ""
                     m.threadDraftKey = ""
+                    m.threadEdit = null
                     m.note = ""
                     m.changed()
                 }.onFailure(fail)

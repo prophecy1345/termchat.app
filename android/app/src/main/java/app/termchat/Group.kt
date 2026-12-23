@@ -84,17 +84,20 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     DisposableEffect(index) {
         onDispose { if (m.account === a) a.openGroup(null) }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(m.version, channel) {
         runCatching {
             if (channel == FORMER_CHANNELS) a.openFormerGroupChannels(index) else a.openGroupChannel(index, channel)
         }.onFailure {
-            // ADR-074: the open channel was removed.
-            m.groupChannel[g.id] = GENERAL_CHANNEL
-            m.note = "the channel is no longer available"
+            // ADR-074: the open channel was removed. Not to #general: what was
+            // being written would go there, and it would count as read.
+            val typed = text.text.isNotBlank() && compose?.second != true
+            if (typed) copySensitive(context, text.text)
+            m.groupChannel[g.id] = FORMER_CHANNELS
+            m.note = "the channel is no longer available: choose another" + if (typed) ". What you typed is copied." else ""
         }
     }
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
-    val context = androidx.compose.ui.platform.LocalContext.current
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -300,10 +303,9 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             val key = l.message ?: return@LaterStrip
             l.threadRoot?.let { root -> m.screen = Screen.Thread(index, root, target = JumpTarget(key)); return@LaterStrip }
             val pos = feed.indexOfFirst { sameMessageKey(messageKeyOf(it.value), key) }
-            if (pos >= 0) {
-                jumpMark = key
-                scope.launch { listState.animateScrollToItem(pos) }
-            }
+            jumpMark = key
+            if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+            else pendingTarget = JumpTarget(key) // in another channel
         }
         if (!repliesOnly) compose?.let { (_, edit, label) ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
