@@ -32,6 +32,19 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo clippy -p termchat -p termchat-engine --no-default-features --all-targets --locked -- -D warnings
 
+  # ADR-094: each system has its own way to the local network, and nobody
+  # here has a Windows computer to try it on.
+  nearby:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo test -p termchat-engine --no-default-features --lib --locked -- mdns:: nearby:: computers_meet the_second_calls calls_that_cross
+
   vet:
     runs-on: ubuntu-latest
     steps:

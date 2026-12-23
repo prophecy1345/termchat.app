@@ -98,6 +98,19 @@ pub enum NearEvent {
         who: Ed25519Key,
         id: u64,
     },
+    /// ADR-094: a computer's own search saw a device; `from` is our address on
+    /// the network it is on.
+    #[cfg(not(target_os = "android"))]
+    Found {
+        name: String,
+        addrs: Vec<SocketAddr>,
+        from: IpAddr,
+    },
+    /// It is not announced any more.
+    #[cfg(not(target_os = "android"))]
+    Gone {
+        name: String,
+    },
     /// Our try to reach the phone called `name` is over; `known`: it was a
     /// contact, and the link is gone again.
     Over {
@@ -134,6 +147,12 @@ pub struct Out {
 impl Out {
     async fn send(&self, ev: NearEvent) -> bool {
         self.events.send(ev).await.is_ok() && self.wake.send(self.wake_with.clone()).await.is_ok()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn send_from_thread(&self, ev: NearEvent) -> bool {
+        self.events.blocking_send(ev).is_ok()
+            && self.wake.blocking_send(self.wake_with.clone()).is_ok()
     }
 }
 
@@ -367,6 +386,7 @@ fn nobody() -> Option<Peer> {
 async fn call(
     addr: SocketAddr,
     bind: Option<&Bind>,
+    from: Option<IpAddr>,
     peers: &[Peer],
     filler: &[NearTag],
 ) -> io::Result<(Ed25519Key, TlsStream<TcpStream>)> {
@@ -380,6 +400,10 @@ async fn call(
     }
     #[cfg(not(unix))]
     let _ = bind;
+    // ADR-094: not from the address of a VPN.
+    if let Some(ip) = from {
+        socket.bind((ip, 0).into())?;
+    }
     let mut stream = socket.connect(addr).await?;
     let mut places: Vec<(NearTag, Option<&Peer>)> = (peers.iter().map(|p| (p.show, Some(p))))
         .chain(filler.iter().map(|t| (*t, None)))
@@ -505,6 +529,12 @@ pub async fn listen(listener: TcpListener, book: SharedBook, out: Out) {
             continue;
         };
         let place = Place::take(&strangers, from.ip()).filter(|_| local(from.ip()));
+        // ADR-094: a computer is on networks where it did not announce itself.
+        #[cfg(not(target_os = "android"))]
+        let place = place.filter(|_| {
+            let here = stream.local_addr();
+            here.is_ok_and(|a| crate::mdns::ours(a.ip()))
+        });
         let Some(place) = place else { continue };
         let (book, out) = (Arc::clone(&book), out.clone());
         tasks.spawn(async move {
@@ -522,21 +552,37 @@ pub async fn listen(listener: TcpListener, book: SharedBook, out: Out) {
 pub struct Spot {
     pub addrs: Vec<SocketAddr>,
     pub bind: Option<Bind>,
+    /// Our own address to call from.
+    pub from: Option<IpAddr>,
 }
 
-/// One try to reach the phone `name`; the peers shown start at `turn`.
-pub async fn dial(name: String, spot: Spot, book: SharedBook, turn: usize, out: Out) {
+/// One try to reach the phone `name`; the peers shown start at `turn`, without
+/// those in `skip`. With none left it does not call.
+pub async fn dial(
+    name: String,
+    spot: Spot,
+    book: SharedBook,
+    turn: usize,
+    skip: Vec<Ed25519Key>,
+    out: Out,
+) {
     let (peers, filler) = look(&book, |b| {
-        let shown = b.peers.iter().cycle().skip(turn % b.peers.len().max(1));
+        let all: Vec<&Peer> = b.peers.iter().filter(|p| !skip.contains(&p.who)).collect();
+        let shown = all.iter().cycle().skip(turn % all.len().max(1));
         let shown: Vec<Peer> = shown
-            .take(b.peers.len().min(NEAR_HELLO_TAGS))
-            .cloned()
+            .take(all.len().min(NEAR_HELLO_TAGS))
+            .map(|p| (*p).clone())
             .collect();
         (shown, b.filler.clone())
     });
     let mut known = false;
-    for addr in spot.addrs {
-        let call = call(addr, spot.bind.as_ref(), &peers, &filler);
+    let addrs = if peers.is_empty() {
+        Vec::new()
+    } else {
+        spot.addrs
+    };
+    for addr in addrs {
+        let call = call(addr, spot.bind.as_ref(), spot.from, &peers, &filler);
         if let Ok(Ok((who, stream))) = timeout(HANDSHAKE, call).await {
             known = true;
             talk(who, stream, &out).await;
@@ -584,7 +630,7 @@ mod tests {
             Ok(who)
         };
         let client = async {
-            let (who, mut tls) = call(addr, None, &[alice], &filler()).await?;
+            let (who, mut tls) = call(addr, None, None, &[alice], &filler()).await?;
             // Under TLS 1.3 the client hears only here that it was refused.
             tls.read_u8().await?;
             Ok(who)
@@ -633,7 +679,7 @@ mod tests {
                 hello
             };
             let filler = filler();
-            let (refused, hello) = tokio::join!(call(addr, None, &peers, &filler), server);
+            let (refused, hello) = tokio::join!(call(addr, None, None, &peers, &filler), server);
             assert!(refused.is_err());
             let tags = read_near_hello(&hello).unwrap();
             let filled = tags.iter().filter(|t| filler.contains(t)).count();
@@ -671,7 +717,7 @@ mod tests {
         let have = NearFrame::Have(Vec::new());
         for _ in 0..4 {
             let alone = std::slice::from_ref(&alice);
-            let (_, mut tls) = call(addr, None, alone, &filler()).await.unwrap();
+            let (_, mut tls) = call(addr, None, None, alone, &filler()).await.unwrap();
             for _ in 0..600 {
                 write_frame(&mut tls, &have).await.unwrap();
             }
@@ -716,7 +762,7 @@ mod tests {
             stream.read_u8().await.is_ok()
         };
         let (contact, filler) = ([contact], filler());
-        let (refused, begins) = tokio::join!(call(addr, None, &contact, &filler), stranger);
+        let (refused, begins) = tokio::join!(call(addr, None, None, &contact, &filler), stranger);
         assert!(refused.is_err());
         begins
     }
@@ -737,7 +783,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let bind: Bind = Arc::new(|_| false);
-        let called = call(addr, Some(&bind), &[alice], &filler()).await;
+        let called = call(addr, Some(&bind), None, &[alice], &filler()).await;
         assert!(called.is_err());
         let came = timeout(Duration::from_millis(200), listener.accept()).await;
         assert!(came.is_err(), "it connected anyway");

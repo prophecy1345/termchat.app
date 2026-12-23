@@ -28,6 +28,9 @@ const MAX_FOUND: usize = 64;
 const RETRY_LOST: Duration = Duration::from_secs(5);
 const RETRY_MIN: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(600);
+/// ADR-094: the device with the larger name waits this long for the other's
+/// call, then calls too: a computer's firewall may have kept it out.
+const SECOND_CALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
 /// Seconds a changed `Near` waits for a contact, at random within.
 const WAIT_MIN: u64 = 10;
 const WAIT_MAX: u64 = 60;
@@ -60,6 +63,9 @@ struct Run {
     listening: tokio::task::AbortHandle,
     /// Our calls to other phones; they end with it.
     calls: JoinSet<()>,
+    /// ADR-094: a computer's own search.
+    #[cfg(not(target_os = "android"))]
+    finder: Option<crate::mdns::Finder>,
 }
 
 impl Drop for Run {
@@ -85,6 +91,8 @@ struct Found {
     wait: Duration,
     busy: bool,
     turn: usize,
+    /// Its name is the smaller one: it calls first.
+    second: bool,
 }
 
 impl Nearby {
@@ -218,11 +226,57 @@ impl Engine {
                 book,
                 listening: listening.abort_handle(),
                 calls: JoinSet::new(),
+                #[cfg(not(target_os = "android"))]
+                finder: None,
             });
             self.near_book();
         }
         let run = self.near.run.as_ref().ok_or("nearby did not start")?;
         Ok((run.name.clone(), run.port))
+    }
+
+    /// ADR-094: a computer listens, announces itself and looks around by
+    /// itself. Again, nothing.
+    #[cfg(not(target_os = "android"))]
+    pub fn nearby_open(&mut self) -> Result<(), String> {
+        let (name, port) = self.nearby_start()?;
+        if self.near.run.as_ref().is_some_and(|r| r.finder.is_none()) {
+            let found = crate::mdns::Finder::start(&name, port, self.out());
+            match found {
+                Ok(f) => (self.near.run.as_mut()).map_or((), |r| r.finder = Some(f)),
+                Err(e) => {
+                    self.nearby_stop();
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// After an unlock: as the setting says.
+    #[cfg(not(target_os = "android"))]
+    pub fn nearby_resume(&mut self) -> Result<(), String> {
+        match self.near.on && self.is_primary() {
+            true => self.nearby_open(),
+            false => Ok(()),
+        }
+    }
+
+    /// What a person reads before turning it on.
+    #[cfg(not(target_os = "android"))]
+    pub fn nearby_notice(&self) -> String {
+        let tor = match self.data.tor {
+            true => " Nearby goes directly, not through Tor.",
+            false => "",
+        };
+        format!(
+            "Messages to a contact on the same local network go straight to their device, also without the internet. Both of you need it on, and you must be contacts already.\n\nOther devices on that network will see that this computer has termchat.app. Many computers announce their own name there too, so the two can be put together.{tor}"
+        )
+    }
+
+    /// Whether this computer listens and looks around now.
+    pub fn nearby_running(&self) -> bool {
+        self.near.run.is_some()
     }
 
     /// Stops listening and leaves everyone nearby.
@@ -233,27 +287,42 @@ impl Engine {
     }
 
     /// A phone announced itself on the local network. The one with the
-    /// smaller name makes the connection, on a socket given to `bind` first.
+    /// smaller name makes the connection, on a socket given to `bind` first;
+    /// the other one calls later if that did not work.
     pub fn nearby_found(&mut self, name: &str, addrs: &[SocketAddr], bind: Option<Bind>) {
+        self.near_found(name, addrs, bind, None);
+    }
+
+    fn near_found(
+        &mut self,
+        name: &str,
+        addrs: &[SocketAddr],
+        bind: Option<Bind>,
+        from: Option<std::net::IpAddr>,
+    ) {
         let addrs: Vec<SocketAddr> = (addrs.iter().copied())
             .filter(|a| nearby::local(a.ip()))
             .take(nearby::MAX_ADDRS)
             .collect();
-        let ours = (self.near.run.as_ref()).is_some_and(|r| r.name.as_str() < name);
+        let Some(run) = self.near.run.as_ref().filter(|r| r.name != name) else {
+            return;
+        };
+        let second = run.name.as_str() > name;
         let found = &mut self.near.found;
-        if !ours || addrs.is_empty() || name.len() > 63 {
+        if addrs.is_empty() || name.len() > 63 {
             return;
         }
-        let spot = Spot { addrs, bind };
+        let spot = Spot { addrs, bind, from };
         if let Some(f) = found.get_mut(name) {
             f.spot = spot;
         } else if found.len() < MAX_FOUND {
             let f = Found {
                 spot,
-                next: Instant::now(),
+                next: Instant::now() + if second { SECOND_CALL } else { Duration::ZERO },
                 wait: RETRY_MIN,
                 busy: false,
                 turn: 0,
+                second,
             };
             found.insert(name.into(), f);
         }
@@ -583,12 +652,23 @@ impl Engine {
                 NearEvent::Down { who, id } => {
                     if self.near_link_is(&who, id) {
                         self.near.links.remove(&who);
+                        // They may not get through to us again.
+                        let soon = Instant::now() + SECOND_CALL;
+                        for f in self.near.found.values_mut().filter(|f| f.second) {
+                            f.next = f.next.min(soon);
+                        }
                         // What was not confirmed does not wait any longer.
                         if let Some(i) = self.index(&who) {
                             self.near_relay(i);
                         }
                     }
                 }
+                #[cfg(not(target_os = "android"))]
+                NearEvent::Found { name, addrs, from } => {
+                    self.near_found(&name, &addrs, None, Some(from));
+                }
+                #[cfg(not(target_os = "android"))]
+                NearEvent::Gone { name } => self.nearby_gone(&name),
                 NearEvent::Over { name, known } => {
                     if let Some(f) = self.near.found.get_mut(&name) {
                         f.busy = false;
@@ -671,7 +751,12 @@ impl Engine {
         }
         // Someone to look for: every phone here may be theirs.
         for f in self.near.found.values_mut().filter(|f| !f.busy) {
-            f.next = Instant::now();
+            f.next = Instant::now()
+                + if f.second {
+                    SECOND_CALL
+                } else {
+                    Duration::ZERO
+                };
         }
     }
 
@@ -794,6 +879,13 @@ impl Engine {
             // Linked to another device meanwhile.
             self.nearby_stop();
         }
+        #[cfg(not(target_os = "android"))]
+        if let Some(run) = &mut self.near.run
+            && run.finder.as_ref().is_some_and(|f| f.worn_out())
+        {
+            run.finder = None;
+            let _ = self.nearby_open();
+        }
         if self.near.run.is_some() {
             self.near_book();
             self.near_dial();
@@ -856,7 +948,13 @@ impl Engine {
             if !f.busy && f.next <= t {
                 f.busy = true;
                 let (spot, book) = (f.spot.clone(), Arc::clone(&run.book));
-                (run.calls).spawn(nearby::dial(name.clone(), spot, book, f.turn, out.clone()));
+                // A second call must not replace a link that works.
+                let skip = match f.second {
+                    true => self.near.links.keys().copied().collect(),
+                    false => Vec::new(),
+                };
+                let dial = nearby::dial(name.clone(), spot, book, f.turn, skip, out.clone());
+                run.calls.spawn(dial);
             }
         }
     }

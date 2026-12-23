@@ -737,6 +737,11 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.flume]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "Channels of mdns-sd; no unsafe, no build script. Computers only."
+
 [[exemptions.fontique]]
 version = "0.11.1"
 criteria = "safe-to-deploy"
@@ -921,6 +926,11 @@ criteria = "safe-to-deploy"
 version = "1.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.if-addrs]]
+version = "0.15.0"
+criteria = "safe-to-deploy"
+notes = "Read 2026-12-23 for ADR-094: all of src; getifaddrs and GetAdaptersAddresses, no build script. Computers only."
+
 [[exemptions.image]]
 version = "0.25.10"
 criteria = "safe-to-deploy"
@@ -1101,6 +1111,11 @@ criteria = "safe-to-deploy"
 [[exemptions.matrix-pickle-derive]]
 version = "0.2.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.mdns-sd]]
+version = "0.23.1"
+criteria = "safe-to-deploy"
+notes = "Read 2026-12-23 for ADR-094: the cache, interface choice, announcing and shutdown; forbids unsafe. Its cache has no limit, ours is in mdns.rs. Computers only."
 
 [[exemptions.memchr]]
 version = "2.8.3"
@@ -1787,6 +1802,11 @@ criteria = "safe-to-deploy"
 [[exemptions.smol_str]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.socket-pktinfo]]
+version = "0.4.3"
+criteria = "safe-to-deploy"
+notes = "Read 2026-12-23 for ADR-094: all of src; recvmsg and WSARecvMsg with checked lengths, no build script. Computers only."
 
 [[exemptions.spin]]
 version = "0.9.9"

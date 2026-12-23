@@ -248,6 +248,97 @@ async fn meet(e: &mut [Box<Engine>]) {
     pump(e, |e| e[0].nearby_with(&b) && e[1].nearby_with(&a)).await;
 }
 
+/// ADR-094: two computers without the internet find each other by themselves,
+/// over real multicast, and leave when nearby stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn computers_meet_by_themselves() {
+    let net = Net::new("mdns").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    for x in e.iter_mut() {
+        x.nearby_open().unwrap();
+        // Again, the same one.
+        x.nearby_open().unwrap();
+    }
+    e[0].send(0, "over").unwrap();
+    pump(&mut e, |e| texts(&e[1], a) == ["over"]).await;
+    e[1].send(0, "and out").unwrap();
+    pump(&mut e, |e| texts(&e[0], b).contains(&"and out")).await;
+    e[1].set_nearby(false);
+    assert!(!e[1].nearby_running() && e[1].nearby_open().is_err());
+    pump(&mut e, |e| !e[0].nearby_with(&b)).await;
+}
+
+/// The two, the one with the smaller name first.
+fn by_name(e: &mut [Box<Engine>]) -> [(usize, String, SocketAddr); 2] {
+    let mut at: Vec<_> = (e.iter_mut().enumerate())
+        .map(|(n, x)| (n, x.nearby_start().unwrap()))
+        .map(|(n, (name, port))| (n, name, SocketAddr::from(([127, 0, 0, 1], port))))
+        .collect();
+    at.sort_by(|x, y| x.1.cmp(&y.1));
+    at.try_into().unwrap()
+}
+
+/// ADR-094: the first caller's way is blocked, so the second one calls, after
+/// giving it time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_calls_when_the_first_cannot() {
+    let net = Net::new("second").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    let [first, second] = by_name(&mut e);
+    let start = Instant::now();
+    // Only the second hears of the first: their call never comes.
+    e[second.0].nearby_found(&first.1, &[first.2], None);
+    pump(&mut e, |e| e[0].nearby_with(&b) && e[1].nearby_with(&a)).await;
+    assert!(start.elapsed() >= SECOND_CALL, "it did not wait");
+}
+
+/// ADR-094: a link that works is not replaced by a second call, and calls
+/// that cross lose and repeat nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_that_cross_lose_nothing() {
+    let net = Net::new("cross").await;
+    let mut e = friends(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    let [first, second] = by_name(&mut e);
+    e[first.0].nearby_found(&second.1, &[second.2], None);
+    e[second.0].nearby_found(&first.1, &[first.2], None);
+    // Both at the same moment.
+    for x in e.iter_mut() {
+        (x.near.found.values_mut()).for_each(|f| f.next = Instant::now());
+    }
+    let mut want = Vec::new();
+    for n in 0..20 {
+        let text = format!("{n}");
+        e[n % 2].send(0, &text).unwrap();
+        want.push(text);
+        turn(&mut e);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let all = |x: &Engine, k| {
+        let mut got: Vec<u32> = texts(x, k).iter().map(|t| t.parse().unwrap()).collect();
+        got.sort_unstable();
+        got.len() == want.len()
+    };
+    pump(&mut e, |e| all(&e[0], b) && all(&e[1], a)).await;
+    whole(&e[0], b);
+    whole(&e[1], a);
+    // Each may have kept another of the two: then both end, and one call remains.
+    let until = Instant::now() + SECOND_CALL + RETRY_LOST;
+    pump(&mut e, |_| Instant::now() > until).await;
+    pump(&mut e, |e| e[0].nearby_with(&b) && e[1].nearby_with(&a)).await;
+    let links = |e: &[Box<Engine>]| (e[0].near.links[&b].id, e[1].near.links[&a].id);
+    let before = links(&e);
+    let until = Instant::now() + SECOND_CALL * 3;
+    pump(&mut e, |_| Instant::now() > until).await;
+    assert_eq!(links(&e), before, "a working link was replaced");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_without_the_internet_never_reaches_the_relay() {
     let net = Net::new("chat").await;

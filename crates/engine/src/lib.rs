@@ -9,6 +9,8 @@ pub mod emoji;
 pub mod engine;
 pub mod icons;
 pub mod markdown;
+#[cfg(not(target_os = "android"))]
+mod mdns;
 mod nearby;
 pub mod notify;
 pub mod password;
