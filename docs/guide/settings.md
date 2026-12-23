@@ -70,6 +70,20 @@ It was checked on macOS and Linux. On Windows only automatic tests ran: if somet
 
 Kilometres instead of one network: [the LoRa radio](raspberry-pi.md#lora-radio-experimental), experimental.
 
+## Messages carried by hand
+
+From 0.94.0 messages can go to a contact in a file, on a USB stick or a memory card, for when neither of you has a network. It is off by default and works on your main device only, in the terminal, the desktop app and on Android. Both of you need 0.94.0 or later.
+
+- **Turn it on, both of you.** **Terminal:** **Ctrl+P**, **s**, the **security** tab, **carry messages by hand**. **Desktop:** settings, **Contacts and devices**. **Android:** **Settings → Security**. Do it before you lose the network: what the relay took earlier is not in the file.
+- **Save:** open the chat, then **Save messages to a file** in its menu (**Ctrl+P**, **r** in the terminal), and choose the stick. The file holds everything that contact has not confirmed. If it is lost, save a new one: it has everything again.
+- **Open:** **Open a file with messages** in the menu of any chat with a contact (**Ctrl+P**, **j**). The app finds out by itself who it is from. Opening it twice does no harm.
+- **Answer the same way.** Your messages count as waiting until the contact confirms them, in a file of theirs or over the network.
+- **"Messages are missing":** something sent earlier has not reached you and may still be on the relay. **Wait** is the safe choice: go online first, then open the file. **Open anyway** reads the file now, and what is missing may be lost.
+- Texts, edits, deletes and reactions between two people go this way. Documents, groups, incognito contacts and linked devices wait for the relay. You must have written to each other before.
+- A Mac may put a second file beside it whose name starts with `._`. It is not the one to open.
+
+Whoever finds the file sees that it is from termchat.app, how many messages are in it and about how long they are. The text, the names and the keys stay hidden. A deleted file can often be recovered from a stick, so keep it out of the wrong hands or destroy it.
+
 ## Where data lives
 
 | | |
