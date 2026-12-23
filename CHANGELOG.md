@@ -24,8 +24,25 @@ the desktop app.
   default. We have no boards: it was tested with Meshtastic's own firmware
   running without a radio. If you have two, tell us how it went.
   https://termchat.app/docs/raspberry-pi/#lora-radio-experimental
-- **Terminal:** pasting works in the windows for a device's link code and
+- **A document cut off by closing the app** starts over the next time. It could
+  say it was sent while the contact had nothing.
+- **Switching connections, Tor or bridges** no longer loses messages the relay
+  had not answered yet.
+- **A channel that is removed while you write in it** no longer turns your text,
+  file or poll to `#general`. What you typed is kept.
+- **Terminal:** adding a contact leaves what you typed in Notes there. A message
+  marked in one channel is not deleted from another. Vim keys reach every chat
+  on a narrow screen. Pasting works in the windows for a device's link code and
   name, an emoji pack and a sound; before, it did nothing there.
+- **Desktop:** Undo does not bring back what you typed in another channel or
+  thread.
+- **Android:** an edit in a thread stays an edit after you go back and open it
+  again. **Show** opens a reminder from another channel.
+- **Clear history** keeps a large document that is still being sent, and removes
+  one that was declined.
+- **Scripts:** `recv` gives back every document it could not write, not only the
+  first of one second, and none that another reader took. A coding agent that
+  quits no longer sends its question to your phone.
 - **A build for 32-bit ARM** (ARMv7): `termchat` and the relay on a 32-bit
   Raspberry Pi OS. The install script picks it, and installs the relay as well
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/
