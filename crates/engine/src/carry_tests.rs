@@ -296,6 +296,33 @@ async fn a_file_read_but_not_saved_says_so() {
     erase([&e[0], &e[1]]);
 }
 
+/// A full disk: what is not saved leaves in no file, or a restart would
+/// encrypt something else with the same key, or lose what we said we read.
+#[tokio::test]
+async fn nothing_unsaved_goes_into_a_file() {
+    let mut e = two("unsaved");
+    let a = e[0].me();
+    say(&mut e[0], "text");
+    let bytes = file(&mut e[0]);
+    read(&mut e[1], &bytes);
+    let before = e[1].data.contacts[0].near.kept.len();
+    e[1].broken_disk = true;
+    let why = e[1].carry_write(&a).unwrap_err();
+    assert!(why.contains("SAVE FAILED"), "{why}");
+    assert_eq!(e[1].data.contacts[0].near.kept.len(), before);
+    e[1].broken_disk = false;
+    // The numbers of what was given up are gone, so the reader is asked.
+    let answer = file(&mut e[1]);
+    assert!(matches!(
+        e[0].carry_read(&answer, false),
+        Ok(CarryRead::Gap(_))
+    ));
+    e[0].carry_read(&answer, true).unwrap();
+    let text = |k: &data::Kept| k.msg.is_some();
+    assert!(!e[0].data.contacts[0].near.kept.iter().any(text));
+    erase([&e[0], &e[1]]);
+}
+
 #[tokio::test]
 async fn off_keeps_nothing_and_a_full_store_fits_a_file() {
     let mut e = two("full");
