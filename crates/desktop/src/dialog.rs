@@ -36,6 +36,11 @@ pub enum Dialog {
     Notice(String),
     /// ADR-094: what turning nearby on shows to the network.
     Nearby,
+    /// ADR-095: where the LoRa board is.
+    Lora {
+        place: String,
+        error: String,
+    },
     /// ADR-077: a secret for the open contact to open once, typed masked.
     SendOnce {
         text: zeroize::Zeroizing<String>,
@@ -3196,6 +3201,32 @@ impl Chat {
                                 "Messages to contacts on the same local network go straight to their device, \
                                  without the relay and without the internet. Text only, no groups.",
                             );
+                            let mut lora = s.lora.is_some();
+                            if ui
+                                .checkbox(&mut lora, "LoRa radio (experimental)")
+                                .changed()
+                            {
+                                match lora {
+                                    true => {
+                                        let port = termchat_engine::board::ports().into_iter();
+                                        next = Some(Dialog::Lora {
+                                            place: port.take(1).collect(),
+                                            error: String::new(),
+                                        });
+                                    }
+                                    false => {
+                                        s.lora = None;
+                                        self.engine.set_radio(false);
+                                    }
+                                }
+                            }
+                            let says = match s.lora {
+                                Some(_) => self.engine.radio_says(),
+                                None => "Short texts through a Meshtastic board, kilometres away and without \
+                                         any network. Anyone in range hears that the board transmits."
+                                    .into(),
+                            };
+                            hint(ui, p, &says);
                         }
                         section(ui, p, "Devices");
                         let e = &self.engine;
@@ -3813,6 +3844,25 @@ impl Chat {
                         self.status = e;
                     }
                     return false;
+                }
+                stay
+            }
+            Dialog::Lora { place, error } => {
+                ui.heading("LoRa radio");
+                ui.label(termchat_engine::Engine::radio_notice());
+                ui.add_space(6.0);
+                ui.label("USB port (/dev/ttyUSB0, COM3) or address of the board");
+                ui.text_edit_singleline(place);
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    match self.engine.radio_use(place) {
+                        Ok(()) => {
+                            s.lora = Some(place.trim().to_string());
+                            return false;
+                        }
+                        Err(e) => *error = e,
+                    }
                 }
                 stay
             }

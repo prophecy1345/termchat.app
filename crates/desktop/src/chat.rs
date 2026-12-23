@@ -431,6 +431,9 @@ impl Chat {
         if let Err(e) = chat.engine.nearby_resume() {
             chat.status = e;
         }
+        if let Err(e) = chat.engine.radio_resume() {
+            chat.status = e;
+        }
         chat
     }
 
@@ -2241,6 +2244,8 @@ impl Chat {
                         // ADR-094. ADR-038: or say why its messages are not here yet.
                         if self.engine.nearby_with(&c.key) {
                             ui.label(caps("NEARBY", p.accent));
+                        } else if self.engine.radio_alone(&c.key) {
+                            ui.label(caps("RADIO", p.accent));
                         } else if self.engine.chat_connecting(&c.key) {
                             ui.label(caps("CONNECTING…", p.warn));
                         }
@@ -2604,6 +2609,13 @@ impl Chat {
                 ),
             };
             ui.label(RichText::new(text).color(p.dim));
+        }
+        // ADR-095: what the radio does with this text.
+        if let Open::Chat(i) = at
+            && let Some(hint) =
+                (self.engine).radio_hint(&self.engine.data.contacts[i].key, &self.input)
+        {
+            ui.label(RichText::new(hint).color(p.dim));
         }
         let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
         let timer = match at {
@@ -3753,6 +3765,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 }
                 if m.nearby {
                     crate::sprites::icon(ui, Icon::Nearby, 1.0, p.dim).on_hover_text("nearby");
+                } else if m.radio {
+                    // ADR-095: "sent" only once they said so inside Olm.
+                    ui.label(RichText::new("by radio").small().color(p.dim));
                 }
                 // In a group: each reaction once, how many, and who on hover.
                 if let (Some(g), Some(list)) = (v.group, theirs) {

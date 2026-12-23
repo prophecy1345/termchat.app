@@ -104,6 +104,7 @@ async fn every_window_works_on_a_small_screen() {
             },
         ),
         (bob, Popup::Nearby),
+        (bob, Popup::Lora(input(), "no such place".into())),
         (bob, Popup::Verify),
         (bob, Popup::VerifyCode),
         (bob, Popup::Delete),
@@ -240,7 +241,8 @@ async fn nearby_asks_before_it_turns_on() {
         main(app).settings_rows(&s, 3)[at].0.clone()
     };
     assert!(label(&mut app, 8).starts_with("nearby"));
-    assert!(label(&mut app, 9).starts_with("wipe"));
+    assert!(label(&mut app, 9).starts_with("LoRa radio"));
+    assert!(label(&mut app, 10).starts_with("wipe"));
     let choose = |app: &mut App, at| {
         main(app).popup = Some(Popup::Settings { tab: 3, at });
         press(app, KeyCode::Enter);
@@ -264,7 +266,7 @@ async fn nearby_asks_before_it_turns_on() {
     choose(&mut app, 8);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
     assert!(!Settings::load(&path).nearby);
-    choose(&mut app, 9);
+    choose(&mut app, 10);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     // A linked device has no such row, and the wipe stays the last one.
     main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
@@ -275,5 +277,50 @@ async fn nearby_asks_before_it_turns_on() {
     assert!(label(&mut app, 8).starts_with("wipe"));
     choose(&mut app, 8);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// ADR-095: the radio asks for the board, refuses nonsense, and goes off at
+/// once. A pasted address gets into the field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_radio_asks_for_a_board() {
+    use termchat_engine::engine::RadioView;
+    let (dir, mut app) = deck("lora");
+    let choose = |app: &mut App| {
+        main(app).popup = Some(Popup::Settings { tab: 3, at: 9 });
+        press(app, KeyCode::Enter);
+    };
+    choose(&mut app);
+    let Some(Popup::Lora(place, _)) = &mut main(&mut app).popup else {
+        panic!("no window");
+    };
+    *place = Input::default();
+    app.on_paste("плата.local");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(&main(&mut app).popup, Some(Popup::Lora(_, e)) if e.contains("USB port")));
+    assert!(app.settings.lora.is_none());
+    let shot = draw(&app, (80, 24)).all();
+    assert!(
+        shot.contains("Experimental") && shot.contains("USB port like"),
+        "{shot}"
+    );
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    app.on_paste("127.0.0.1:9");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.settings.lora.as_deref(), Some("127.0.0.1:9"));
+    assert_ne!(*main(&mut app).engine.radio_view(), RadioView::Off);
+    let path = settings::path(&main(&mut app).path);
+    assert!(Settings::load(&path).lora.is_some());
+    choose(&mut app);
+    assert!(app.settings.lora.is_none());
+    assert_eq!(*main(&mut app).engine.radio_view(), RadioView::Off);
+    // A link code is pasted, not typed.
+    main(&mut app).popup = Some(Popup::AddDevice(Input::default()));
+    app.on_paste("termchat-link:abc");
+    assert!(
+        matches!(&main(&mut app).popup, Some(Popup::AddDevice(s)) if &**s == "termchat-link:abc")
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1104,6 +1104,8 @@ fn chat_pane(
         // ADR-094. ADR-038: or why its messages are not here yet.
         if m.engine.nearby_with(&c.key) {
             flag("nearby".into(), t.green);
+        } else if m.engine.radio_alone(&c.key) {
+            flag("radio".into(), t.green);
         } else if m.engine.chat_connecting(&c.key) {
             flag("connecting…".into(), t.yellow);
         }
@@ -1373,6 +1375,10 @@ fn chat_pane(
             spans.push(Span::styled(" (edited)", muted));
         }
         match &msg.status {
+            // ADR-095: someone on the air said it came, which proves nothing.
+            Status::Sending(_) if msg.radio => {
+                spans.push(Span::styled(" sent by radio", muted));
+            }
             Status::Queued | Status::Sending(_) => spans.push(Span::styled(" …", muted)),
             // ADR-041: delivered, and read in the accent colour.
             Status::Sent if msg.read => spans.push(Span::styled(" ✓✓", Style::new().fg(t.accent))),
@@ -1385,6 +1391,8 @@ fn chat_pane(
         }
         if msg.nearby {
             spans.push(Span::styled(" nearby", muted));
+        } else if msg.radio && !matches!(msg.status, Status::Sending(_)) {
+            spans.push(Span::styled(" radio", muted));
         }
         // In a group: each reaction once, with how many chose it.
         if let Some(list) = msg.id.and_then(|id| reactions.get(&id)) {
@@ -1820,7 +1828,11 @@ fn input_bar(
         ),
     });
     let cancel = banner.is_some();
-    if let Some(banner) = banner.or(slow) {
+    // ADR-095: what the radio does with this text.
+    let radio = m
+        .current()
+        .and_then(|c| m.engine.radio_hint(&c.key, &m.input));
+    if let Some(banner) = banner.or(slow).or(radio) {
         let w = usize::from(area.width.saturating_sub(16));
         let mut line = vec![Span::styled(
             format!(" {}", fit(&banner, w)),
@@ -4019,6 +4031,19 @@ no keys, no names. They get blocked in your groups either way.
             let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
             let lines = plain(&m.engine.nearby_notice());
             window(f, t, h, "turn on nearby?", lines, &buttons, 70, false);
+        }
+        Popup::Lora(place, error) => {
+            let mut lines = plain(engine::Engine::radio_notice());
+            lines.push(Line::from(""));
+            lines.push(Line::from(
+                "USB port (/dev/ttyUSB0, COM3) or address of the board:",
+            ));
+            lines.push(field(t, place, Some(place.cursor_chars()), 66));
+            if !error.is_empty() {
+                lines.push(Line::styled(error.as_str(), Style::new().fg(t.red)));
+            }
+            let buttons = [("↵ turn on", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "LoRa radio", lines, &buttons, 70, false);
         }
         Popup::WipeAnyway(why) => {
             let lines = plain(&format!("{why}\nWipe without telling your contacts?"));

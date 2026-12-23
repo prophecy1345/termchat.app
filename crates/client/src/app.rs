@@ -156,6 +156,8 @@ pub enum Popup {
     Moved(String, Vec<PathBuf>),
     /// ADR-094: what turning nearby on shows to the network.
     Nearby,
+    /// ADR-095: where the LoRa board is, and what is wrong with it.
+    Lora(Input, String),
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -901,6 +903,11 @@ impl App {
                         | Popup::Incognito(s)
                         | Popup::SendOnce(s)
                         | Popup::Search(s)
+                        | Popup::AddDevice(s)
+                        | Popup::RenameDevice(_, s)
+                        | Popup::AddPack(s)
+                        | Popup::ChooseSound(s)
+                        | Popup::Lora(s, _)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
                     Some(Popup::JoinGroup { nick, .. }) => nick.insert(&plain),
@@ -1053,6 +1060,9 @@ impl Main {
         main.load_draft();
         // ADR-094.
         if let Err(e) = main.engine.nearby_resume() {
+            main.status = e;
+        }
+        if let Err(e) = main.engine.radio_resume() {
             main.status = e;
         }
         main
@@ -2883,12 +2893,19 @@ impl Main {
                 ),
             ]
             .into_iter()
-            // ADR-091: between main devices only.
+            // ADR-091, ADR-095: between main devices only.
             .chain(self.engine.is_primary().then(|| {
                 row(
                     "nearby: contacts on the same network, also without the internet",
                     s.nearby,
                 )
+            }))
+            .chain(self.engine.is_primary().then(|| {
+                let says = match s.lora {
+                    Some(_) => format!("LoRa radio (experimental): {}", self.engine.radio_says()),
+                    None => "LoRa radio (experimental)".into(),
+                };
+                row(&says, s.lora.is_some())
             }))
             .chain([row("wipe everything from this device", false)])
             .collect(),
@@ -2997,6 +3014,15 @@ impl Main {
                 }
                 s.nearby = false;
                 self.engine.set_nearby(false);
+            }
+            (3, 9) if self.engine.is_primary() => {
+                if s.lora.is_none() {
+                    let port = termchat_engine::board::ports().into_iter().next();
+                    let port = Input::from(port.unwrap_or_default().as_str());
+                    return Some(Popup::Lora(port, String::new()));
+                }
+                s.lora = None;
+                self.engine.set_radio(false);
             }
             (3, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
             (0, _) => {
@@ -3446,6 +3472,20 @@ impl Main {
                 }
                 KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 8 }),
                 _ => Some(Popup::Nearby),
+            },
+            Popup::Lora(mut place, _) => match k.code {
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 9 }),
+                _ if !place.on_key(k) => Some(Popup::Lora(place, String::new())),
+                _ => {
+                    if let Err(e) = self.engine.radio_use(&place) {
+                        return self.popup = Some(Popup::Lora(place, e));
+                    }
+                    settings.lora = Some(place.trim().to_string());
+                    if let Err(e) = settings.save(&settings::path(&self.path)) {
+                        self.status = format!("cannot save settings: {e}");
+                    }
+                    Some(Popup::Settings { tab: 3, at: 9 })
+                }
             },
             Popup::WipeAnyway(_) => {
                 if k.code == KeyCode::Char('y') {
