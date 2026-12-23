@@ -282,7 +282,7 @@ impl Engine {
         self.tell_own_devices();
         self.hand_over(i);
         // Our groups: the new device takes its invite to each when it comes.
-        // ADR-078, slice A: a group joined with a code is this device's alone.
+        // ADR-078: a group joined with a code comes through its main admin.
         for g in self
             .data
             .groups

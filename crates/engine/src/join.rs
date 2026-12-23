@@ -5,7 +5,7 @@
 //! contact request. A live code spends once. The answer — full, or the
 //! roster that already names the applicant — comes on a reply queue the
 //! applicant made for this alone. Neither side ever gets a contact row,
-//! and the exchange leaves nothing in backups or on other devices (slice A).
+//! and the exchange leaves nothing in backups or on other devices.
 
 use std::time::{Duration, Instant};
 
@@ -595,15 +595,13 @@ impl Engine {
 
     /// ADR-078: asks to join with the pasted code. The nickname is the
     /// applicant's choice in the group; nothing about the group is learned
-    /// until the answer comes. One join at a time; slice A: primary only.
+    /// until the answer comes. One join at a time, primary only.
     pub fn join_group_with_code(&mut self, text: &str, nickname: &str) -> Result<(), String> {
         if self.data.joining.is_some() {
             return Err("a join is already in progress".into());
         }
         if !self.is_primary() {
-            return Err(
-                "join from your primary device; the others follow in a later version".into(),
-            );
+            return Err("join from your primary device; the others follow".into());
         }
         let code = GroupCode::decode(text).map_err(|_| "not a group join code".to_string())?;
         if code.identity.ed25519 == self.identity_key() {

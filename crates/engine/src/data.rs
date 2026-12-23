@@ -614,8 +614,8 @@ pub struct Group {
     pub pending_keys: Vec<(Ed25519Key, SecretBytes)>,
     /// We left, or were removed: read-only.
     pub left: bool,
-    /// ADR-078, slice A: joined with a one-time code, so it is this device's
-    /// alone until slice B: never announced to our linked devices.
+    /// ADR-078: joined with a one-time code. Our linked devices get in through
+    /// the main admin's `GroupDeviceGrant`, never through `OwnGroupJoin`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_by_code: bool,
     /// ADR-078, amendment 1: the level each code joiner announced, kept by
@@ -1036,7 +1036,7 @@ pub struct JoinAdmission {
 
 /// ADR-078: a join we asked for with a code. The reply queue is ours alone,
 /// made on the issuer's relay, erased once the answer is read or the join
-/// times out. Slice A: the primary device alone joins, nothing is synced.
+/// times out. Never synced to our linked devices.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct JoiningGroup {
     pub issuer: Ed25519Key,
