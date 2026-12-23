@@ -18,7 +18,7 @@ Status: accepted (M0, 2026-10-15). Русская версия: [threat-model.ru
 |---|---|
 | Internet provider, Wi-Fi, the network | That the client talks to a relay, when, and how much. Not the contents or the recipients: everything is inside TLS. With Tor on, that the client uses Tor; with Tor bridges (ADR-015), the disguised transport (obfs4, webtunnel, snowflake) instead, which a determined censor can sometimes recognise. |
 | Someone with the device's files, without the password | Nothing from the encrypted state file. On Android, file-copy protection of the state turns on at the first unlock after the first backup. While Tor bridges are on, the bridge lines in Arti's own folder (ADR-015), which Arti keeps in the clear. |
-| Relay operator (or whoever seizes the server) | Queues, not people (ADR-023): random queue IDs, when each is written to and read, message size rounded up to a bucket, and the queue of undelivered ciphertext. No user keys, no senders, no recipients by name. Which queues belong together only by a shared connection, IP address or timing: the client keeps a connection per contact, and with Tor a circuit per contact, so the first two are hidden; timing is not. IP addresses of live connections (not written to disk by default). When someone wipes their account (not with the duress password), that their queues were deleted together (ADR-009). |
+| Relay operator (or whoever seizes the server) | Queues, not people (ADR-023): random queue IDs, when each is written to and read, message size rounded up to a bucket, and the queue of undelivered ciphertext. No user keys, no senders, no recipients by name. When both queues of a conversation are on this relay, that they are a pair: the client reads one and writes to the other over the same connection. Which conversations are one person's only by a shared connection, IP address, push server or timing: the client keeps a connection per contact, and with Tor a circuit per contact, so the first two are hidden; a push server only you use and timing are not. IP addresses of live connections (not written to disk by default). When someone wipes their account (not with the duress password), that their queues were deleted together (ADR-009). |
 | A contact | The conversation with them. |
 | The provider of an AI contact you added (optional, ADR-059) | Everything sent in that AI chat, in plain text to it: what you type, a message you forward there, a file you confirm, and with each request up to the last 6 exchanges of that chat. Also your API key, the model, timing and sizes, and your IP address unless Tor is on. Not your other chats, contacts or keys, and not a file's name. The relay is not involved. Clearing memory or deleting the AI contact does not take back what the provider already has. |
 | A stranger with an invite | Can send a contact request to that invite's queue, and nowhere else. Can try to spam it or to exhaust its prekeys; the owner can make a new invite queue, which revokes the old invites. Learns nothing from the relay about anyone else's queues. |
@@ -86,15 +86,23 @@ that shows when someone was active, for as long as Prometheus keeps it.
   the same encrypted message text. [ADR-048](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/048-markdown.md)
 
 - **Metadata.** The relay knows queues, not people (ADR-023), but it still sees:
-  - **timing**: when a queue is written to and when it is read, so a message
-    into one queue followed by a read from another can link them. Only a
-    mixnet with cover traffic hides this (see "Not protected"). When the two
-    people use different relays, each relay holds one side only, and linking
-    the two takes both operators;
-  - **links by connection or IP**: each contact has its own connection and,
-    with Tor, its own circuit. Without Tor, the shared IP address shows which
-    queues are one person's, and so does the "one connection for all
-    contacts" setting, which is off by default;
+  - **which two queues are one conversation**, when both are on the same
+    relay: the client reads its own queue and writes to the contact's over
+    one connection, so the relay sees the pair at once, with Tor too. It does
+    not see whose they are. When the two people use different relays, each
+    relay holds one side only, and linking the two takes both operators;
+  - **timing**: when a queue is written to and when it is read. Conversations
+    that go quiet and wake up together over weeks are probably one person's;
+    the fewer people use the relay, the better that guess. Only a mixnet with
+    cover traffic hides this (see "Not protected");
+  - **links between conversations by connection or IP**: each contact has its
+    own connection and, with Tor, its own circuit. Without Tor, the shared IP
+    address shows which queues are one person's, and so does the "one
+    connection for all contacts" setting, which is off by default;
+  - **links by push server** (ADR-012): with UnifiedPush each queue has its
+    own endpoint, but the address names the push server. On a server many
+    people use, that says little. On one only you use, it ties all your
+    queues together, with Tor too, and it is on the relay's disk;
   - **size** rounded up to a bucket; a document (ADR-017) goes as a run of full
     16 KB messages, so its size shows to about 16 KB; a document over 1 MiB
     (ADR-043) goes as 64 KB parts, a bucket used for nothing else, so the
@@ -113,9 +121,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   alerts. The watcher needs a separate awake host and synchronized clocks.
 - **Delivery and read receipts** (ADR-041). A receipt is an encrypted
   message like any other, but its timing has a shape: a small message
-  goes back a few seconds to half a minute after one arrives. Over time
-  this lets the relay link two queues as one conversation and see when the
-  contact's device is online. Read receipts, off by default, also show
+  goes back a few seconds to half a minute after one arrives. This lets
+  the relay see when the contact's device is online, even if nobody is
+  using it. Read receipts, off by default, also show
   roughly when they opened the chat. Turning delivery receipts off takes
   this away for the messages you receive. No receipts in groups.
 - **Own status** (ADR-068). The line and the do-not-disturb mark are

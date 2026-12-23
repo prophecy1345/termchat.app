@@ -103,8 +103,9 @@ The goal is not "impossible to break" but "breaking the server is pointless".
 
 **Partly protected**
 - **Metadata.** The relay knows anonymous queues, not people: no keys, no senders,
-  no "who writes to whom" (ADR-023). It still sees when each queue is written to
-  and read, which can link queues by timing, and message size rounded up to
+  no "who writes to whom" (ADR-023). It still sees which two queues are one
+  conversation if it holds both, when each is written to and read, which over
+  time can link one person's conversations, and message size rounded up to
   512 / 4096 / 16384 bytes. Each contact gets its own connection; without Tor,
   your IP address links them. Nicknames are never visible to it.
 - **Someone with your unlocked computer.** Auto-lock after 1 to 30 idle minutes

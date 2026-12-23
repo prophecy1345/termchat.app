@@ -75,7 +75,9 @@ R -> C  QueueDeleted { recv_id }
   has a queue of their own, which only that contact writes to. Blocking a
   contact deletes their queue.
 - A client keeps one connection per queue it reads, so the relay cannot link
-  queues by connection (ADR-023, section 7); with Tor, each on its own circuit.
+  a person's queues by connection (ADR-023, section 7); with Tor, each on its
+  own circuit. Writes to that contact go over the same connection, so a relay
+  that holds both queues sees that they are a pair.
 - Queues unused for 90 days are deleted.
 - Over Tor, once the shared budget for new queues is spent (section 11), a
   client of 0.50.0 or later pays for a queue with work instead of waiting
