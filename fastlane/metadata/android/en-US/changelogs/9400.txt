@@ -1,0 +1,1 @@
+Messages can go to a contact in a file when neither of you has a network: save it from the chat to a USB stick or a memory card, and they open it in their termchat.app. The content stays end-to-end encrypted. Off by default: Settings, Security, Carry messages by hand. Turn it on before you lose the network. Both of you need 0.94.0 or later. Texts between two people for now.

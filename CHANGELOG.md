@@ -3,6 +3,29 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.94.0
+
+- **Messages carried by hand** (ADR-097). When neither of you has a network, your
+  messages can go to a contact in a file, on a USB stick or a memory card: save
+  it from the chat, and they open it in their termchat.app. In the terminal, the
+  desktop app and on Android, on your main device. Both of you need 0.94.0 or
+  later and must have written to each other before.
+- Off by default: the security tab in the terminal, Contacts and devices in the
+  desktop app, Settings → Security on Android. Turn it on before you lose the
+  network: what the relay took earlier is not in the file.
+- **Lost the stick?** Save a new file: it has everything the contact has not
+  confirmed. Opening a file twice does no harm. If something sent earlier may
+  still be on the relay, the app asks before it reads the file.
+- The text, the names and the keys are not readable in the file. Whoever finds it
+  sees that it is from termchat.app, how many messages are in it and about how
+  long they are. Texts between two people for now; documents and groups wait for
+  the relay. https://termchat.app/docs/settings/#messages-carried-by-hand
+- **LoRa radio: messages are no longer lost.** In 0.93.0 a long text or another
+  message that waited for the relay could be lost for good while you two wrote
+  back and forth by radio, and the chat could stop. Now it waits safely, and the
+  app says when it waits for your contact. Update on both sides; what was lost
+  does not come back.
+
 ## 0.93.0
 
 - **Terminal on small screens**, down to 40 columns by 12 rows. A menu, form or
