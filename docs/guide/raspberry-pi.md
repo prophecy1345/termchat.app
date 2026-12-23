@@ -67,4 +67,4 @@ Then follow [Run a relay](../self-host.md) from the service file on. At home, no
 
 ## Without the internet
 
-Messages wait until the relay can be reached again. Writing [nearby](android.md#nearby-without-the-internet), with no relay, works between Android phones only.
+Messages wait until the relay can be reached again. Writing [nearby](android.md#nearby-without-the-internet), with no relay, works between Android phones only. LoRa radios are not supported.
