@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.AiFilePreviewView
 import app.termchat.engine.Account
 import app.termchat.engine.isImage
+import app.termchat.engine.CarryOutcome
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.maxGroupDocumentBytes
@@ -619,6 +620,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         }
         "introduce" -> Introduce(m, index) { dialog = null }
         "once" -> SendOnce(m, index) { dialog = null }
+        "carry-save" -> CarrySave(m, c) { dialog = null }
+        "carry-open" -> CarryOpen(m) { dialog = null }
         "delete-here" -> Confirm(m, "Delete the selected?", DELETE_HERE, "Delete", { dialog = null }) {
             runCatching { a.deleteHere(index, picked.orEmpty().toList()) }.onFailure { m.note = it.message ?: "$it" }
             picked = null
@@ -810,6 +813,11 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                     item("Search") { ask("search") }
                     if (!c.request && !c.left && !c.blocked) item("Send once") { ask("once") }
                     item("Export") { ask("export") }
+                    // ADR-097, rule 18: only with the setting on.
+                    if (c.carry) {
+                        item("Save messages to a file") { ask("carry-save") }
+                        item("Open a file with messages") { ask("carry-open") }
+                    }
                     item("Clear history") { ask("clear") }
                     if (!c.request) item("Introduce") { ask("introduce") }
                     item("Safety number") { ask("verify") }
@@ -1314,6 +1322,93 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
         text = { Text("A plain text file, with times in UTC. It is not encrypted: anyone who can open it reads the chat, disappearing messages included. Delete it when you are done.", style = Tc.mono) },
         confirmButton = { Flat("Choose where", color = Tc.lime) { save.launch(export.name) } },
         dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
+    )
+}
+
+/** ADR-097: what waits for this contact, into a file. No "share": another app would learn who writes to whom. */
+@Composable
+private fun CarrySave(m: Model, c: ContactView, done: () -> Unit) {
+    val a = m.account ?: return done()
+    val context = LocalContext.current
+    var error by remember { mutableStateOf("") }
+    var file by remember { mutableStateOf<ByteArray?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val bytes = file
+        file = null
+        uri ?: return@rememberLauncherForActivityResult
+        m.slow({ writeDocument(context, uri, bytes ?: error("Nothing was saved. Try again.")).getOrThrow() }) { r ->
+            r.onSuccess { m.note = "Saved. The messages count as waiting until ${c.name} confirms them."; done() }
+                .onFailure { error = it.message ?: "$it" }
+            m.changed()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Save messages to a file", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Everything this contact has not confirmed, end-to-end encrypted. Carry the file to them: only they can open it. If it is lost, save a new one: it has everything again.", style = Tc.mono)
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
+            }
+        },
+        confirmButton = {
+            Flat("Choose where", enabled = !m.busy, color = Tc.lime) {
+                m.slow({ a.carryWrite(c.index, c.fingerprint) }) { r ->
+                    r.onSuccess { error = ""; file = it.data; save.launch(it.name) }
+                        .onFailure { error = it.message ?: "$it" }
+                    m.changed()
+                }
+            }
+        },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = done) },
+    )
+}
+
+/** ADR-097: a file a contact brought. Earlier messages that have not come: it asks, and waiting is the default. */
+@Composable
+private fun CarryOpen(m: Model, done: () -> Unit) {
+    val a = m.account ?: return done()
+    val context = LocalContext.current
+    var error by remember { mutableStateOf("") }
+    var gap by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    fun read(anyway: Boolean, file: () -> ByteArray) = m.slow({
+        val bytes = file()
+        bytes to a.carryRead(bytes, anyway)
+    }) { r ->
+        r.onSuccess { (bytes, outcome) ->
+            when (outcome) {
+                is CarryOutcome.Done -> { m.note = outcome.says; done() }
+                is CarryOutcome.Gap -> gap = outcome.why to bytes
+            }
+        }.onFailure { gap = null; error = it.message ?: "$it" }
+        m.changed()
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        read(false) { readDocument(context, uri).second }
+    }
+    val asked = gap
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text(if (asked == null) "Open a file with messages" else "Messages are missing", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(asked?.first ?: "A file a contact saved for you, from the stick they gave you. Opening it twice does no harm. The file stays where it is.", style = Tc.mono)
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
+            }
+        },
+        confirmButton = {
+            if (asked == null) Flat("Choose file", enabled = !m.busy, color = Tc.lime) { error = ""; pick.launch(arrayOf("*/*")) }
+            else Flat("Wait", color = Tc.lime, onClick = done)
+        },
+        dismissButton = {
+            if (asked == null) Flat("Cancel", color = Tc.dim, onClick = done)
+            else Flat("Open anyway", enabled = !m.busy, color = Tc.dim) { read(true) { asked.second } }
+        },
     )
 }
 

@@ -12,7 +12,7 @@ use termchat_engine::ai::Preset as EngineAiPreset;
 use termchat_engine::data::{Contact, Forward, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
 // Audit 2026-12-14 #8: passwords and secrets from the app are wiped here once used.
-use termchat_engine::{Engine, Happened, Unlocked};
+use termchat_engine::{CarryRead, Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -442,6 +442,8 @@ pub struct ContactView {
     pub connecting: bool,
     /// ADR-091: their phone is on the same network, and we talk to it.
     pub nearby: bool,
+    /// ADR-097: messages can go to them in a file; false while the setting is off.
+    pub carry: bool,
     /// ADR-068: their status, only with the Status setting on.
     pub status: Option<StatusView>,
     /// ADR-068: "Notify during do not disturb", ours alone.
@@ -585,6 +587,25 @@ fn pack_hash(text: &str) -> std::result::Result<[u8; 64], String> {
 pub enum Place {
     Chat { index: u32 },
     Group { index: u32 },
+}
+
+/// ADR-097: messages for one contact, for the app to write where the person chose.
+#[derive(uniffi::Record)]
+pub struct CarriedFile {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+/// ADR-097: what came of opening a file; the text is for the person.
+#[derive(uniffi::Enum)]
+pub enum CarryOutcome {
+    Done {
+        says: String,
+    },
+    /// Nothing was read: ask, with waiting as the default.
+    Gap {
+        why: String,
+    },
 }
 
 /// The text or still-held document a message can forward (ADR-017, ADR-059).
@@ -1951,9 +1972,16 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         archived: c.archived,
         connecting: e.chat_connecting(&c.key),
         nearby: e.nearby_with(&c.key),
+        carry: e.carry_with(&c.key),
         status: e.status_of(c).map(status_view),
         dnd_notify: c.dnd_notify && e.status_enabled(),
     }
+}
+
+/// ADR-097: what a person reads before turning files carried by hand on.
+#[uniffi::export]
+pub fn carry_notice() -> String {
+    Engine::carry_notice().into()
 }
 
 /// The app's own lyrebird, for Tor bridges (ADR-015); call before setup or unlock.
@@ -2256,6 +2284,31 @@ impl Account {
 
     pub fn nearby_gone(&self, name: String) {
         self.lock().nearby_gone(&name);
+    }
+
+    /// ADR-097: files carried by hand, off by default. The app keeps it with
+    /// its settings.
+    pub fn set_carry(&self, on: bool) {
+        self.lock().set_carry(on);
+    }
+
+    /// ADR-097: everything this contact has not confirmed.
+    pub fn carry_write(&self, index: u32, fingerprint: String) -> Result<CarriedFile> {
+        self.with_contact(index, &fingerprint, |e, i| {
+            let key = e.data.contacts[i].key;
+            let (name, data) = e.carry_write(&key)?;
+            Ok(CarriedFile { name, data })
+        })
+    }
+
+    /// ADR-097: a file a contact brought. `anyway`: after a `Gap`, when the
+    /// person chose not to wait.
+    pub fn carry_read(&self, file: Vec<u8>, anyway: bool) -> Result<CarryOutcome> {
+        let _rt = runtime().enter();
+        Ok(match self.lock().carry_read(&file, anyway)? {
+            CarryRead::Done(says) => CarryOutcome::Done { says },
+            CarryRead::Gap(why) => CarryOutcome::Gap { why },
+        })
     }
 
     /// ADR-068: statuses, off by default. Off clears ours for everyone it
@@ -4581,6 +4634,13 @@ mod tests {
             2,
             "no reader yet, no push instance"
         );
+        // ADR-097: off until the app turns it on; then a stray file is refused.
+        let read = || a.carry_read(b"not ours".to_vec(), false).err();
+        let off = read().unwrap().to_string();
+        a.set_carry(true);
+        assert!(off.contains("off in the settings"));
+        assert!(read().unwrap().to_string().contains("not a file"));
+        assert!(a.contacts().iter().all(|c| !c.carry), "Notes is no one");
         let me = a.fingerprint();
         drop(a);
         assert!(state_exists(dir.clone()));

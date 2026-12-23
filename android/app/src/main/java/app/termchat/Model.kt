@@ -156,6 +156,17 @@ class Model(private val context: Context) : Listener {
         changed()
     }
 
+    /** ADR-097: messages to a contact in a file, carried by hand; off by default. */
+    var carryOn by mutableStateOf(prefs.getBoolean("carry", false))
+        private set
+
+    fun carryOn(on: Boolean) {
+        carryOn = on
+        prefs.edit().putBoolean("carry", on).apply()
+        account?.setCarry(on)
+        changed()
+    }
+
     /** Announced and looking only while the app can answer: in front, or staying connected. */
     fun nearbySync() {
         val a = account
@@ -369,6 +380,7 @@ class Model(private val context: Context) : Listener {
         a.setReceipts(receipts, readReceipts)
         a.setStatusEnabled(statusEnabled)
         a.setNearby(nearbyOn)
+        a.setCarry(carryOn)
         nearbySync()
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
@@ -474,6 +486,7 @@ class Model(private val context: Context) : Listener {
         readReceipts = false
         statusEnabled = false
         nearbyOn = false
+        carryOn = false
         aiContactsOn = false
         aiForm = false
         picking = null

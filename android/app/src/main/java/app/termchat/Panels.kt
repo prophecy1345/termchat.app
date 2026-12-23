@@ -402,6 +402,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             if (p == null || Nearby.allowed(context)) m.nearbyOn(true) else allowNearby.launch(p)
         }
     }
+    var askCarry by remember { mutableStateOf(false) }
+    if (askCarry) {
+        Confirm(m, "Carry messages by hand?", app.termchat.engine.carryNotice(), "Turn on", { askCarry = false }) { m.carryOn(true) }
+    }
     val activity = LocalContext.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
@@ -595,6 +599,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             if (denied) "Android does not let termchat.app use the local network. Turn nearby off and on to be asked again, or allow \"Nearby devices\" in Android's settings."
             else "Messages to contacts on the same Wi-Fi go from phone to phone, without the relay and without the internet. Text only, no groups.",
         ) { if (m.nearbyOn) m.nearbyOn(false) else askNearby = true }
+        MenuRow(
+            "Carry messages by hand: ${if (m.carryOn) "on" else "off"}",
+            "Messages to a contact in a file, on a USB stick, when there is no network at all. Texts only, no groups.",
+        ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
     }
     if (tab == 3) {
