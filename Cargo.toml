@@ -16,6 +16,10 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 
+# Every profile a test opens derives a key: 1.25 s without this, 0.13 s with.
+[profile.dev.package.argon2]
+opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1
