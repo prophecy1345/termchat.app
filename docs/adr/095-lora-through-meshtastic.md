@@ -1,6 +1,6 @@
 # ADR-095: LoRa, through a Meshtastic board
 
-Status: **proposed** 2026-12-23, waits for the owner. No code. Русская версия: [095-lora-through-meshtastic.ru.md](095-lora-through-meshtastic.ru.md). PLAN H9. Follows part 2 of [ADR-094](094-nearby-on-computers.md): the owner wants it built without waiting for boards, with tests for what must work. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes) and [ADR-030](030-keys-by-someones-word.md) (a repeated envelope).
+Status: **accepted** 2026-12-23 (all five questions as proposed). Русская версия: [095-lora-through-meshtastic.ru.md](095-lora-through-meshtastic.ru.md). PLAN H9. Follows part 2 of [ADR-094](094-nearby-on-computers.md): the owner wants it built without waiting for boards, with tests for what must work. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes) and [ADR-030](030-keys-by-someones-word.md) (a repeated envelope).
 
 ## Context
 
@@ -127,7 +127,7 @@ Whoever fears being found must not transmit. The setting, the guide and the thre
 
 (1) `proto`: the frame and level 26, with fuzzing; (2) the engine against the made-up radio; (3) the board: TCP, then USB, with `meshtasticd` in CI; (4) terminal, desktop; (5) guides, threat model, security review; (6) a release marked experimental, and a request for testers.
 
-## Questions for the owner
+## Questions for the owner — all answered yes, 2026-12-23
 
 1. **The plain `Got`** (section 4): anyone can forge it, so it only stops repeating, and every message still goes to the relay later. In exchange the relay learns of messages the radio already carried, until a real confirmation comes. I propose yes.
 2. **No public channel** (section 6): people must first make their own channel in the Meshtastic app. One more step, but nobody else sees that termchat.app is here. I propose yes.
