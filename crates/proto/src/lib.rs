@@ -417,21 +417,114 @@ impl NearFrame {
         }
         let frame: Self = decode_exact(bytes)?;
         match &frame {
-            Self::Have(all) => {
-                let wrong = |h: &NearHave| {
-                    let rising = h.missing.windows(2).all(|w| w[0] < w[1]);
-                    let ends = h.missing.first().is_none_or(|m| *m > 0)
-                        && h.missing.last().is_none_or(|m| *m < h.last);
-                    h.settled > h.last || !rising || !ends
-                };
-                if all.iter().any(wrong) {
-                    return Err(Error::Malformed);
-                }
-            }
+            Self::Have(all) => check_haves(all)?,
             Self::Envelope(envelope) => envelope.check()?,
             Self::Ping => {}
         }
         Ok(frame)
+    }
+}
+
+fn check_haves(all: &[NearHave]) -> Result<(), Error> {
+    let wrong = |h: &NearHave| {
+        let rising = h.missing.windows(2).all(|w| w[0] < w[1]);
+        let ends = h.missing.first().is_none_or(|m| *m > 0)
+            && h.missing.last().is_none_or(|m| *m < h.last);
+        h.settled > h.last || !rising || !ends
+    };
+    match all.iter().any(wrong) {
+        true => Err(Error::Malformed),
+        false => Ok(()),
+    }
+}
+
+/// ADR-095: bytes of an envelope in one radio packet, and packets for one
+/// envelope. With our head it fits what Meshtastic carries.
+pub const LORA_PART: usize = 200;
+pub const LORA_MAX_PARTS: usize = 4;
+const LORA_VERSION: u8 = 1;
+
+/// ADR-095: what goes over the air, in the open. It names nobody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoraFrame {
+    /// Part `index` of `count`; every part but the last is full.
+    Part {
+        id: u32,
+        index: u8,
+        count: u8,
+        data: Vec<u8>,
+    },
+    /// These parts did not come, one bit each from the lowest.
+    Want { id: u32, missing: u8 },
+    /// All parts came. Anyone can say so: it proves nothing.
+    Got { id: u32 },
+}
+
+impl LoraFrame {
+    /// The parts of an envelope, or `None` if it is too long for the radio.
+    pub fn split(id: u32, envelope: &[u8]) -> Option<Vec<Self>> {
+        let count = envelope.len().div_ceil(LORA_PART);
+        if !(1..=LORA_MAX_PARTS).contains(&count) {
+            return None;
+        }
+        let part = |(index, data): (usize, &[u8])| Self::Part {
+            id,
+            index: index as u8,
+            count: count as u8,
+            data: data.to_vec(),
+        };
+        Some(envelope.chunks(LORA_PART).enumerate().map(part).collect())
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let (kind, id) = match self {
+            Self::Part { id, .. } => (0, id),
+            Self::Want { id, .. } => (1, id),
+            Self::Got { id } => (2, id),
+        };
+        let mut out = vec![LORA_VERSION, kind];
+        out.extend(id.to_le_bytes());
+        match self {
+            Self::Part {
+                index, count, data, ..
+            } => {
+                out.extend([*index, *count]);
+                out.extend(data);
+            }
+            Self::Want { missing, .. } => out.push(*missing),
+            Self::Got { .. } => {}
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let Some((&[LORA_VERSION, kind, a, b, c, d], rest)) = bytes.split_first_chunk() else {
+            return Err(Error::Malformed);
+        };
+        let id = u32::from_le_bytes([a, b, c, d]);
+        match (kind, rest) {
+            (0, [index, count, data @ ..]) => {
+                let last = index.checked_add(1) == Some(*count);
+                let whole =
+                    data.len() == LORA_PART || (last && (1..LORA_PART).contains(&data.len()));
+                let placed = index < count && usize::from(*count) <= LORA_MAX_PARTS;
+                match whole && placed {
+                    true => Ok(Self::Part {
+                        id,
+                        index: *index,
+                        count: *count,
+                        data: data.to_vec(),
+                    }),
+                    false => Err(Error::Malformed),
+                }
+            }
+            (1, [missing]) if (1..1 << LORA_MAX_PARTS).contains(missing) => Ok(Self::Want {
+                id,
+                missing: *missing,
+            }),
+            (2, []) => Ok(Self::Got { id }),
+            _ => Err(Error::Malformed),
+        }
     }
 }
 
@@ -1067,6 +1160,14 @@ pub enum Body {
         #[serde(deserialize_with = "tags_bounded")]
         tags: Vec<NearTag>,
     },
+    /// ADR-095: whether the sender has the LoRa radio on, and what they have
+    /// read, so that nothing kept for the radio is sent for ever. From one
+    /// contact's primary device to the other's.
+    Lora {
+        on: bool,
+        #[serde(deserialize_with = "haves_bounded")]
+        have: Vec<NearHave>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1099,7 +1200,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 68;
+const KNOWN_KINDS: u32 = 69;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1125,6 +1226,8 @@ pub const GROUP_DEVICES_LEVEL: u16 = 23;
 pub const ROSTER_PROOF_LEVEL: u16 = 24;
 /// ADR-091: the level from which a contact takes `Near`.
 pub const NEAR_LEVEL: u16 = 25;
+/// ADR-095: the level from which a contact takes `Lora`.
+pub const LORA_LEVEL: u16 = 26;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1285,7 +1388,7 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 22 = joining a group with a one-time code (ADR-078), 23 = a code
 /// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
 /// prove their key (ADR-084), 25 = nearby without the internet (ADR-091).
-pub const UNDERSTANDS: u16 = NEAR_LEVEL;
+pub const UNDERSTANDS: u16 = LORA_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1947,6 +2050,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::GroupDeviceGrant { .. }
             // ADR-091: keys and tags are for one contact.
             | Body::Near { .. }
+            // ADR-095: what we read of one contact's messages.
+            | Body::Lora { .. }
     )
 }
 
@@ -2364,6 +2469,10 @@ fn check_body(body: &Body) -> Result<(), Error> {
                 false => Ok(()),
             }
         }
+        Body::Lora { have, .. } => match have.len() > MAX_NEAR_SESSIONS {
+            true => Err(Error::Malformed),
+            false => check_haves(have),
+        },
         Body::GroupDeviceGrant {
             group,
             device,
@@ -2724,6 +2833,12 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(near)).unwrap();
         assert_eq!(raw[head.len()], 67);
+        let lora = Body::Lora {
+            on: true,
+            have: Vec::new(),
+        };
+        let raw = postcard::to_allocvec(&with(lora)).unwrap();
+        assert_eq!(raw[head.len()], 68);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3609,6 +3724,93 @@ mod tests {
             assert!(with(bad).to_padded().is_err());
         }
         assert!(group_with(near(1)).to_padded().is_err());
+    }
+
+    /// ADR-095: what we read goes to one contact, bounded.
+    #[test]
+    fn lora_roundtrips_and_is_direct_only() {
+        let have = |last, missing: Vec<u64>| NearHave {
+            session: [7; 16],
+            last,
+            settled: 0,
+            missing,
+        };
+        let lora = |have| Body::Lora { on: true, have };
+        for all in [vec![], vec![have(9, vec![2, 5]); MAX_NEAR_SESSIONS]] {
+            let inner = with(lora(all));
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        }
+        for bad in [
+            lora(vec![have(9, vec![]); MAX_NEAR_SESSIONS + 1]),
+            lora(vec![have(9, vec![5, 2])]),
+            lora(vec![have(9, vec![9])]),
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(lora(vec![])),
+            },
+        ] {
+            assert!(with(bad).to_padded().is_err());
+        }
+        assert!(group_with(lora(vec![])).to_padded().is_err());
+    }
+
+    #[test]
+    fn lora_frames_split_and_join() {
+        for len in [1, 199, 200, 201, 580, 686, LORA_PART * LORA_MAX_PARTS] {
+            let envelope: Vec<u8> = (0..len).map(|n| n as u8).collect();
+            let parts = LoraFrame::split(7, &envelope).unwrap();
+            assert_eq!(parts.len(), len.div_ceil(LORA_PART));
+            let mut whole: Vec<u8> = Vec::new();
+            for (n, p) in parts.iter().enumerate() {
+                let bytes = p.encode();
+                // More than this the board does not carry.
+                assert!(bytes.len() <= 227);
+                assert_eq!(LoraFrame::decode(&bytes).as_ref(), Ok(p));
+                let LoraFrame::Part { index, data, .. } = p else {
+                    panic!("not a part");
+                };
+                assert_eq!(usize::from(*index), n);
+                whole.extend(data);
+            }
+            assert_eq!(whole, envelope);
+        }
+        assert_eq!(LoraFrame::split(7, &[]), None);
+        assert_eq!(
+            LoraFrame::split(7, &[0; LORA_PART * LORA_MAX_PARTS + 1]),
+            None
+        );
+        for f in [
+            LoraFrame::Want { id: 1, missing: 5 },
+            LoraFrame::Got { id: u32::MAX },
+        ] {
+            assert_eq!(LoraFrame::decode(&f.encode()), Ok(f));
+        }
+        let part = |index, count, len| {
+            LoraFrame::Part {
+                id: 1,
+                index,
+                count,
+                data: vec![0; len],
+            }
+            .encode()
+        };
+        for bad in [
+            part(1, 1, 5),
+            part(0, 5, 200),
+            part(0, 0, 200),
+            part(0, 2, 199),
+            part(1, 2, 0),
+            part(1, 2, 201),
+            LoraFrame::Want { id: 1, missing: 0 }.encode(),
+            LoraFrame::Want { id: 1, missing: 16 }.encode(),
+            vec![1, 2, 0, 0, 0, 0, 0],
+            vec![2, 2, 0, 0, 0, 0],
+            vec![1, 3, 0, 0, 0, 0],
+            vec![1, 2, 0],
+            vec![],
+        ] {
+            assert!(LoraFrame::decode(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -92,3 +92,15 @@ name = "near"
 path = "fuzz_targets/near.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "lora"
+path = "fuzz_targets/lora.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "board"
+path = "fuzz_targets/board.rs"
+test = false
+doc = false
