@@ -18,6 +18,14 @@ the desktop app.
   the desktop app. On Windows only automatic tests have run so far.
 - **Nearby finds each other more often.** If one side cannot get through, a
   firewall for example, the other now calls too. On Android as well.
+- **LoRa radio, experimental** (ADR-095). Short texts reach a contact
+  kilometres away through a Meshtastic board, when neither the relay nor their
+  device nearby can be reached. In the terminal and desktop apps, off by
+  default. We have no boards: it was tested with Meshtastic's own firmware
+  running without a radio. If you have two, tell us how it went.
+  https://termchat.app/docs/raspberry-pi/#lora-radio-experimental
+- **Terminal:** pasting works in the windows for a device's link code and
+  name, an emoji pack and a sound; before, it did nothing there.
 - **A build for 32-bit ARM** (ARMv7): `termchat` and the relay on a 32-bit
   Raspberry Pi OS. The install script picks it, and installs the relay as well
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/

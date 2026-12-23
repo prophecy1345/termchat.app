@@ -240,6 +240,29 @@ NearHave { session: [u8; 16], last: u64, settled: u64, missing: Vec<u64> }
 - A contact's envelopes are read at 5 a second after a burst of 300, over all
   their connections; other frames count a quarter.
 
+### Over a LoRa radio (ADR-095)
+
+When neither the relay nor the contact's device nearby can be reached for 30 s,
+an envelope of at most 800 bytes and `olm_type` 1 goes through a Meshtastic
+board: port 256, to every node, on the first channel with a key of its own.
+A packet, integers little-endian:
+
+```
+1, 0, id: u32, index: u8, count: u8, data     // Part: 200 bytes, the last one fewer; count <= 4
+1, 1, id: u32, missing: u8                    // Want: one bit a part, from the lowest
+1, 2, id: u32                                 // Got: all parts came, and are saved
+```
+
+- `id` is random for a message and stays with it when it goes again. The reader
+  tries the sessions of its LoRa contacts; what none opens is dropped in silence.
+- `Got` and `Want` are not authenticated. `Want` brings parts again at most 3
+  times; `Got` ends the repeating, and the message still goes to the relay.
+- `Lora { on, have }` (level 26, section 7) says inside Olm what was read,
+  after 10 messages or 10 minutes. It goes before other messages. At most 20
+  messages go out past it.
+- No answer: again after 2, 5 and 15 minutes, then every hour for a day, then
+  once the contact is heard. At most 360 s of air in an hour.
+
 ## 6. Envelope
 
 ```
@@ -294,6 +317,10 @@ entry exactly, and stores a roster member's key only with such a proof.
 `Understands` level 25) goes one to one between primary devices: the TLS key
 and the tags its sender will show this contact nearby (section 5), one a UTC
 day from `first_day`, at most 48. No tags: nearby is off.
+
+`Lora { on: bool, have: Vec<NearHave> }` (ADR-095, `Understands` level 26) goes
+one to one between primary devices: whether the sender's LoRa radio is on, and
+what they read (section 5).
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 

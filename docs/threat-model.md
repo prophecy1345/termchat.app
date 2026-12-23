@@ -355,6 +355,19 @@ that shows when someone was active, for as long as Prometheus keeps it.
   through. On a computer it reads announcements from strangers itself, with the
   mdns-sd library; one who sends them without end stops the search for ten
   minutes, not the app.
+- **The LoRa radio (ADR-095).** Off by default, experimental, never tried by us
+  on real boards. It shows more than anything else here. Within kilometres
+  anyone hears that a board transmits, when and how much; its number never
+  changes; and it can be located by direction finding. Packets go to everyone,
+  so the receiver is not named, but the timing of an answer hints at it. Who
+  has the channel's key also sees that this is termchat.app, and which packets
+  belong to one stretch of a conversation. Nobody sees the text, names or keys:
+  the first messages of a session, which carry the sender's key, never go this
+  way. Anyone can jam, replay, or forge the word that a message came; that
+  delays it or costs air, and it still goes to the relay later. The board
+  itself can give more away, its position above all: termchat.app warns of
+  that, but does not change its settings. The link to the board on USB or in
+  the local network is not encrypted; only ciphertext passes there.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

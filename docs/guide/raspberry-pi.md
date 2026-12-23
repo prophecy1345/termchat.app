@@ -76,4 +76,26 @@ sudo nmcli device wifi hotspot ssid deck password "at least 8 characters"   # on
 sudo nmcli device wifi connect deck password "at least 8 characters"        # on the second
 ```
 
-A phone with termchat.app can join it too. Everything else waits until the relay can be reached again. LoRa radios are not supported.
+A phone with termchat.app can join it too. Everything else waits until the relay can be reached again.
+
+## LoRa radio (experimental)
+
+From 0.93.0 short texts can go through a [Meshtastic](https://meshtastic.org) board, kilometres away and without any network. **We have no boards.** It was tested with the makers' own firmware running without a radio. If you have two boards, [tell us how it went](https://github.com/prophecy1345/termchat.app/issues).
+
+What you need, on both sides: a board on USB or Wi-Fi, or a radio module on the Pi with `meshtasticd`; and termchat.app on your main device, with the contact already added.
+
+1. In the Meshtastic app set the **region**, and add a **channel with a key of its own**, the same on both boards (share its QR code). termchat.app never uses the public channel and never changes the board's settings.
+2. Turn off **position** and **MQTT uplink** there. A board with GPS tells the network where it is.
+3. In termchat.app: **Ctrl+P**, **s**, **security**, **LoRa radio**; in the desktop app **Contacts and devices**. Give the USB port (`/dev/ttyUSB0`, `COM3`) or the address.
+4. Write to each other once over the internet. Your apps tell each other about the radio, and the keys of the first messages do not belong on the air.
+
+Then:
+
+- The radio is used only when neither the relay nor the contact's device nearby can be reached for half a minute. **radio** in the chat's header says so.
+- Texts up to 380 bytes go, about 380 Latin or 190 Cyrillic letters, also edits, deletions and reactions. Longer texts, documents and groups wait for the relay.
+- A text takes 5 seconds on the air and may take minutes to arrive. termchat.app transmits at most 6 minutes an hour.
+- **sent by radio** means that someone answered that it came. That can be forged, so the message also goes to the relay later. A tick means the contact has confirmed it.
+
+Anyone within kilometres can hear that your board transmits, when and how much, and can find where it is. They do not learn the text, the names or whom you write to. **Do not transmit where being found is a danger.**
+
+On Linux your user needs access to the port: `sudo usermod -aG dialout $USER`, then log in again.

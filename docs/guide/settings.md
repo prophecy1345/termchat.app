@@ -68,6 +68,8 @@ Everyone on that network can see that your computer has termchat.app. Many compu
 
 It was checked on macOS and Linux. On Windows only automatic tests ran: if something does not work, [open an issue](https://github.com/prophecy1345/termchat.app/issues).
 
+Kilometres instead of one network: [the LoRa radio](raspberry-pi.md#lora-radio-experimental), experimental.
+
 ## Where data lives
 
 | | |

@@ -1,6 +1,6 @@
 # ADR-095: LoRa, through a Meshtastic board
 
-Status: **accepted** 2026-12-23 (all five questions as proposed). Русская версия: [095-lora-through-meshtastic.ru.md](095-lora-through-meshtastic.ru.md). PLAN H9. Follows part 2 of [ADR-094](094-nearby-on-computers.md): the owner wants it built without waiting for boards, with tests for what must work. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes) and [ADR-030](030-keys-by-someones-word.md) (a repeated envelope).
+Status: **accepted and implemented** 2026-12-23, for 0.93.0 (all five questions as proposed; what came out differently is in [Changed while building](#changed-while-building)). Never tried on a real board. Русская версия: [095-lora-through-meshtastic.ru.md](095-lora-through-meshtastic.ru.md). PLAN H9. Follows part 2 of [ADR-094](094-nearby-on-computers.md): the owner wants it built without waiting for boards, with tests for what must work. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes) and [ADR-030](030-keys-by-someones-word.md) (a repeated envelope).
 
 ## Context
 
@@ -113,6 +113,20 @@ Whoever fears being found must not transmit. The setting, the guide and the thre
 | USB framing | the same bytes through a pseudo-terminal, on Linux and macOS |
 
 **What we cannot check:** range, real interference, boards of different makes, and USB on Windows. This is what users will tell us, and why it is called experimental.
+
+## Changed while building
+
+The tests of the table above found three mistakes in this plan:
+
+- **Two sides that gave up waited for each other for ever.** After 2, 5 and 15 minutes a message now goes again every hour for a day, and only then waits until the contact is heard.
+- **The confirmation stood in its own queue.** `have` was behind the messages that waited for the other side's `have`. It now goes first, and while the radio is the only way at most 16 messages are encrypted ahead; the rest waits as written. Otherwise what overtook them could have cost Olm their keys.
+- **A gap looked like a loss.** What comes over the air no longer brings the line "message(s) missing": `have` overtakes texts, and long texts wait for the relay.
+
+Also:
+
+- `Want` is sent only to a board a contact wrote from before. Nobody else can know whether a message is for them until all of it is there.
+- The settings also warn when the board passes the channel on to the internet (MQTT uplink).
+- `serialport` brings one crate more than was said: `nix` 0.26.4, on Linux and macOS.
 
 ## Rejected
 
