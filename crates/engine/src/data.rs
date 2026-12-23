@@ -2946,6 +2946,18 @@ impl Data {
             }
             g.clear_colliding_reactions();
         }
+        // Audit 2026-12-23, finding 1: parts given to a link that never came up
+        // are gone with it, and nothing says which. The document starts over;
+        // the receiver drops the piece it has.
+        let chats = data.contacts.iter_mut().flat_map(|c| &mut c.messages);
+        let groups = data.groups.iter_mut().flat_map(|g| &mut g.messages);
+        for m in chats.chain(groups).filter(|m| m.mine) {
+            if let (Status::Queued, Some(f)) = (&m.status, m.file.as_mut())
+                && f.large.is_none()
+            {
+                f.done = 0;
+            }
+        }
         let contacts = data.contacts.iter_mut().flat_map(|c| {
             // ADR-091: a kept envelope goes on by itself. One saved right
             // before its message was marked must not go twice.
@@ -3397,7 +3409,7 @@ pub fn bind_quotes(msgs: &mut [Msg]) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MsgKey {
     pub id: Option<u64>,
     pub mine: bool,

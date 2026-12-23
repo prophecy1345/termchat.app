@@ -1279,9 +1279,7 @@ impl Main {
         // An open group feed is read as it comes (ADR-074).
         if let Some(g) = self.group_index() {
             if self.engine.open_group_feed(g, self.feed).is_err() {
-                // The open channel was removed: back to #general (ADR-074, section 7).
-                self.switch_feed(engine::GroupFeed::default());
-                self.status = "the channel is no longer available".into();
+                self.channel_gone();
             }
         } else {
             self.engine.close_group_feed();
@@ -1360,6 +1358,19 @@ impl Main {
             .or_else(|| Some(people + groups.iter().position(|g| Some(g.id) == group)?));
         if let Some(row) = row {
             self.selected = row;
+        }
+    }
+
+    /// The new contact opens. It takes the row of Notes, and pushes the
+    /// groups down: what is typed there stays there.
+    fn add_contact(&mut self, invite: &str, incognito: bool) {
+        let open = self.open_chat();
+        match self.engine.add(invite, incognito) {
+            Ok(i) => {
+                self.reopen(open);
+                self.select(i);
+            }
+            Err(e) => self.status = e,
         }
     }
 
@@ -1522,12 +1533,37 @@ impl Main {
         let Some(g) = self.group_index() else { return };
         self.close_thread();
         self.stash_draft();
+        // Typed in a channel that is gone: it goes along to the one chosen.
+        let orphan = self
+            .feed
+            .channel()
+            .is_none()
+            .then(|| self.input.to_string());
         self.feed = feed;
         self.compose = Compose::New;
         self.picked = None;
+        self.marked.clear();
         self.scroll = 0;
         self.load_draft();
+        if let Some(text) = orphan.filter(|_| self.input.is_empty()) {
+            self.input = Input::from(text.as_str());
+        }
         let _ = self.engine.open_group_feed(g, feed);
+    }
+
+    /// ADR-074, section 7: the open channel was removed. Its rows are among
+    /// the earlier channels now, where nothing is written: what is typed, or
+    /// a file or poll being made, must not end up in a neighbour.
+    fn channel_gone(&mut self) {
+        let Some(g) = self.group_index() else { return };
+        self.close_thread();
+        self.feed = engine::GroupFeed::Former;
+        self.compose = Compose::New;
+        self.picked = None;
+        self.marked.clear();
+        self.scroll = 0;
+        let _ = self.engine.open_group_feed(g, self.feed);
+        self.status = "the channel is no longer available: choose another".into();
     }
 
     /// The feed a group row lives in.
@@ -1688,6 +1724,11 @@ impl Main {
             }
             return;
         }
+        if self.vim.target == VimTarget::List && hits.list.is_empty() {
+            let rows = self.engine.data.people() + self.engine.data.groups.len();
+            let row = if first { 0 } else { rows.saturating_sub(1) };
+            return self.select(self.from_row(row));
+        }
         match (self.vim.target, first) {
             (VimTarget::List, true) => self.vim_list_row(0, hits),
             (VimTarget::List, false) => {
@@ -1824,6 +1865,8 @@ impl Main {
                 KeyCode::Char(c @ ('j' | 'k')) => {
                     let d = if c == 'j' { 1 } else { -1 };
                     match self.vim.target {
+                        // A narrow screen draws no list: the arrows' way.
+                        VimTarget::List if hits.list.is_empty() => self.select(self.step(d)),
                         VimTarget::List => {
                             let code = if c == 'j' { KeyCode::Down } else { KeyCode::Up };
                             if hits.groups.is_empty() {
@@ -4117,10 +4160,7 @@ impl Main {
             Popup::Add(s)
                 if k.code == KeyCode::Char('n') && k.modifiers.contains(KeyModifiers::CONTROL) =>
             {
-                match self.engine.add(&s, true) {
-                    Ok(i) => self.select(i),
-                    Err(e) => self.status = e,
-                }
+                self.add_contact(&s, true);
                 None
             }
             Popup::Add(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
@@ -4138,10 +4178,7 @@ impl Main {
                             }
                         }
                     } else {
-                        match self.engine.add(&s, false) {
-                            Ok(i) => self.select(i),
-                            Err(e) => self.status = e,
-                        }
+                        self.add_contact(&s, false);
                         None
                     }
                 }
@@ -5755,6 +5792,43 @@ mod tests {
             }
             assert_eq!(main.open_chat(), open);
             assert_eq!(&*main.input, "for here only");
+        }
+        // Audit 2026-12-23, finding 2: one we add ourselves opens, empty; what
+        // was typed in Notes and in the group stays there.
+        let mut settings = Settings::default();
+        for (n, ctrl) in [(3, false), (4, true)] {
+            let mut other = alone(&dir.join(format!("new{n}")), &url);
+            let deadline = std::time::Instant::now() + Duration::from_secs(40);
+            let invite = loop {
+                while let Ok(ev) = other.events.try_recv() {
+                    other.on_relay(ev);
+                }
+                other.tick();
+                match other.invite() {
+                    Ok(invite) => break invite,
+                    Err(_) => until(deadline).await,
+                }
+            };
+            for place in 0..2 {
+                let row = match place {
+                    0 => main.engine.data.people() + 1,
+                    _ => main.engine.notes().unwrap_or(usize::MAX),
+                };
+                main.select(row);
+                main.input = Input::from(format!("kept {n}{place}").as_str());
+            }
+            main.popup = Some(Popup::Add(Input::from(invite.as_str())));
+            let key = match ctrl {
+                false => KeyEvent::from(KeyCode::Enter),
+                true => KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            };
+            main.on_key(key, false, &mut settings);
+            assert!(main.current().is_some_and(|c| !c.notes), "{}", main.status);
+            assert_eq!(&*main.input, "");
+            main.select(main.engine.notes().unwrap_or(usize::MAX));
+            assert_eq!(&*main.input, format!("kept {n}1"));
+            main.select(main.engine.data.people() + 1);
+            assert_eq!(&*main.input, format!("kept {n}0"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

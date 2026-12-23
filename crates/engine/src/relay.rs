@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
@@ -96,15 +96,26 @@ pub fn bridge_transport(_line: &str) -> Option<String> {
 /// Handle to the background connection. Dropping it closes the connection.
 #[derive(Clone)]
 pub struct Relay {
-    tx: mpsc::UnboundedSender<Outgoing>,
+    tx: mpsc::UnboundedSender<Out>,
     wake: Arc<Notify>,
     hurry: Arc<Notify>,
     pushed: Arc<AtomicBool>,
-    /// `Send` frames the relay has not answered yet, queued ones included.
-    unanswered: Arc<AtomicUsize>,
+    pending: Pending,
 }
 
-struct Outgoing {
+/// `Send` frames the relay has not answered yet by `client_id`, those not on
+/// the wire included. Outside the link, so another can go on with them.
+type Pending = Arc<Mutex<BTreeMap<u64, Outgoing>>>;
+
+/// For the link's task: a `Send` waits in `Pending`, or a frame of its own.
+enum Out {
+    Send(QueueId),
+    Frame(ClientFrame),
+}
+
+/// A `Send` nobody answered yet.
+#[derive(Clone)]
+pub(crate) struct Outgoing {
     frame: ClientFrame,
     group_session: Option<Arc<AtomicBool>>,
     /// To a group: the relay does not hold its order (ADR-054), one at a time.
@@ -112,6 +123,10 @@ struct Outgoing {
 }
 
 impl Outgoing {
+    pub(crate) fn to(&self) -> Option<QueueId> {
+        queue(&self.frame)
+    }
+
     fn cancelled(&self) -> bool {
         self.group_session
             .as_ref()
@@ -167,7 +182,7 @@ impl Relay {
         let wake = Arc::new(Notify::new());
         let hurry = Arc::new(Notify::new());
         let pushed = Arc::new(AtomicBool::new(false));
-        let unanswered = Arc::new(AtomicUsize::new(0));
+        let pending = Pending::default();
         let link = Link {
             url: url.to_owned(),
             #[cfg(feature = "tor")]
@@ -182,7 +197,7 @@ impl Relay {
             #[cfg(feature = "tor")]
             asked: 0,
             events: events_tx,
-            pending: BTreeMap::new(),
+            pending: Arc::clone(&pending),
             in_flight: BTreeMap::new(),
             ordered: false,
             retry: BTreeMap::new(),
@@ -192,7 +207,6 @@ impl Relay {
             wake: Arc::clone(&wake),
             hurry: Arc::clone(&hurry),
             pushed: Arc::clone(&pushed),
-            unanswered: Arc::clone(&unanswered),
             heard: SystemTime::now(),
         };
         tokio::spawn(link.run(rx));
@@ -202,7 +216,7 @@ impl Relay {
                 wake,
                 hurry,
                 pushed,
-                unanswered,
+                pending,
             },
             events,
         ))
@@ -228,28 +242,45 @@ impl Relay {
         group_session: Option<Arc<AtomicBool>>,
         group: bool,
     ) -> Result<(), Error> {
-        let counted = matches!(frame, ClientFrame::Send { .. });
-        if counted {
-            self.unanswered.fetch_add(1, Ordering::Relaxed);
-        }
-        self.tx
-            .send(Outgoing {
-                frame,
-                group_session,
-                group,
-            })
-            .map_err(|_| {
-                if counted {
-                    self.unanswered.fetch_sub(1, Ordering::Relaxed);
-                }
-                Error::Closed
-            })
+        let ClientFrame::Send {
+            client_id, send_id, ..
+        } = &frame
+        else {
+            return self.tx.send(Out::Frame(frame)).map_err(|_| Error::Closed);
+        };
+        let (client_id, send_id) = (*client_id, *send_id);
+        let outgoing = Outgoing {
+            frame,
+            group_session,
+            group,
+        };
+        lock(&self.pending).insert(client_id, outgoing);
+        self.tx.send(Out::Send(send_id)).map_err(|_| {
+            lock(&self.pending).remove(&client_id);
+            Error::Closed
+        })
+    }
+
+    /// Takes what the relay did not answer, for another link to go on with.
+    /// It may have come: the reader drops a repeat.
+    pub(crate) fn take_unanswered(&self) -> BTreeMap<u64, Outgoing> {
+        std::mem::take(&mut lock(&self.pending))
+    }
+
+    /// Goes on with what another link left.
+    pub(crate) fn go_on(&self, outgoing: Outgoing) {
+        let Outgoing {
+            frame,
+            group_session,
+            group,
+        } = outgoing;
+        let _ = self.queue_frame(frame, group_session, group);
     }
 
     /// `Send` frames not yet accepted or refused for good. A process that
     /// exits before this is 0 loses them: the ratchet has moved on already.
     pub fn unanswered(&self) -> usize {
-        self.unanswered.load(Ordering::Relaxed)
+        lock(&self.pending).len()
     }
 
     /// The app woke up or came on screen (ADR-012): stop waiting to reconnect,
@@ -296,13 +327,13 @@ struct Link {
     /// Our own outgoing queue, for a solved puzzle (ADR-056). Weak: the link
     /// still stops when the app drops every `Relay`.
     #[cfg(feature = "tor")]
-    own: mpsc::WeakUnboundedSender<Outgoing>,
+    own: mpsc::WeakUnboundedSender<Out>,
     /// `GetPuzzle` frames on this connection still unanswered: a puzzle
     /// nobody asked for is not solved, or a relay could burn our CPU.
     #[cfg(feature = "tor")]
     asked: usize,
-    /// Unanswered `Send` frames by `client_id`.
-    pending: BTreeMap<u64, Outgoing>,
+    /// Shared with `Relay`.
+    pending: Pending,
     /// ADR-020, ADR-054: per queue written to, the `Send` frames on the wire,
     /// oldest first, so the relay takes them in order even when it refuses
     /// one for now.
@@ -321,8 +352,6 @@ struct Link {
     hurry: Arc<Notify>,
     /// Set by `Relay::check`: a push came, check the connection held now.
     pushed: Arc<AtomicBool>,
-    /// Shared with `Relay::unanswered`.
-    unanswered: Arc<AtomicUsize>,
     /// Last word from the relay, wall clock: the monotonic one stops while
     /// the phone sleeps.
     heard: SystemTime,
@@ -368,7 +397,7 @@ impl Link {
         }
     }
 
-    async fn run(mut self, mut out: mpsc::UnboundedReceiver<Outgoing>) {
+    async fn run(mut self, mut out: mpsc::UnboundedReceiver<Out>) {
         tokio::select! {
             _ = tokio::time::sleep(self.delay) => {}
             () = self.hurry.notified() => {}
@@ -409,7 +438,7 @@ impl Link {
     /// meanwhile, and the link must not outlive it: give up on the
     /// connection attempt as soon as the event receiver is gone. Once connected,
     /// `talk` drains queued frames (acks) before it stops.
-    async fn session(&mut self, out: &mut mpsc::UnboundedReceiver<Outgoing>) -> End {
+    async fn session(&mut self, out: &mut mpsc::UnboundedReceiver<Out>) -> End {
         let events = self.events.clone();
         let connected = tokio::select! {
             ws = self.connect() => ws,
@@ -471,7 +500,7 @@ impl Link {
     async fn talk<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         mut ws: WebSocketStream<S>,
-        out: &mut mpsc::UnboundedReceiver<Outgoing>,
+        out: &mut mpsc::UnboundedReceiver<Out>,
     ) -> End {
         if self.handshake(&mut ws).await.is_none() {
             return End::Lost(false);
@@ -496,8 +525,7 @@ impl Link {
             self.asked = 0;
         }
         self.retry.clear();
-        let all: BTreeSet<QueueId> = self
-            .pending
+        let all: BTreeSet<QueueId> = lock(&self.pending)
             .values()
             .filter_map(|o| queue(&o.frame))
             .collect();
@@ -520,7 +548,7 @@ impl Link {
                     let quiet = self.heard.elapsed().unwrap_or(Duration::ZERO);
                     let pushed = self.pushed.swap(false, Ordering::Relaxed);
                     if (pushed || quiet > STALE) && probe.is_none() {
-                        if ws.send(Message::Ping(Default::default())).await.is_err() {
+                        if put(&mut ws, Message::Ping(Default::default())).await.is_none() {
                             return End::Lost(true);
                         }
                         probe = Some((Instant::now() + PROBE, SystemTime::now()));
@@ -535,21 +563,14 @@ impl Link {
                 }
                 frame = out.recv() => {
                     let Some(outgoing) = frame else { return End::Stop };
-                    let sent = match &outgoing.frame {
-                        ClientFrame::Send { client_id, send_id, .. } => {
-                            let to = *send_id;
-                            if self.pending.insert(*client_id, outgoing).is_some() {
-                                // The same id twice counts once.
-                                self.unanswered.fetch_sub(1, Ordering::Relaxed);
-                            }
-                            self.pump(&mut ws, to).await
-                        }
-                        _ => {
+                    let sent = match outgoing {
+                        Out::Send(to) => self.pump(&mut ws, to).await,
+                        Out::Frame(frame) => {
                             #[cfg(feature = "tor")]
-                            if outgoing.frame == ClientFrame::GetPuzzle {
+                            if frame == ClientFrame::GetPuzzle {
                                 self.asked += 1;
                             }
-                            write(&mut ws, &outgoing.frame).await
+                            write(&mut ws, &frame).await
                         }
                     };
                     if sent.is_none() {
@@ -568,11 +589,7 @@ impl Link {
                             tokio::task::spawn_blocking(move || {
                                 // Unsolvable: a plain ask, refused, waits out its turn.
                                 let frame = solve(seed, effort).unwrap_or(ClientFrame::CreateQueue);
-                                let _ = own.send(Outgoing {
-                                    frame,
-                                    group_session: None,
-                                    group: false,
-                                });
+                                let _ = own.send(Out::Frame(frame));
                             });
                         }
                         continue;
@@ -629,7 +646,7 @@ impl Link {
             } => *client_id,
             _ => return Answer::Other,
         };
-        let Some(to) = self.pending.get(&id).and_then(|o| queue(&o.frame)) else {
+        let Some(to) = lock(&self.pending).get(&id).and_then(|o| queue(&o.frame)) else {
             return Answer::Unsolicited;
         };
         let Some(wire) = self.in_flight.get_mut(&to) else {
@@ -657,9 +674,7 @@ impl Link {
             }
             return Answer::Retry(to);
         }
-        if self.pending.remove(&id).is_some() {
-            self.unanswered.fetch_sub(1, Ordering::Relaxed);
-        }
+        lock(&self.pending).remove(&id);
         self.retry.remove(&to);
         Answer::Done(to)
     }
@@ -679,28 +694,30 @@ impl Link {
         let wide = self.ordered && retrying.is_none();
         loop {
             let wire = self.in_flight.entry(to).or_default();
-            let next = self
-                .pending
-                .iter()
-                .find(|(id, o)| queue(&o.frame) == Some(to) && !wire.contains(id));
-            let Some((&id, outgoing)) = next else {
-                return Some(());
+            let frame = {
+                let mut pending = lock(&self.pending);
+                let next = pending
+                    .iter()
+                    .find(|(id, o)| queue(&o.frame) == Some(to) && !wire.contains(id));
+                let Some((&id, outgoing)) = next else {
+                    return Some(());
+                };
+                let room = match wide && !outgoing.group {
+                    true => IN_FLIGHT,
+                    false => 1,
+                };
+                if wire.len() >= room {
+                    return Some(());
+                }
+                // A move or revocation invalidates ciphertext still queued here.
+                if outgoing.cancelled() {
+                    pending.remove(&id);
+                    continue;
+                }
+                wire.push(id);
+                outgoing.frame.clone()
             };
-            let room = match wide && !outgoing.group {
-                true => IN_FLIGHT,
-                false => 1,
-            };
-            if wire.len() >= room {
-                return Some(());
-            }
-            // A move or revocation invalidates ciphertext still queued here.
-            if outgoing.cancelled() {
-                self.pending.remove(&id);
-                self.unanswered.fetch_sub(1, Ordering::Relaxed);
-                continue;
-            }
-            wire.push(id);
-            write(ws, &outgoing.frame).await?;
+            write(ws, &frame).await?;
         }
     }
 
@@ -753,7 +770,23 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     frame: &ClientFrame,
 ) -> Option<()> {
-    ws.send(Message::Binary(frame.encode().into())).await.ok()
+    put(ws, Message::Binary(frame.encode().into())).await
+}
+
+/// A write has the deadline of a read: with the far end gone and the buffers
+/// full it would never end, and nobody would look at the clock meanwhile
+/// (audit 2026-12-23, finding 16).
+async fn put<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    message: Message,
+) -> Option<()> {
+    let deadline = if cfg!(test) {
+        Duration::from_secs(2)
+    } else {
+        IDLE
+    };
+    let sent = tokio::time::timeout(deadline, ws.send(message)).await;
+    sent.ok()?.ok()
 }
 
 /// Next frame; `None` on close, error, garbage or silence until `idle`, which
@@ -870,6 +903,10 @@ pub(crate) async fn shared_tor(dir: &std::path::Path, bridges: &Bridges) -> Opti
     Some(client)
 }
 
+fn lock(pending: &Pending) -> MutexGuard<'_, BTreeMap<u64, Outgoing>> {
+    pending.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn queue(frame: &ClientFrame) -> Option<QueueId> {
     match frame {
         ClientFrame::Send { send_id, .. } => Some(*send_id),
@@ -983,7 +1020,7 @@ mod tests {
             own: tx.downgrade(),
             #[cfg(feature = "tor")]
             asked: 0,
-            pending: BTreeMap::new(),
+            pending: Arc::default(),
             in_flight: BTreeMap::new(),
             ordered: false,
             retry: BTreeMap::new(),
@@ -993,7 +1030,6 @@ mod tests {
             wake: Arc::default(),
             hurry: Arc::default(),
             pushed: Arc::default(),
-            unanswered: Arc::new(AtomicUsize::new(2)),
             heard: SystemTime::now(),
         };
         for client_id in [1, 2] {
@@ -1012,7 +1048,8 @@ mod tests {
                 group_session: None,
                 group: true,
             };
-            assert!(tx.send(outgoing).is_ok());
+            lock(&link.pending).insert(client_id, outgoing);
+            assert!(tx.send(Out::Send([7; 16])).is_ok());
         }
         let relay = async {
             // Hello, then the first frame: the second waits for its answer.
@@ -1030,7 +1067,26 @@ mod tests {
         assert_eq!(heard.try_recv(), Ok(Event::Connected));
         let yes = ServerFrame::Accepted { client_id: 1 };
         assert_eq!(heard.try_recv(), Ok(Event::Frame(yes)));
-        assert_eq!(link.pending.keys().collect::<Vec<_>>(), [&2]);
+        assert_eq!(lock(&link.pending).keys().collect::<Vec<_>>(), [&2]);
+    }
+
+    /// Audit 2026-12-23, finding 16: the far end neither reads nor closes.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_write_nobody_reads_ends() {
+        let (mut ours, _theirs) = in_memory().await;
+        let frame = ClientFrame::Send {
+            client_id: 1,
+            send_id: [7; 16],
+            envelope: termchat_proto::Envelope {
+                version: VERSION,
+                olm_type: 0,
+                body: vec![1; 60_000],
+            },
+        };
+        let all = async { while write(&mut ours, &frame).await.is_some() {} };
+        let ended = tokio::time::timeout(Duration::from_secs(20), all).await;
+        assert!(ended.is_ok(), "still writing");
     }
 
     /// Audit 2026-12-22, finding 16: a read cut short by our own sends does
@@ -1095,6 +1151,11 @@ mod tests {
             .await
             .unwrap();
         relay.send(send(3)).unwrap();
+        // Another link would go on with it, the invalid one left out by it.
+        let left = relay.take_unanswered();
+        assert_eq!(left.keys().collect::<Vec<_>>(), [&1, &2, &3]);
+        assert_eq!(relay.unanswered(), 0);
+        left.into_values().for_each(|o| relay.go_on(o));
         let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
             .unwrap();

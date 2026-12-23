@@ -458,6 +458,8 @@ impl Engine {
         for packet in self.radio.station.tick(now) {
             #[cfg(test)]
             self.radio.sent.push(packet.clone());
+            #[cfg(target_os = "android")]
+            drop(packet);
             #[cfg(not(target_os = "android"))]
             if let Some(b) = &self.radio.board {
                 b.send(packet);

@@ -324,3 +324,88 @@ async fn the_radio_asks_for_a_board() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Audit 2026-12-23, finding 14: vim keys walk the chats where the list is
+/// not drawn. Notes is the first row, the group the last.
+#[tokio::test(flavor = "multi_thread")]
+async fn vim_keys_walk_chats_without_a_list() {
+    let (dir, mut app) = deck("vim");
+    app.settings.vim_keys = true;
+    for size in [SIZES[0], SIZES[1]] {
+        main(&mut app).engine.resort();
+        let notes = main(&mut app).engine.notes().unwrap();
+        let group = main(&mut app).engine.data.people();
+        main(&mut app).select(notes);
+        let mut at = Vec::new();
+        for c in "hjjkGgg".chars() {
+            draw(&app, size);
+            press(&mut app, KeyCode::Char(c));
+            at.push(main(&mut app).selected);
+        }
+        assert_eq!(at, [notes, 0, 1, 0, group, group, notes], "{size:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Audit 2026-12-23, findings 3 and 4: a mark stays in its channel, and a
+/// channel that goes takes nothing being written to `#general`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_keeps_its_marks_and_takes_its_forms_along() {
+    let (dir, mut app) = deck("gone");
+    let m = main(&mut app);
+    let g = m.engine.data.people();
+    m.select(g);
+    let dev = m.engine.create_group_channel(0, "dev").unwrap();
+    for (text, channel) in [("in general", [0; 16]), ("in dev", dev)] {
+        let mut msg = data::Msg::default();
+        (msg.text, msg.channel) = (text.into(), channel);
+        msg.id = Some(text.len() as u64);
+        msg.status = data::Status::Received;
+        m.engine.data.groups[0].messages.push(msg);
+    }
+    let left = |m: &Main| -> Vec<String> {
+        let all = m.engine.data.groups[0].messages.iter();
+        all.map(|m| m.text.clone()).collect()
+    };
+    let mut settings = Settings::default();
+    let mut key = |m: &mut Main, code| m.on_key(KeyEvent::from(code), false, &mut settings);
+    m.picked = Some(0);
+    key(m, KeyCode::Char(' '));
+    assert_eq!(m.marked.len(), 1);
+    m.picked = None;
+    m.switch_feed(engine::GroupFeed::Channel(dev));
+    assert!(m.marked.is_empty(), "marked in another channel");
+    m.picked = Some(1);
+    key(m, KeyCode::Char(' '));
+    key(m, KeyCode::Char('x'));
+    key(m, KeyCode::Char('y'));
+    assert_eq!(left(m), ["in general"]);
+
+    // Typed, and a file about to go, when the channel is removed.
+    let file = dir.join("plan.txt");
+    std::fs::write(&file, "plan").unwrap();
+    m.picked = None;
+    m.input = Input::from("for dev only");
+    let mut form = Form::new(Kind::SendFile);
+    form.fields[0] = Input::from(file.to_str().unwrap());
+    m.popup = Some(Popup::Form(form));
+    m.engine.data.groups[0].add_channel_unread([0; 16]);
+    m.engine.remove_group_channel(0, dev).unwrap();
+    m.absorb();
+    assert_eq!(m.feed, engine::GroupFeed::Former);
+    assert_eq!(&*m.input, "for dev only");
+    key(m, KeyCode::Enter);
+    assert!(matches!(&m.popup, Some(Popup::Form(f)) if !f.error.is_empty()));
+    m.popup = Some(Popup::NewPoll(PollForm::default()));
+    key(m, KeyCode::Enter);
+    assert!(matches!(&m.popup, Some(Popup::NewPoll(f)) if !f.error.is_empty()));
+    m.popup = None;
+    m.input.insert("!");
+    key(m, KeyCode::Enter);
+    assert_eq!(left(m), ["in general"], "it went to #general");
+    assert_eq!(m.engine.data.groups[0].channel_unread(&[0; 16]), 1);
+    // The text goes where the person says.
+    m.switch_feed(engine::GroupFeed::default());
+    assert_eq!(&*m.input, "for dev only!");
+    let _ = std::fs::remove_dir_all(dir);
+}

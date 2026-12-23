@@ -1653,7 +1653,7 @@ impl Engine {
                 let Ok(bytes) = body.and_then(|body| self.core().group_encrypt(gid, body)) else {
                     break;
                 };
-                // Counted before the send, so a restart never repeats a chunk.
+                // Counted before the send: a failed one is not made twice.
                 let group = &mut self.data.groups[g];
                 let last = {
                     let Some(f) = group.messages[m].file.as_mut() else {

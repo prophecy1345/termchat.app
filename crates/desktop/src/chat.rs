@@ -443,9 +443,7 @@ impl Chat {
         match (!hidden).then(|| self.open_group()).flatten() {
             Some(g) => {
                 if self.engine.open_group_feed(g, self.feed).is_err() {
-                    // The open channel was removed (ADR-074, section 7).
-                    self.switch_feed(GroupFeed::default());
-                    self.status = "the channel is no longer available".into();
+                    self.channel_gone(g);
                 }
             }
             None => self.engine.close_group_feed(),
@@ -701,9 +699,26 @@ impl Chat {
     pub(crate) fn switch_feed(&mut self, feed: GroupFeed) {
         let Some(g) = self.open_group() else { return };
         self.stash_draft();
+        // Typed in a channel that is gone: it goes along to the one chosen.
+        let orphan = self.feed.channel().is_none().then(|| self.input.clone());
         self.feed = feed;
         self.switched();
+        if let Some(text) = orphan.filter(|_| self.input.is_empty()) {
+            self.input = text;
+        }
         let _ = self.engine.open_group_feed(g, feed);
+    }
+
+    /// ADR-074, section 7: the open channel was removed. Its rows are among
+    /// the earlier channels now, where nothing is written: what is typed, or
+    /// a file or poll being made, must not end up in a neighbour.
+    fn channel_gone(&mut self, g: usize) {
+        let typed = std::mem::take(&mut self.input);
+        self.feed = GroupFeed::Former;
+        self.switched();
+        self.input = typed;
+        let _ = self.engine.open_group_feed(g, self.feed);
+        self.status = "the channel is no longer available: choose another".into();
     }
 
     /// A line that stands for something still going on, ended by its own event.
@@ -1565,7 +1580,7 @@ impl Chat {
                     return;
                 }
                 // Its own formatting and emoji: they act on this field only.
-                let id = thread_field_id();
+                let id = thread_field_id(self.group, self.thread);
                 if self.thread_edit.is_some() {
                     let esc = self.emoji.is_none()
                         && ui.memory(|m| m.has_focus(id))
@@ -2552,7 +2567,7 @@ impl Chat {
         if let Some(reference) = chosen {
             if thread {
                 self.thread_input.push_str(&reference);
-                ctx.memory_mut(|m| m.request_focus(thread_field_id()));
+                ctx.memory_mut(|m| m.request_focus(thread_field_id(self.group, self.thread)));
             } else {
                 self.input.push_str(&reference);
                 self.focus_input = true;
@@ -2697,7 +2712,8 @@ impl Chat {
                 }
             });
         }
-        let id = ui.make_persistent_id(("composer", self.open, self.group));
+        // The channel too: Undo is kept by id (audit 2026-12-23, finding 8).
+        let id = ui.make_persistent_id(("composer", self.open, self.group, self.feed));
         let (format, emoji) = markdown::toolbar(ui, p);
         let ctrl_j = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
         if emoji.clicked() || ctrl_j {
@@ -3264,9 +3280,10 @@ fn my_group_reaction(g: &Group, m: &Msg, me: Key) -> Option<u8> {
     g.reactions_to(id).find(|(k, _)| *k == me).map(|(_, r)| r)
 }
 
-/// The thread panel's field; one panel is open at a time.
-fn thread_field_id() -> egui::Id {
-    egui::Id::unique("thread-composer")
+/// The thread panel's field. Each thread has its own: Undo is kept by id, and
+/// would bring back what was typed in another (audit 2026-12-23, finding 8).
+fn thread_field_id(group: Option<[u8; 16]>, root: Option<MsgKey>) -> egui::Id {
+    egui::Id::unique(("thread-composer", group, root))
 }
 
 /// The history; what a click on a message asks for.
@@ -4159,6 +4176,86 @@ mod tests {
             chat.write_channel(0).is_err(),
             "former channels take nothing"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-23, findings 4 and 8: Undo stays in its channel, and a
+    /// channel that goes leaves nothing to `#general`.
+    #[test]
+    fn a_channel_keeps_its_undo_and_its_forms() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-undo-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        let dev = engine.create_group_channel(0, "dev").unwrap();
+        let mut chat = Chat::new(engine);
+        let mut settings = Settings::default();
+        let (ctx, pal) = (egui::Context::default(), Pal::named("termchat"));
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        let mut time = 0.0;
+        let mut frame = |chat: &mut Chat, events: Vec<egui::Event>| {
+            time += 2.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                chat.ui(ui, &pal, &mut settings);
+            });
+            out.textures_delta.clear();
+        };
+        let undo = || egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        chat.select_group(0);
+        chat.switch_feed(GroupFeed::Channel(dev));
+        for words in ["dev ", "only"] {
+            chat.focus_input = true;
+            frame(&mut chat, Vec::new());
+            frame(&mut chat, vec![egui::Event::Text(words.into())]);
+            frame(&mut chat, Vec::new());
+        }
+        assert_eq!(chat.input, "dev only");
+        chat.switch_feed(GroupFeed::default());
+        chat.focus_input = true;
+        frame(&mut chat, Vec::new());
+        frame(&mut chat, Vec::new());
+        frame(&mut chat, vec![undo()]);
+        assert_eq!(chat.input, "", "it came from another channel");
+        // In its own field it works.
+        chat.switch_feed(GroupFeed::Channel(dev));
+        chat.focus_input = true;
+        frame(&mut chat, Vec::new());
+        frame(&mut chat, vec![undo()]);
+        assert_ne!(chat.input, "dev only");
+
+        chat.input = "for dev".into();
+        chat.engine.data.groups[0].add_channel_unread(GENERAL_CHANNEL);
+        chat.engine.remove_group_channel(0, dev).unwrap();
+        chat.step(true, false, false);
+        assert_eq!(
+            (chat.feed, chat.input.as_str()),
+            (GroupFeed::Former, "for dev")
+        );
+        assert!(chat.write_channel(0).is_err(), "it would go to #general");
+        let unread = |chat: &Chat| chat.engine.data.groups[0].channel_unread(&GENERAL_CHANNEL);
+        assert_eq!(unread(&chat), 1);
+        chat.switch_feed(GroupFeed::default());
+        assert_eq!(chat.input, "for dev");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

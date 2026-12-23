@@ -245,7 +245,7 @@ fn announce(e: &mut [Box<Engine>]) {
     }
 }
 
-async fn meet(e: &mut [Box<Engine>]) {
+pub(in crate::engine) async fn meet(e: &mut [Box<Engine>]) {
     announce(e);
     let (a, b) = (e[0].me(), e[1].me());
     pump(e, |e| e[0].nearby_with(&b) && e[1].nearby_with(&a)).await;

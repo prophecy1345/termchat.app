@@ -111,6 +111,11 @@ impl Nearby {
             rx,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn sent_to(&self, who: &Ed25519Key) -> usize {
+        self.links[who].sent.len()
+    }
 }
 
 fn today() -> u32 {
@@ -583,6 +588,9 @@ impl Engine {
         c.near.kept.retain(|k| !got(k));
         if let Some(l) = self.near.links.get_mut(&c.key) {
             l.have = Some(have);
+            // Only what is still kept can go twice (audit 2026-12-23, finding 18).
+            let kept: BTreeSet<_> = c.near.kept.iter().filter_map(|k| k.seq).collect();
+            l.sent.retain(|s| kept.contains(s));
         }
         // One save for the marks and for what is kept no more.
         if !taken.is_empty() {

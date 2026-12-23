@@ -36,9 +36,14 @@ mod intro;
 #[path = "near.rs"]
 mod near;
 pub use intro::{IntroAnswer, PendingIntro};
+// ADR-095: Android has no way to a board yet, so nothing comes in there.
+#[cfg_attr(target_os = "android", allow(dead_code, unused_imports))]
 #[path = "radio.rs"]
 mod radio;
 pub use radio::{LORA_TEXT, RadioView};
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod audit;
 #[path = "large.rs"]
 mod large;
 pub use large::{DocumentRead, PendingOffer, SealedOffer};
@@ -272,7 +277,7 @@ fn export_text(title: &str, msgs: &[Msg], who: impl Fn(&Msg) -> String) -> Strin
 }
 
 /// ADR-074: the group feed on screen beside `open_group`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GroupFeed {
     Channel([u8; 16]),
     Former,
@@ -411,6 +416,8 @@ pub struct Engine {
     /// With the `DeleteQueue` sent on it, to send again if a new link for
     /// the same contact and relay starts before this one is done.
     retiring: Vec<(Link, Live, Instant, ClientFrame)>,
+    /// `Send` frames of links that were replaced, until the new ones are there.
+    left: Vec<(Link, crate::relay::Outgoing)>,
     /// ADR-090: a deletion that got no answer, going again.
     deletions: deletions::Retries,
     /// ADR-091: nearby, as it is in this run.
@@ -521,6 +528,7 @@ enum Unsaved {
     Near(Ed25519Key),
     /// ADR-095: a message off the air: the board it came from, its number
     /// there and who wrote it.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     Radio(u32, u32, Option<Ed25519Key>),
 }
 
@@ -826,8 +834,16 @@ fn drop_rows(messages: &mut Vec<Msg>, rows: &[usize]) -> usize {
 }
 
 fn on_its_way(m: &Msg) -> bool {
-    matches!(m.status, Status::Queued | Status::Sending(_))
-        || m.file.as_ref().is_some_and(|f| !m.mine && !f.complete())
+    if matches!(m.status, Status::Queued | Status::Sending(_)) {
+        return true;
+    }
+    // One sent on request is "sent" once offered: ours goes on until they
+    // have all of it (audit 2026-12-23, finding 5).
+    m.file.as_ref().is_some_and(|f| match &f.large {
+        Some(l) if m.mine => l.held && !l.stopped,
+        Some(l) => !l.stopped && !f.complete(),
+        None => !m.mine && !f.complete(),
+    })
 }
 
 fn peer_addr_ok(ours: &str, relay_url: &str, onion_url: Option<&str>) -> bool {
@@ -1302,6 +1318,7 @@ impl Engine {
             group_read: BTreeSet::new(),
             group_subscribing: BTreeSet::new(),
             retiring: Vec::new(),
+            left: Vec::new(),
             deletions: deletions::Retries::default(),
             near: near::Nearby::new(settings.nearby),
             radio: radio::Radio::new(settings.lora.is_some()),
@@ -2481,9 +2498,6 @@ impl Engine {
                 live.subscribing.clear();
                 if who == self.me() {
                     self.connected = false;
-                }
-                if let Some(g) = self.group_of_link(&link) {
-                    self.data.groups[g].poll_outbox_id = None;
                 }
             }
             Event::Frame(frame) => self.on_frame(&link, frame, observe),
@@ -4975,7 +4989,7 @@ impl Engine {
                     break;
                 };
                 let file = f.id;
-                // Counted before the send, so a restart never repeats a chunk.
+                // Counted before the send: a failed one is not made twice.
                 f.done += 1;
                 let last = f.complete();
                 *self.tokens(fast) -= 1.0;
@@ -5087,6 +5101,15 @@ impl Engine {
                 return self.drop_large(i, m);
             }
             f.data = None;
+        }
+        if let Some(m) = self
+            .data
+            .contacts
+            .get_mut(i)
+            .and_then(|c| c.messages.get_mut(m))
+        {
+            // Nobody else is offered it: there is nothing left to write.
+            (m.unfetched, m.kept) = (false, false);
             self.persist();
         }
     }
@@ -5160,9 +5183,42 @@ impl Engine {
 
     /// Reconnects every link with the current settings.
     fn relink(&mut self) -> Result<(), String> {
-        self.links.clear();
+        self.unlink();
+        self.sync_links()?;
+        for (old, outgoing) in std::mem::take(&mut self.left) {
+            let link = outgoing
+                .to()
+                .and_then(|to| self.link_to(&to))
+                .unwrap_or(old);
+            if let Some(l) = self.links.get(&link) {
+                l.relay.go_on(outgoing);
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes every link; what no relay answered yet goes on with the next
+    /// ones (audit 2026-12-23, finding 7).
+    fn unlink(&mut self) {
+        for (link, live) in std::mem::take(&mut self.links) {
+            let frames = live.relay.take_unanswered().into_values();
+            self.left.extend(frames.map(|f| (link.clone(), f)));
+        }
         self.connected = false;
-        self.sync_links()
+    }
+
+    /// The link that leads to a contact's queue, or one of their devices':
+    /// with one connection for all it is another than before.
+    fn link_to(&self, to: &QueueId) -> Option<Link> {
+        (0..self.data.contacts.len()).find_map(|i| {
+            let c = &self.data.contacts[i];
+            let devices = c.device_addrs.iter().chain(&c.siblings).map(|(_, a)| a);
+            let addr = (self.out_addr(i).into_iter().chain(devices)).find(|a| a.send_id == *to)?;
+            Some(Link {
+                who: self.link_who(&c.key),
+                relay: addr.relay_url.clone(),
+            })
+        })
     }
 
     /// Replaces the bridge lines, one per line; empty turns bridges off
@@ -5195,7 +5251,7 @@ impl Engine {
             // Arti keeps the bridge lines in its folder in the clear. Stop
             // every link and move to a new folder; the old one is erased
             // below, once its client lets go.
-            self.links.clear();
+            self.unlink();
             crate::forget_tor();
             self.data.tor_generation += 1;
             let old = std::mem::replace(&mut self.data.bridges, lines);
@@ -5615,7 +5671,12 @@ impl Engine {
     /// passes over it until `offer_kept`, or the same reader gets it at once,
     /// again and again. Saved as not taken.
     pub fn keep_file(&mut self, i: usize, file: u32) {
-        if let Some(m) = self.file_row(i, file) {
+        // Another reader may have written it, and its bytes are gone.
+        let held = |m: &usize| {
+            let file = &self.data.contacts[i].messages[*m].file;
+            file.as_ref().is_some_and(FileMsg::held)
+        };
+        if let Some(m) = self.file_row(i, file).filter(held) {
             self.edit(i, |c| {
                 (c.messages[m].unfetched, c.messages[m].kept) = (true, true)
             });
@@ -5634,11 +5695,12 @@ impl Engine {
     /// with the next call (audit 2026-12-20, finding 4).
     pub fn untake(&mut self, rows: &[(usize, Msg, Fetched)]) {
         for (i, m, what) in rows {
-            let Some(row) = self.data.contacts.get_mut(*i).and_then(|c| {
-                c.messages
-                    .iter_mut()
-                    .find(|r| r.id == m.id && r.at == m.at && r.mine == m.mine)
-            }) else {
+            // Documents have no id of their own as messages do.
+            let file = |m: &Msg| m.file.as_ref().map(|f| f.id);
+            let same =
+                |r: &&mut Msg| (r.id, r.at, r.mine, file(r)) == (m.id, m.at, m.mine, file(m));
+            let chat = self.data.contacts.get_mut(*i);
+            let Some(row) = chat.and_then(|c| c.messages.iter_mut().find(same)) else {
                 continue;
             };
             let c = &mut row.changes;

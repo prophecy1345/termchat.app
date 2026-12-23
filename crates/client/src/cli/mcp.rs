@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{Fail, daemon, data, fail, parse_expires, seconds};
 
@@ -41,6 +41,8 @@ struct Client {
     tx: mpsc::UnboundedSender<Value>,
     elicit: AtomicBool,
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// It closed its end: nobody waits for an answer any more.
+    gone: watch::Sender<bool>,
     next: AtomicU64,
 }
 
@@ -191,6 +193,7 @@ async fn serve(
         tx: tx.clone(),
         elicit: AtomicBool::new(false),
         waiting: Mutex::new(HashMap::new()),
+        gone: watch::Sender::new(false),
         next: AtomicU64::new(1),
     });
     let mut input = BufReader::new(input);
@@ -234,10 +237,8 @@ async fn serve(
             }
         });
     }
-    // Asks still waiting on the computer end with the client.
-    if let Ok(mut w) = client.waiting.lock() {
-        w.clear();
-    }
+    // Asks still waiting end with the client, on the phone too.
+    client.gone.send_replace(true);
     drop(client);
     drop(tx);
     let _ = writer.await;
@@ -378,7 +379,26 @@ async fn notify(
     }
 }
 
+/// Ends with a client that shows dialogs: it left while the question was open
+/// (audit 2026-12-23, finding 12). A dialog the person closed goes on to the
+/// phone, and so does a question piped in, whose input always ends at once.
 async fn ask(
+    target: &Target,
+    sent: &Mutex<VecDeque<Instant>>,
+    client: &Client,
+    args: &Value,
+) -> Result<String, String> {
+    let mut gone = client.gone.subscribe();
+    tokio::select! {
+        biased;
+        answer = ask_someone(target, sent, client, args) => answer,
+        _ = gone.wait_for(|gone| *gone), if client.elicit.load(Ordering::Relaxed) => {
+            Err("the client is gone".into())
+        }
+    }
+}
+
+async fn ask_someone(
     target: &Target,
     sent: &Mutex<VecDeque<Instant>>,
     client: &Client,
@@ -603,6 +623,21 @@ mod tests {
             // No daemon here: had the phone been asked, this would say so.
             assert_eq!(c.answer().await, want);
         }
+    }
+
+    /// Audit 2026-12-23, finding 12: a client that leaves takes its question
+    /// along; the phone is not asked.
+    #[tokio::test]
+    async fn a_question_ends_with_the_client() {
+        let mut live = Live::start(Duration::from_secs(60), true).await;
+        assert_eq!(live.next().await["method"], "elicitation/create");
+        let Live { to, mut from } = live;
+        drop(to);
+        let mut rest = String::new();
+        let read = tokio::io::AsyncReadExt::read_to_string(&mut from, &mut rest);
+        let ended = tokio::time::timeout(Duration::from_secs(5), read).await;
+        assert!(ended.is_ok(), "it still waits");
+        assert!(!rest.contains("daemon"), "it asked the phone: {rest}");
     }
 
     #[tokio::test]
