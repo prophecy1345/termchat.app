@@ -4035,6 +4035,36 @@ no keys, no names. They get blocked in your groups either way.
             let lines = plain(&m.engine.nearby_notice());
             window(f, t, h, "turn on nearby?", lines, &buttons, 70, false);
         }
+        Popup::Carry => {
+            let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
+            let lines = plain(engine::Engine::carry_notice());
+            window(
+                f,
+                t,
+                h,
+                "carry messages by hand?",
+                lines,
+                &buttons,
+                70,
+                false,
+            );
+        }
+        Popup::CarryGap(why, _) => {
+            let buttons = [
+                ("esc wait", true, esc),
+                ("y open anyway", false, key(KeyCode::Char('y'))),
+            ];
+            window(
+                f,
+                t,
+                h,
+                "messages are missing",
+                plain(why),
+                &buttons,
+                64,
+                true,
+            );
+        }
         Popup::Lora(place, error) => {
             let mut lines = plain(engine::Engine::radio_notice());
             lines.push(Line::from(""));

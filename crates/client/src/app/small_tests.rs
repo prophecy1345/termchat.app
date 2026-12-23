@@ -105,6 +105,10 @@ async fn every_window_works_on_a_small_screen() {
         ),
         (bob, Popup::Nearby),
         (bob, Popup::Lora(input(), "no such place".into())),
+        (bob, Popup::Carry),
+        (bob, Popup::CarryGap(long.clone(), Vec::new())),
+        (bob, Popup::Form(Form::new(Kind::CarrySave))),
+        (bob, Popup::Form(Form::new(Kind::CarryOpen))),
         (bob, Popup::Verify),
         (bob, Popup::VerifyCode),
         (bob, Popup::Delete),
@@ -242,7 +246,8 @@ async fn nearby_asks_before_it_turns_on() {
     };
     assert!(label(&mut app, 8).starts_with("nearby"));
     assert!(label(&mut app, 9).starts_with("LoRa radio"));
-    assert!(label(&mut app, 10).starts_with("wipe"));
+    assert!(label(&mut app, 10).starts_with("carry messages"));
+    assert!(label(&mut app, 11).starts_with("wipe"));
     let choose = |app: &mut App, at| {
         main(app).popup = Some(Popup::Settings { tab: 3, at });
         press(app, KeyCode::Enter);
@@ -266,7 +271,7 @@ async fn nearby_asks_before_it_turns_on() {
     choose(&mut app, 8);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
     assert!(!Settings::load(&path).nearby);
-    choose(&mut app, 10);
+    choose(&mut app, 11);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     // A linked device has no such row, and the wipe stays the last one.
     main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
@@ -277,6 +282,135 @@ async fn nearby_asks_before_it_turns_on() {
     assert!(label(&mut app, 8).starts_with("wipe"));
     choose(&mut app, 8);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// ADR-097: off, no trace; on, a chat saves what waits and opens what a
+/// contact brought, asking first when earlier messages have not come.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_go_and_come_in_files() {
+    use termchat_core::proto::{Body, UNDERSTANDS, read_carried, write_carried};
+    let (dir, mut app) = deck("carry");
+    let text = |text: &str| Body::Text {
+        sent_at: 1,
+        expires_in: None,
+        text: text.into(),
+    };
+    // Dave, past the first messages of the session.
+    let mut dave = termchat_core::Client::default();
+    let key = dave.identity().ed25519;
+    let m = main(&mut app);
+    let me = m.engine.me();
+    dave.add_contact(&m.engine.core().identity()).unwrap();
+    m.engine.core().add_contact(&dave.identity()).unwrap();
+    let prekey = m.engine.core().prekeys(0, true).fallback.unwrap();
+    dave.start_session(&me, &prekey).unwrap();
+    let first = dave.encrypt(&me, text("hi")).unwrap();
+    m.engine.core().decrypt(Some(&key), &first).unwrap();
+    let answer = m.engine.core().encrypt(&key, text("hi dave")).unwrap();
+    dave.decrypt(Some(&me), &answer).unwrap();
+    let queue = data::Queue {
+        relay_url: "ws://127.0.0.1:9/".into(),
+        onion_url: None,
+        recv_id: [5; 16],
+        send_id: [6; 16],
+        token: [7; 32],
+    };
+    m.engine.data.push_person(Contact {
+        key,
+        petname: Some("dave".into()),
+        theirs: Some(queue.addr()),
+        mine: Some(queue),
+        understands: UNDERSTANDS,
+        told: UNDERSTANDS,
+        ..Contact::default()
+    });
+    let at = m.engine.index(&key).unwrap();
+    m.selected = at;
+    let rows = |app: &mut App| {
+        let rows = main(app).menu();
+        rows.iter().filter(|(_, l)| l.contains("messages")).count()
+    };
+    assert_eq!(rows(&mut app), 0);
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 10 });
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(main(&mut app).popup, Some(Popup::Carry)));
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.settings.carry);
+    press(&mut app, KeyCode::Char('y'));
+    let path = settings::path(&main(&mut app).path);
+    assert!(app.settings.carry && Settings::load(&path).carry);
+    assert_eq!(rows(&mut app), 2);
+
+    let folder = dir.join("stick");
+    std::fs::create_dir_all(&folder).unwrap();
+    let form = |app: &mut App, hotkey, path: &std::path::Path| {
+        main(app).popup = Some(Popup::Menu(0));
+        press(app, KeyCode::Char(hotkey));
+        let Some(Popup::Form(f)) = &mut main(app).popup else {
+            panic!("no form");
+        };
+        f.fields[0] = path.to_str().unwrap().into();
+        press(app, KeyCode::Enter);
+    };
+    main(&mut app).engine.send(at, "over").unwrap();
+    form(&mut app, 'r', &folder);
+    assert!(
+        matches!(&main(&mut app).popup, Some(Popup::Notice(s)) if s.starts_with("Saved to")),
+        "{}",
+        draw(&app, (80, 24)).all()
+    );
+    let saved = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+    let envelopes = read_carried(&std::fs::read(saved.path()).unwrap()).unwrap();
+    let read = envelopes
+        .iter()
+        .map(|e| dave.decrypt(Some(&me), e).unwrap().body);
+    assert_eq!(
+        read.filter(|b| matches!(b, Body::Message { text, .. } if text == "over"))
+            .count(),
+        1
+    );
+
+    let early = dave.encrypt(&me, text("early")).unwrap();
+    let late = dave.encrypt(&me, text("late")).unwrap();
+    let brought = folder.join("brought.pack");
+    std::fs::write(&brought, write_carried(&[late]).unwrap()).unwrap();
+    let last = |app: &mut App| {
+        let rows = &main(app).engine.data.contacts[at].messages;
+        rows.last().unwrap().text.clone()
+    };
+    for wait in [KeyCode::Enter, KeyCode::Esc] {
+        form(&mut app, 'j', &brought);
+        assert!(matches!(main(&mut app).popup, Some(Popup::CarryGap(_, _))));
+        let shot = draw(&app, (80, 24)).all();
+        assert!(
+            shot.contains("1 earlier message") && shot.contains("wait"),
+            "{shot}"
+        );
+        press(&mut app, wait);
+        assert!(main(&mut app).popup.is_none());
+        assert_eq!(last(&mut app), "over");
+    }
+    form(&mut app, 'j', &brought);
+    press(&mut app, KeyCode::Char('y'));
+    let Some(Popup::Notice(says)) = &main(&mut app).popup else {
+        panic!("no word of it");
+    };
+    assert!(says.starts_with("1 new message from dave"), "{says}");
+    assert_eq!(last(&mut app), "late");
+    std::fs::write(&brought, write_carried(&[early]).unwrap()).unwrap();
+    form(&mut app, 'j', &brought);
+    assert_eq!(last(&mut app), "early");
+    // Not such a file: said in the form, which stays.
+    std::fs::write(&brought, "a letter").unwrap();
+    form(&mut app, 'j', &brought);
+    assert!(
+        matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.error.contains("not a file with"))
+    );
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 10 });
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.settings.carry && !Settings::load(&path).carry);
+    assert_eq!(rows(&mut app), 0);
     let _ = std::fs::remove_dir_all(dir);
 }
 

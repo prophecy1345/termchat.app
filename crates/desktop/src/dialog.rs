@@ -9,7 +9,7 @@ use termchat_engine::engine::{
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
-use termchat_engine::{data, themes};
+use termchat_engine::{CarryRead, data, themes};
 use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
@@ -40,6 +40,21 @@ pub enum Dialog {
     Lora {
         place: String,
         error: String,
+    },
+    /// ADR-097: what turning files carried by hand on means.
+    Carry,
+    /// ADR-097: what waits for the open contact, into a file.
+    CarrySave {
+        error: String,
+    },
+    /// ADR-097: a file a contact brought.
+    CarryOpen {
+        error: String,
+    },
+    /// ADR-097: earlier messages have not come; the file, to open anyway.
+    CarryGap {
+        why: String,
+        file: Vec<u8>,
     },
     /// ADR-077: a secret for the open contact to open once, typed masked.
     SendOnce {
@@ -407,6 +422,15 @@ impl Chat {
         } else if let Dialog::AiFile { preview, .. } = d {
             self.engine.cancel_ai_file(preview.token);
         }
+    }
+
+    /// ADR-097: reads a file someone brought, or asks first.
+    fn carry_open(&mut self, file: Vec<u8>, anyway: bool) -> Result<(), String> {
+        match self.engine.carry_read(&file, anyway)? {
+            CarryRead::Done(says) => self.status = says,
+            CarryRead::Gap(why) => self.dialog = Some(Dialog::CarryGap { why, file }),
+        }
+        Ok(())
     }
 
     /// One dialog's content. False: close it.
@@ -3230,6 +3254,23 @@ impl Chat {
                                     .into(),
                             };
                             hint(ui, p, &says);
+                            // ADR-097.
+                            let mut carry = s.carry;
+                            if ui.checkbox(&mut carry, "Carry messages by hand").changed() {
+                                match carry {
+                                    true => next = Some(Dialog::Carry),
+                                    false => {
+                                        s.carry = false;
+                                        self.engine.set_carry(false);
+                                    }
+                                }
+                            }
+                            hint(
+                                ui,
+                                p,
+                                "Messages to a contact in a file, on a USB stick, when there is no network at all. \
+                                 Texts only, no groups.",
+                            );
                         }
                         section(ui, p, "Devices");
                         let e = &self.engine;
@@ -3868,6 +3909,85 @@ impl Chat {
                     }
                 }
                 stay
+            }
+            Dialog::Carry => {
+                ui.heading("Carry messages by hand?");
+                ui.label(termchat_engine::Engine::carry_notice());
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    s.carry = true;
+                    self.engine.set_carry(true);
+                    return false;
+                }
+                stay
+            }
+            Dialog::CarrySave { error } => {
+                let Some(i) = open else {
+                    return false;
+                };
+                let key = self.engine.data.contacts[i].key;
+                ui.heading("Save messages to a file");
+                ui.label(
+                    "Everything this contact has not confirmed, end-to-end encrypted. Carry the \
+                     file to them: only they can open it. If it is lost, save a new one: it has \
+                     everything again.",
+                );
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Choose where");
+                if go && let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let saved = self.engine.carry_write(&key).and_then(|(name, bytes)| {
+                        termchat_engine::data::save_new(&dir, &name, &bytes)
+                            .map_err(|e| format!("cannot save: {e}"))
+                    });
+                    match saved {
+                        Ok(path) => {
+                            self.status = format!("Saved to {}", path.display());
+                            return false;
+                        }
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::CarryOpen { error } => {
+                ui.heading("Open a file with messages");
+                ui.label(
+                    "A file a contact saved for you, from the stick they gave you. Opening it \
+                     twice does no harm. The file stays where it is.",
+                );
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Choose file");
+                if go && let Some(path) = rfd::FileDialog::new().pick_file() {
+                    match data::read_document(&path)
+                        .and_then(|(_, file)| self.carry_open(file, false))
+                    {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::CarryGap { why, file } => {
+                ui.heading("Messages are missing");
+                ui.label(why.as_str());
+                ui.add_space(10.0);
+                let mut answer = None;
+                actions(ui, |ui| {
+                    let size = egui::vec2(110.0, 32.0);
+                    if crate::synth::button(ui, p, "Wait", size).clicked() {
+                        answer = Some(false);
+                    }
+                    let anyway = egui::Button::new("Open anyway").min_size(size);
+                    if ui.add(anyway).raised().clicked() {
+                        answer = Some(true);
+                    }
+                });
+                if answer == Some(true)
+                    && let Err(e) = self.carry_open(std::mem::take(file), true)
+                {
+                    self.dialog = Some(Dialog::Notice(e));
+                }
+                answer.is_none()
             }
             Dialog::Leaving => {
                 ui.heading("Wipe everything");

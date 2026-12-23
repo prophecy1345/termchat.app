@@ -18,6 +18,9 @@ pub enum Kind {
     SaveFile,
     SaveBlock,
     Export,
+    /// ADR-097: waiting messages into a file, and a file someone brought.
+    CarrySave,
+    CarryOpen,
     Ai,
     AiEdit,
     AiKey,
@@ -55,6 +58,8 @@ impl Kind {
             Self::SaveBlock => " Save block ",
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
+            Self::CarrySave => " save messages to a file ",
+            Self::CarryOpen => " open a file with messages ",
             Self::Ai => " AI contact ",
             Self::AiEdit => " edit AI contact ",
             Self::AiKey => " AI API key ",
@@ -91,9 +96,9 @@ impl Kind {
                 ("Repeat", true),
             ],
             Self::Wipe => &[("Type WIPE or MOVED", false)],
-            Self::SendFile => &[("File", false)],
+            Self::SendFile | Self::CarryOpen => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
-            Self::SaveBlock | Self::Export => &[("Save into folder", false)],
+            Self::SaveBlock | Self::Export | Self::CarrySave => &[("Save into folder", false)],
             Self::Ai => &[
                 ("Base URL", false),
                 ("Model", false),
@@ -131,6 +136,12 @@ impl Kind {
             Self::Export => {
                 "The open chat as a plain text file, with times in UTC.\nTHE FILE IS NOT ENCRYPTED: anyone who reads the folder reads the\nchat, disappearing messages included. Delete it when done."
             }
+            Self::CarrySave => {
+                "Everything this contact has not confirmed, end-to-end encrypted.\nCarry the file to them: only they can open it. If it is lost, save\na new one: it has everything again."
+            }
+            Self::CarryOpen => {
+                "A file a contact saved for you, from the stick they gave you.\nOpening it twice does no harm. The file stays where it is."
+            }
             Self::Wipe => {
                 "Erases keys, contacts and history from this device. No undo.\nWIPE deletes the account: contacts are told you left and the\nrelay deletes your queues. MOVED (restored on another device):\nerases only this device and tells nobody."
             }
@@ -158,6 +169,8 @@ impl Kind {
             | Self::SaveBlock
             | Self::SaveFile
             | Self::Export
+            | Self::CarrySave
+            | Self::CarryOpen
             | Self::Ai
             | Self::AiEdit
             | Self::AiKey => None,
@@ -173,7 +186,10 @@ impl Form {
             fields[1] = DEFAULT_ONION.into();
             fields[2] = "y".into();
         }
-        if matches!(kind, Kind::SaveFile | Kind::SaveBlock | Kind::Export) {
+        if matches!(
+            kind,
+            Kind::SaveFile | Kind::SaveBlock | Kind::Export | Kind::CarrySave
+        ) {
             fields[0] = "~/Downloads".into();
         }
         Self {

@@ -2272,7 +2272,9 @@ impl Chat {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Chat menu");
                         egui::Popup::menu(&more).show(|ui| {
-                            next = chat_menu(ui, p, c, request, self.engine.status_enabled())
+                            let carry = self.engine.carry_with(&c.key);
+                            next =
+                                chat_menu(ui, p, c, request, (self.engine.status_enabled(), carry))
                         });
                         if request {
                             accept = ui.button("Accept").raised().clicked();
@@ -3045,7 +3047,7 @@ fn chat_menu(
     p: &Pal,
     c: &Contact,
     request: bool,
-    status_on: bool,
+    (status_on, carry): (bool, bool),
 ) -> Option<Menu> {
     let verified = if c.verified {
         "verified"
@@ -3064,6 +3066,22 @@ fn chat_menu(
     pick(ui, RichText::new("Search"), Menu::Search);
     pick(ui, RichText::new("Search all chats"), Menu::SearchAll);
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
+    // ADR-097, rule 18: only with the setting on.
+    if carry {
+        let error = String::new;
+        let save = Dialog::CarrySave { error: error() };
+        pick(
+            ui,
+            RichText::new("Save messages to a file"),
+            Menu::Open(save),
+        );
+        let open = Dialog::CarryOpen { error: error() };
+        pick(
+            ui,
+            RichText::new("Open a file with messages"),
+            Menu::Open(open),
+        );
+    }
     // ADR-046: Notes is no one to mute, name, pin, verify, block or delete.
     if c.notes {
         pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
@@ -4564,6 +4582,26 @@ mod tests {
                 "Forward to",
             ),
             (Dialog::Export, "Export this chat"),
+            (Dialog::Carry, "Carry messages by hand?"),
+            (
+                Dialog::CarrySave {
+                    error: String::new(),
+                },
+                "Save messages to a file",
+            ),
+            (
+                Dialog::CarryOpen {
+                    error: String::new(),
+                },
+                "Open a file with messages",
+            ),
+            (
+                Dialog::CarryGap {
+                    why: "3 earlier messages".into(),
+                    file: Vec::new(),
+                },
+                "Open anyway",
+            ),
             (Dialog::Report("x".into()), "Report to the relay operator"),
             (Dialog::Settings(0), "Settings"),
             (Dialog::Settings(3), "Wipe everything"),

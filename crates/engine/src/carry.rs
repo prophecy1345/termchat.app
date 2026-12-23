@@ -44,6 +44,11 @@ impl Engine {
         self.carry.on = on;
     }
 
+    /// What a person reads before turning it on.
+    pub fn carry_notice() -> &'static str {
+        "Messages a contact has not confirmed can go in a file: carry it to them on a USB stick or a memory card, and they open it in their termchat.app. For when neither of you has a network. Texts only, no documents and no groups. You must have written to each other before.\n\nWhoever finds the file sees that it is from termchat.app, how many messages are in it and about how long they are. The text, the names and the keys stay hidden. A deleted file can often be recovered from a stick."
+    }
+
     /// Whether messages to this contact can go in a file.
     pub fn carry_with(&self, key: &Ed25519Key) -> bool {
         self.index(key).is_some_and(|i| self.carry_ready(i))
@@ -124,9 +129,12 @@ impl Engine {
             (c.key, self.name(c))
         };
         if missing > 0 && !anyway {
-            let s = if missing == 1 { " has" } else { "s have" };
+            let (are, them) = match missing {
+                1 => (" has", "it"),
+                _ => ("s have", "them"),
+            };
             return Ok(CarryRead::Gap(format!(
-                "{missing} earlier message{s} not come from {name} yet. Opening this file now may lose them."
+                "{missing} earlier message{are} not come from {name} yet. Opening this file now may lose {them}."
             )));
         }
         let theirs = |x: &Self| {
