@@ -725,10 +725,14 @@ mod tests {
         // Argon2 dominates. Only a successful open also runs the ChaCha20 keystream
         // over the body, so huge bodies add a size-dependent difference (ADR-003).
         let file = seal(&key, &vec![0; 16 << 10]).unwrap();
+        // The best of five: the tests beside this one slow single runs down.
         let time = |pw: &[u8]| {
-            let t = Instant::now();
-            let _ = open(pw, &file);
-            t.elapsed().as_secs_f64()
+            let once = |_| {
+                let t = Instant::now();
+                let _ = open(pw, &file);
+                t.elapsed().as_secs_f64()
+            };
+            (0..5).map(once).fold(f64::INFINITY, f64::min)
         };
         let _ = time(b"warm up");
         let (main, duress, wrong) = (
