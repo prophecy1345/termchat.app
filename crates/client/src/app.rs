@@ -4806,7 +4806,7 @@ impl Main {
                 use crate::ssh::Change;
                 let go = matches!(
                     (k.code, &plan),
-                    (KeyCode::Char('y'), Ok(Change::Append(_)))
+                    (KeyCode::Char('y'), Ok(Change::Append(..)))
                         | (KeyCode::Char('r'), Ok(Change::Replace { .. }))
                 );
                 match k.code {

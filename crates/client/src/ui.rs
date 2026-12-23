@@ -3717,8 +3717,11 @@ no keys, no names. They get blocked in your groups either way.
             text += &format!("\n\n{}\n{}\n\n", k.line(), k.fingerprint());
             let mut buttons = Vec::new();
             match plan {
-                Ok(Change::Append(_)) => {
+                Ok(Change::Append(_, warning)) => {
                     text += &format!("Adds this line to ~/.ssh/{file}.");
+                    if let Some(warning) = warning {
+                        text += &format!("\n\n{warning}");
+                    }
                     if k.file() == File::AuthorizedKeys {
                         text += "\nThis lets whoever holds the private key log in to this account.";
                     }
@@ -3740,7 +3743,7 @@ no keys, no names. They get blocked in your groups either way.
             if keys.len() > 1 {
                 buttons.push(("tab next", false, key(KeyCode::Tab)));
             }
-            buttons.push(("esc cancel", !matches!(plan, Ok(Change::Append(_))), esc));
+            buttons.push(("esc cancel", !matches!(plan, Ok(Change::Append(..))), esc));
             let lines = plain(&text);
             window(
                 f,

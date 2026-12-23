@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(find(&line), [key.clone()]);
         match termchat_engine::ssh::change(existing, key) {
             Change::Already => {}
-            Change::Append(more) => {
+            Change::Append(more, _) => {
                 assert!(more.ends_with(&format!("{line}\n")));
                 assert!(matches!(
                     termchat_engine::ssh::change(&format!("{existing}{more}"), key),

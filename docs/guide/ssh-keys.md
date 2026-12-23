@@ -46,6 +46,14 @@ Verifying proves the key came from that person's devices. It does not prove the 
 
 If `known_hosts` already has a different key of the same type for that host, the window says so in red and shows the old fingerprint next to the new one. This is the case `ssh` warns about: a reinstalled server, or someone in the middle. **Cancel** is the default. **Replace** (terminal: **r**) removes the old line and writes the new one; every other line stays as it was. Hashed lines (`|1|…`) cannot be matched by name and stay; remove them with `ssh-keygen -R HOST`.
 
+Some systems hash every line of `known_hosts`. Then the app cannot tell whether this host already has a different key, and `ssh` would accept both. If there are hashed lines with other keys of the same type, the window says so and shows the command to run first:
+
+```sh
+ssh-keygen -lF build.example.org
+```
+
+It prints the fingerprints already saved for that host. No output means there are none. A fingerprint of the same type that differs from the one in the window is a changed host key: find out why before you add the new one.
+
 ## What is never offered
 
 - Lines with options such as `command=`, `from=`, `restrict` or `no-pty`: write those by hand.

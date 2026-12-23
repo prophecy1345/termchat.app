@@ -193,8 +193,9 @@ pub enum Offer {
 /// What adding `key` to the file's current content would do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Append these bytes.
-    Append(String),
+    /// Append these bytes. With a warning if a hashed line may hold another
+    /// key of this host (ADR-082, amendment 1).
+    Append(String, Option<String>),
     /// The key is there already; nothing to write.
     Already,
     /// known_hosts holds another key of this type for the host: the old
@@ -231,12 +232,13 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
         return if present {
             Change::Already
         } else {
-            Change::Append(append)
+            Change::Append(append, None)
         };
     };
     let ours: Vec<&str> = hosts.split(',').collect();
     let mut old = Vec::new();
     let mut kept = String::new();
+    let mut hashed = false;
     for line in existing.split_inclusive('\n') {
         let mut words = line.split_whitespace();
         let (Some(field), Some(kind), Some(data)) = (words.next(), words.next(), words.next())
@@ -244,6 +246,7 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
             kept.push_str(line);
             continue;
         };
+        hashed |= field.starts_with("|1|") && kind == key.kind && data != key.data;
         let theirs: Vec<&str> = field.split(',').collect();
         // Comments, markers and hashed hosts never match a plain host.
         if kind != key.kind || !theirs.iter().any(|h| ours.contains(h)) {
@@ -268,7 +271,7 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
         }
     }
     if old.is_empty() {
-        return Change::Append(append);
+        return Change::Append(append, hashed.then(|| hashed_warning(&ours)));
     }
     if !kept.is_empty() && !kept.ends_with('\n') {
         kept.push('\n');
@@ -276,6 +279,18 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
     kept.push_str(&key.line());
     kept.push('\n');
     Change::Replace { old, content: kept }
+}
+
+/// Quoted: zsh takes the brackets of `[host]:port` for a pattern.
+fn hashed_warning(hosts: &[&str]) -> String {
+    let checks: Vec<_> = hosts
+        .iter()
+        .map(|h| format!("ssh-keygen -lF '{h}'"))
+        .collect();
+    format!(
+        "known_hosts has hashed lines. One may hold a different key for this host, and ssh would then accept both. Check first:\n{}",
+        checks.join("\n")
+    )
 }
 
 /// What adding `key` to the user's own `~/.ssh` would do now.
@@ -302,6 +317,7 @@ fn confirm_in(dir: &std::path::Path, key: &SshKey, shown: &Change) -> String {
     };
     let same = match (&fresh, shown) {
         (Change::Replace { old, .. }, Change::Replace { old: seen, .. }) => old == seen,
+        (Change::Append(_, warning), Change::Append(_, seen)) => warning == seen,
         (fresh, shown) => std::mem::discriminant(fresh) == std::mem::discriminant(shown),
     };
     if !same {
@@ -367,7 +383,7 @@ pub fn write(dir: &std::path::Path, file: File, change: &Change) -> Result<(), S
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     match change {
         Change::Already => Ok(()),
-        Change::Append(more) => {
+        Change::Append(more, _) => {
             let mut f = open.append(true).create(true).open(&path).map_err(fail)?;
             f.write_all(more.as_bytes())
                 .and_then(|()| f.sync_all())
@@ -478,11 +494,11 @@ mod tests {
         let k = one(&format!("{ED} alice@laptop"));
         assert_eq!(
             change("", &k),
-            Change::Append(format!("{ED} alice@laptop\n"))
+            Change::Append(format!("{ED} alice@laptop\n"), None)
         );
         assert_eq!(
             change("ssh-rsa AAAA x", &k),
-            Change::Append(format!("\n{ED} alice@laptop\n"))
+            Change::Append(format!("\n{ED} alice@laptop\n"), None)
         );
         assert_eq!(
             change(&format!("# mine\nrestrict {ED} other\n"), &k),
@@ -490,7 +506,7 @@ mod tests {
         );
         assert!(matches!(
             change(&format!("# {ED} off\n"), &k),
-            Change::Append(_)
+            Change::Append(..)
         ));
     }
 
@@ -576,18 +592,18 @@ mod tests {
         let k = one(&format!("a.example {ED}"));
         assert_eq!(
             change("b.example ssh-rsa AAAA\n", &k),
-            Change::Append(format!("a.example {ED}\n"))
+            Change::Append(format!("a.example {ED}\n"), None)
         );
         assert_eq!(change(&format!("a.example,a2 {ED}\n"), &k), Change::Already);
         // Another type for the same host is no conflict: ssh keeps one per type.
         assert!(matches!(
             change(&format!("a.example {EC}\n"), &k),
-            Change::Append(_)
+            Change::Append(..)
         ));
         let ec = one(&format!("a.example {EC}"));
         assert_eq!(
             change(&format!("# a.example\nb.example {EC}"), &ec),
-            Change::Append(format!("\na.example {EC}\n"))
+            Change::Append(format!("\na.example {EC}\n"), None)
         );
         let changed = "# keep\na.example ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAAA\na.example,b.example ecdsa-sha2-nistp256 AAAA\n|1|x|y ecdsa-sha2-nistp256 AAAA\n";
         let Change::Replace { old, content } = change(changed, &ec) else {
@@ -600,5 +616,32 @@ mod tests {
                 "# keep\na.example,b.example ecdsa-sha2-nistp256 AAAA\n|1|x|y ecdsa-sha2-nistp256 AAAA\na.example {EC}\n"
             )
         );
+    }
+
+    /// ADR-082, amendment 1: a hashed line may be this host with another key.
+    #[test]
+    fn warns_about_hashed_lines_it_cannot_match() {
+        let k = one(&format!("a.example,[b.example]:2222 {ED}"));
+        let warning = |existing: &str| match change(existing, &k) {
+            Change::Append(_, warning) => warning,
+            other => panic!("{other:?}"),
+        };
+        let hashed = "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAA\n";
+        let text = warning(hashed).unwrap();
+        assert!(text.ends_with("\nssh-keygen -lF 'a.example'\nssh-keygen -lF '[b.example]:2222'"));
+        // The same key, or another type, is no other key for this host.
+        assert_eq!(warning(&format!("|1|c2FsdA==|aGFzaA== {ED}\n")), None);
+        assert_eq!(warning(&format!("|1|c2FsdA==|aGFzaA== {EC}\n")), None);
+        // Such a line written during the dialog is not passed over unseen.
+        let dir = std::env::temp_dir().join(format!("termchat-ssh-hashed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("known_hosts"), hashed).unwrap();
+        assert!(confirm_in(&dir, &k, &change("", &k)).contains("changed meanwhile"));
+        assert_eq!(
+            confirm_in(&dir, &k, &change(hashed, &k)),
+            "added to ~/.ssh/known_hosts"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

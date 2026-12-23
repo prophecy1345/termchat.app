@@ -689,8 +689,11 @@ impl Chat {
                 ui.label(RichText::new(k.fingerprint()).monospace());
                 let mut go = false;
                 let stay = match plan {
-                    Ok(Change::Append(_)) => {
+                    Ok(Change::Append(_, warning)) => {
                         ui.label(format!("Adds this line to ~/.ssh/{file}."));
+                        if let Some(warning) = warning {
+                            ui.add(egui::Label::new(warning.as_str()).wrap().selectable(true));
+                        }
                         if k.file() == File::AuthorizedKeys {
                             ui.label(
                                 "This lets whoever holds the private key log in to this account.",

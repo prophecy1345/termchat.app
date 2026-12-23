@@ -95,3 +95,13 @@ The trust comes from the existing safety-number verification. SHA-256 for the di
 
 1. Engine: parser, fingerprint, eligibility check; tests and fuzz target.
 2. Terminal app and desktop app: menu entries, dialog, writing; tests for append, dedupe, refusal; docs (`docs/guide/ssh-keys.md` EN/RU, recipe in the scripts guide).
+
+## Amendment 1 (2026-12-23, accepted by the owner): a warning about hashed lines
+
+Section 5 leaves hashed `known_hosts` lines alone and mentions `ssh-keygen -R HOST` only in the Replace dialog. A file with hashed lines only never gets there: a different key for the host stays unseen, the dialog offers a plain **Add**, and `ssh` then accepts both keys.
+
+- When the file has a hashed line with the same key type and another key, the **Add** dialog says that it may belong to this host and shows `ssh-keygen -lF 'HOST'` for each host in the line. It prints the saved fingerprints to compare.
+- **Add** stays available: the app does not know whether the line is about this host.
+- If such a line appears while the dialog is open, nothing is written and the key has to be opened again.
+
+Not chosen: matching the hash ourselves (HMAC-SHA1, a new dependency for one warning) and running `ssh-keygen` from the app (it may be missing, and the app starts no programs of its own for a dialog).

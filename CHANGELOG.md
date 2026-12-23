@@ -46,6 +46,8 @@ the desktop app.
 - **A build for 32-bit ARM** (ARMv7): `termchat` and the relay on a 32-bit
   Raspberry Pi OS. The install script picks it, and installs the relay as well
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/
+- **SSH host keys:** if `known_hosts` has hashed lines, the window warns that one
+  may hold a different key for the same host and shows how to check.
 
 ## 0.92.0
 
