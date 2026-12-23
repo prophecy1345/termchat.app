@@ -656,6 +656,9 @@ impl App {
         if self.idle_lock() {
             return;
         }
+        if self.scroll_window(k.code) {
+            return;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c' | 'q')) {
             if let Screen::Main(m) = &mut self.screen {
@@ -766,6 +769,25 @@ impl App {
         }
     }
 
+    /// Moves a window that is taller than the screen; any other key brings it
+    /// back to its cursor.
+    fn scroll_window(&mut self, code: KeyCode) -> bool {
+        let hits = self.hits.get_mut();
+        let by = match code {
+            KeyCode::PageUp => -3,
+            KeyCode::PageDown => 3,
+            KeyCode::Up if !hits.window_focus => -1,
+            KeyCode::Down if !hits.window_focus => 1,
+            _ => 0,
+        };
+        // These scroll by themselves.
+        let own = matches!(&self.screen, Screen::Main(m)
+            if matches!(m.popup, Some(Popup::Links { .. } | Popup::Poll { .. })));
+        let moves = by != 0 && hits.window_overflow && !own;
+        hits.window_scroll = if moves { hits.window_scroll + by } else { 0 };
+        moves
+    }
+
     /// Clicks act like the key a button shows, so the mouse adds no new paths.
     pub fn on_mouse(&mut self, e: MouseEvent) {
         if self.idle_lock() {
@@ -778,6 +800,14 @@ impl App {
             && let Some((_, k)) = hits.keys.iter().find(|(r, _)| r.contains(at))
         {
             return self.on_key(*k);
+        }
+        let wheel = match e.kind {
+            MouseEventKind::ScrollUp => Some(KeyCode::PageUp),
+            MouseEventKind::ScrollDown => Some(KeyCode::PageDown),
+            _ => None,
+        };
+        if wheel.is_some_and(|code| self.scroll_window(code)) {
+            return;
         }
         let Screen::Main(m) = &mut self.screen else {
             if hits
@@ -5166,6 +5196,9 @@ fn ssh_popup(from: String, keys: Vec<crate::ssh::SshKey>, at: usize) -> Popup {
         plan,
     }
 }
+
+#[cfg(test)]
+mod small_tests;
 
 #[cfg(test)]
 mod tests {

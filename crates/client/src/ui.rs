@@ -72,7 +72,7 @@ Ctrl+K       lock now (also after the idle time in settings)
 Ctrl+Q       quit
 ? / F1       this help
 
-PgUp / PgDn  scroll the chat (or the mouse wheel)
+PgUp / PgDn  scroll the chat, or a window taller than the screen
 Alt+← / →    word left / right   Home / End   start / end
 Ctrl+W       delete word         Ctrl+U       delete to start
 F2–F5        bold, italic, strikethrough, inline code
@@ -169,7 +169,11 @@ pub fn render(f: &mut Frame, app: &App) {
         f.area(),
     );
     let mut h = app.hits.borrow_mut();
-    *h = Hits::default();
+    *h = Hits {
+        window_scroll: h.window_scroll,
+        window_title: std::mem::take(&mut h.window_title),
+        ..Hits::default()
+    };
     match &app.screen {
         Screen::Setup(s) => form(f, t, &mut h, s),
         Screen::Unlock(u) => unlock(f, t, &mut h, u),
@@ -238,6 +242,16 @@ pub struct Hits {
     pub max_scroll: usize,
     /// The open window, if any: clicks outside close it.
     pub window: Option<Rect>,
+    /// The window is taller than the screen: PgUp and PgDn move it.
+    pub window_overflow: bool,
+    /// How far they moved it, from where its cursor or chosen row shows.
+    pub window_scroll: isize,
+    /// The window that was moved: another one starts at its own place.
+    pub window_title: String,
+    /// It has such a row, so Up and Down stay with it.
+    pub window_focus: bool,
+    /// The screen row each body line starts on, from the body's top.
+    pub window_tops: Vec<isize>,
     /// The text area of the keys or manual window, and how far it scrolls.
     pub pager: Rect,
     pub pager_max: usize,
@@ -285,8 +299,50 @@ fn window(
     window_rows(f, t, h, title, body, &[("", buttons)], w, danger)
 }
 
-/// A window whose buttons stand in rows, each after its label; a row must fit
-/// the width, or the clickable spots miss their buttons.
+/// The highlighted row, bold as in the contact list. The "terminal" theme has
+/// no colour for it.
+fn chosen(t: &Palette) -> Style {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    match t.selection_bg {
+        Color::Reset => bold.add_modifier(Modifier::REVERSED),
+        bg => bold.bg(bg),
+    }
+}
+
+/// Rows a line takes at `w` columns.
+fn rows_of(line: &Line, w: u16) -> usize {
+    // Borrowed: a body can hold a secret, which must not be copied around.
+    let plain: Line = line.spans.iter().map(|s| Span::raw(&*s.content)).collect();
+    Paragraph::new(plain)
+        .wrap(Wrap { trim: false })
+        .line_count(w)
+}
+
+/// Cuts the blanks that only pad a line, so it does not wrap for them.
+fn trim_padding(line: &mut Line, w: usize) {
+    let mut over = line.width().saturating_sub(w);
+    while over > 0
+        && let Some(last) = line.spans.last_mut()
+        && !last.style.add_modifier.contains(Modifier::REVERSED)
+    {
+        let kept = last.content.trim_end_matches(' ').len();
+        let cut = (last.content.len() - kept).min(over);
+        if cut == 0 && !last.content.is_empty() {
+            break;
+        }
+        let end = last.content.len() - cut;
+        last.content.to_mut().truncate(end);
+        over -= cut;
+        if last.content.is_empty() {
+            line.spans.pop();
+        }
+    }
+}
+
+/// A window whose buttons stand in rows, each after its label. Buttons that
+/// do not fit the width go on to the next row. On a screen too small for it
+/// all, the body scrolls to its cursor or chosen row, and the buttons stay in
+/// view unless they would take most of the window.
 #[allow(clippy::too_many_arguments)]
 fn window_rows(
     f: &mut Frame,
@@ -299,20 +355,23 @@ fn window_rows(
     danger: bool,
 ) -> Rect {
     let edge = if danger { t.red } else { t.accent };
+    let w = w.min(f.area().width);
+    let inner = w.saturating_sub(4);
     let mut spots = Vec::new();
-    let rows: Vec<_> = rows.iter().filter(|(_, b)| !b.is_empty()).collect();
-    if !rows.is_empty() {
-        body.push(Line::from(""));
-    }
-    let label_width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
-    for (r, (label, buttons)) in rows.iter().enumerate() {
-        let mut row = Vec::new();
-        let mut x = 0;
-        if label_width > 0 {
-            let head = format!("{label:label_width$}  ");
-            x = u16::try_from(head.len()).unwrap_or(u16::MAX);
-            row.push(Span::styled(head, Style::new().fg(t.subtext0)));
-        }
+    let mut foot: Vec<Line> = Vec::new();
+    let label_width = rows
+        .iter()
+        .filter(|(_, b)| !b.is_empty())
+        .map(|(l, _)| l.len())
+        .max()
+        .unwrap_or(0);
+    let indent = if label_width > 0 { label_width + 2 } else { 0 };
+    for (label, buttons) in rows.iter().filter(|(_, b)| !b.is_empty()) {
+        let head =
+            |label: &str| Span::styled(format!("{label:indent$}"), Style::new().fg(t.subtext0));
+        let left = u16::try_from(indent).unwrap_or(u16::MAX);
+        let mut x = left;
+        let mut row = vec![head(label)];
         for (label, primary, k) in buttons.iter() {
             let style = match primary {
                 true => Style::new()
@@ -323,53 +382,139 @@ fn window_rows(
             };
             let label = Span::styled(format!(" {label} "), style);
             let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
-            spots.push((r, x, width, *k));
-            x += width + 2;
+            if x > left && x.saturating_add(width) > inner {
+                foot.push(Line::from(std::mem::replace(&mut row, vec![head("")])));
+                x = left;
+            }
+            if x > left {
+                row.push(Span::raw("  "));
+            }
+            spots.push((foot.len(), x, width, *k));
+            x = x.saturating_add(width).saturating_add(2);
             row.push(label);
-            row.push(Span::raw("  "));
         }
-        body.push(Line::from(row));
+        foot.push(Line::from(row));
     }
-    let w = w.min(f.area().width);
-    let text = Paragraph::new(body).wrap(Wrap { trim: false });
-    let lines = u16::try_from(text.line_count(w.saturating_sub(4))).unwrap_or(u16::MAX);
-    let area = centered(f.area(), w, lines.saturating_add(2));
+
+    let mut tops = Vec::with_capacity(body.len() + 1);
+    let mut focus = None;
+    let mut all = 0;
+    for line in &mut body {
+        trim_padding(line, inner.into());
+        let rows = rows_of(line, inner);
+        tops.push(all);
+        // A field's cursor, or the chosen row.
+        let here = |s: &Style| {
+            s.add_modifier.contains(Modifier::REVERSED)
+                || (s.bg == Some(t.selection_bg) && s.add_modifier.contains(Modifier::BOLD))
+        };
+        if here(&line.style) || line.spans.iter().any(|s| here(&s.style)) {
+            focus = Some(all + rows);
+        } else if focus == Some(all) && [Some(t.red), Some(t.green)].contains(&line.style.fg) {
+            // The error or new passphrase under a field shows with it.
+            focus = Some(all + rows);
+        }
+        all += rows;
+    }
+    tops.push(all);
+
+    let room = usize::from(f.area().height.saturating_sub(2));
+    let gap = usize::from(!foot.is_empty());
+    let overflow = all + gap + foot.len() > room;
+    // The buttons keep their place under a scrolling body, or join it.
+    let joined = overflow && foot.len() * 2 > room;
+    let (gap, pinned) = match (overflow, joined) {
+        (_, true) => (gap, 0),
+        (true, false) => (0, foot.len()),
+        (false, _) => (gap, foot.len()),
+    };
+    let foot_top = all + gap;
+    let content = if joined { foot_top + foot.len() } else { all };
+    let view = content.min(room - pinned.min(room));
+    let max = content - view;
+    if h.window_title != title {
+        h.window_title = title.into();
+        h.window_scroll = 0;
+    }
+    let base = focus.unwrap_or(0).saturating_sub(view).min(max);
+    let top = base.saturating_add_signed(h.window_scroll).min(max);
+    h.window_scroll = top as isize - base as isize;
+    h.window_overflow = max > 0;
+    h.window_focus = focus.is_some();
+    h.window_tops = tops.iter().map(|y| *y as isize - top as isize).collect();
+
+    let cells = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let height = if overflow {
+        room
+    } else {
+        foot_top + foot.len()
+    };
+    let area = centered(f.area(), w, cells(height).saturating_add(2));
     f.render_widget(Clear, area);
+    let mut block = Block::bordered()
+        .border_style(Style::new().fg(edge))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().fg(t.text).add_modifier(Modifier::BOLD),
+        ))
+        .padding(Padding::horizontal(1));
+    if max > 0 {
+        let more = match (top > 0, top < max) {
+            (true, true) => " ↑↓ PgUp/PgDn ",
+            (true, false) => " ↑ PgUp ",
+            _ => " ↓ PgDn ",
+        };
+        block = block.title_bottom(Line::styled(more, Style::new().fg(t.accent)).right_aligned());
+    }
+    let style = Style::new().bg(t.panel_bg).fg(t.text);
+    let inside = block.inner(area);
+    f.render_widget(block.style(style), area);
+    let [text, buttons] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(cells(pinned))]).areas(inside);
+    let first = if joined {
+        body.extend(std::iter::repeat_n(Line::from(""), gap));
+        body.append(&mut foot);
+        foot_top as isize - top as isize
+    } else {
+        f.render_widget(Paragraph::new(foot).style(style), buttons);
+        (buttons.y - text.y) as isize
+    };
     f.render_widget(
-        text.style(Style::new().bg(t.panel_bg).fg(t.text)).block(
-            Block::bordered()
-                .border_style(Style::new().fg(edge))
-                .title(Span::styled(
-                    format!(" {title} "),
-                    Style::new().fg(t.text).add_modifier(Modifier::BOLD),
-                ))
-                .padding(Padding::horizontal(1)),
-        ),
-        area,
+        Paragraph::new(body)
+            .wrap(Wrap { trim: false })
+            .style(style)
+            .scroll((cells(top), 0)),
+        text,
     );
     h.window = Some(area);
-    // The rows are the last lines of the body.
-    let first = area.y + lines + 1 - u16::try_from(rows.len()).unwrap_or(0);
     for (r, x, width, k) in spots {
-        let y = first + u16::try_from(r).unwrap_or(0);
-        h.keys
-            .push((Rect::new(area.x + 2 + x, y, width, 1).intersection(area), k));
+        if let Ok(y) = u16::try_from(first + r as isize) {
+            let spot = Rect::new(inside.x + x, inside.y + y, width, 1);
+            h.keys.push((spot.intersection(inside), k));
+        }
     }
-    area.inner(Margin::new(2, 1))
+    text
 }
 
 /// Body line `row` of a window, clickable as `k`.
 fn click_row(h: &mut Hits, body: Rect, row: usize, k: KeyEvent) {
-    let y = body
-        .y
-        .saturating_add(u16::try_from(row).unwrap_or(u16::MAX));
-    let r = Rect::new(body.x, y, body.width, 1).intersection(body);
+    let (Some(from), Some(to)) = (h.window_tops.get(row), h.window_tops.get(row + 1)) else {
+        return;
+    };
+    let y = |at: isize| {
+        body.y
+            + u16::try_from(at.max(0))
+                .unwrap_or(u16::MAX)
+                .min(body.height)
+    };
+    let r = Rect::new(body.x, y(*from), body.width, y(*to) - y(*from));
     h.keys.push((r, k));
 }
 
 /// An input field `w` columns wide, scrolled so the cursor (a char index)
 /// stays visible; the cursor is a reversed cell.
 fn field(t: &Palette, value: &str, cursor: Option<usize>, w: usize) -> Line<'static> {
+    let w = w.max(1);
     let chars: Vec<char> = value.chars().collect();
     let at = cursor.unwrap_or(0);
     let start = (at + 1).saturating_sub(w);
@@ -437,7 +582,7 @@ fn menu_rows(t: &Palette, items: &[(char, String)], at: usize, w: usize) -> Vec<
         .enumerate()
         .map(|(i, (k, label))| {
             let row = match i == at {
-                true => Style::new().bg(t.selection_bg),
+                true => chosen(t),
                 false => Style::new(),
             };
             let text = format!("  {label}");
@@ -484,17 +629,16 @@ fn form(f: &mut Frame, t: &Palette, h: &mut Hits, form: &Form) {
             true => secret_field(t, value, cursor, w),
             false => field(t, value, cursor, w),
         });
-    }
-    if let Some(phrase) = &form.generated {
-        lines.push(Line::from(""));
-        lines.push(Line::styled(
-            format!("Generated: {}  (write it down)", phrase.as_str()),
-            Style::new().fg(t.green),
-        ));
-    }
-    if !form.error.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::styled(form.error.as_str(), Style::new().fg(t.red)));
+        // Under the field in use, where a small screen shows them.
+        if focused && let Some(phrase) = &form.generated {
+            lines.push(Line::styled(
+                format!("Generated: {}  (write it down)", phrase.as_str()),
+                Style::new().fg(t.green),
+            ));
+        }
+        if focused && !form.error.is_empty() {
+            lines.push(Line::styled(form.error.as_str(), Style::new().fg(t.red)));
+        }
     }
     let danger = form.kind == crate::form::Kind::Wipe;
     let leave = match form.kind {
@@ -1038,7 +1182,7 @@ fn chat_pane(
             h.keys.push((line, key(KeyCode::Char('P'))));
         }
     }
-    if !m.replies_only() && group.is_some_and(|g| !g.left) && head.width >= 34 {
+    if !m.replies_only() && group.is_some_and(|g| !g.left) && head.width >= 48 {
         let poll = Rect::new(head.right() - 22, head.y, 10, 1);
         let event = Rect::new(head.right() - 11, head.y, 11, 1);
         f.render_widget(
@@ -1744,6 +1888,7 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect, se
         (false, false) => (" ○ connecting…", t.yellow),
     };
     let mut left = Vec::new();
+    let nickname = 1 + usize::from(vim.is_some());
     if let Some(mode) = vim {
         left.push(Span::styled(
             format!(" {mode}"),
@@ -1794,12 +1939,23 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect, se
         ("^K", "lock", ctrl('k')),
         ("^Q", "quit", ctrl('q')),
     ];
-    let mut right = Vec::new();
-    for (k, w, _) in &hints {
-        right.push(Span::styled(*k, key));
-        right.push(Span::styled(format!(" {w}  "), word));
+    let mut left = Line::from(left);
+    // On a narrow screen a notice matters more than our own name.
+    if left.width() > usize::from(area.width) {
+        left.spans.remove(nickname);
     }
-    let (left, right) = (Line::from(left), Line::from(right));
+    // As many hints as fit, the menu first.
+    let room = usize::from(area.width).saturating_sub(left.width());
+    let mut right = Line::default();
+    let mut shown = 0;
+    for (k, w, _) in &hints {
+        let hint = [Span::styled(*k, key), Span::styled(format!(" {w}  "), word)];
+        if right.width() + hint.iter().map(Span::width).sum::<usize>() > room {
+            break;
+        }
+        right.spans.extend(hint);
+        shown += 1;
+    }
     f.render_widget(Block::new().style(Style::new().bg(t.panel_bg)), area);
     // Keep feedback readable even when connection and backup notices fill the bar.
     if !m.status.is_empty() && left.width() > usize::from(area.width) {
@@ -1809,15 +1965,13 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect, se
         );
         return;
     }
-    if left.width() + right.width() <= usize::from(area.width) {
-        let mut x = area.right() - u16::try_from(right.width()).unwrap_or(0);
-        for (k, w, ev) in hints {
-            let width = u16::try_from(k.len() + w.len() + 1).unwrap_or(0);
-            h.keys.push((Rect::new(x, area.y, width, 1), ev));
-            x += width + 2;
-        }
-        f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
+    let mut x = area.right() - u16::try_from(right.width()).unwrap_or(0);
+    for (k, w, ev) in hints.into_iter().take(shown) {
+        let width = u16::try_from(k.len() + w.len() + 1).unwrap_or(0);
+        h.keys.push((Rect::new(x, area.y, width, 1), ev));
+        x += width + 2;
     }
+    f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
     f.render_widget(Paragraph::new(left), area);
 }
 
@@ -2093,7 +2247,9 @@ fn settings_pane(
 ) {
     const W: usize = 72;
     let shown = m.settings_tabs(s);
-    let mut tabs = Vec::new();
+    let width = usize::from(f.area().width.min(78).saturating_sub(4));
+    let mut tabs = vec![Line::default()];
+    let mut spots = Vec::new();
     for (i, name) in TABS.iter().enumerate().filter(|(i, _)| shown.contains(i)) {
         let style = match i == tab {
             true => Style::new()
@@ -2102,10 +2258,16 @@ fn settings_pane(
                 .add_modifier(Modifier::BOLD),
             false => Style::new().bg(t.surface0).fg(t.text),
         };
-        tabs.push(Span::styled(format!(" {name} "), style));
-        tabs.push(Span::raw(" "));
+        let tab = Span::styled(format!(" {name} "), style);
+        if tabs.last().is_some_and(|l| l.width() + tab.width() > width) {
+            tabs.push(Line::default());
+        }
+        let row = tabs.len() - 1;
+        spots.push((row, tabs[row].width(), tab.width(), i));
+        tabs[row].spans.extend([tab, Span::raw(" ")]);
     }
-    let mut lines = vec![Line::from(tabs), Line::from("")];
+    let mut lines = tabs;
+    lines.push(Line::from(""));
     if tab == AI_TAB {
         let count = m.engine.ai_contacts().len();
         lines.push(Line::styled(
@@ -2124,7 +2286,7 @@ fn settings_pane(
     for (i, (label, on)) in rows.iter().enumerate() {
         let here = i == at;
         let row = match here {
-            true => Style::new().bg(t.selection_bg),
+            true => chosen(t),
             false => Style::new(),
         };
         let mark = if here { "▸ " } else { "  " };
@@ -2143,15 +2305,13 @@ fn settings_pane(
         ("esc close", false, key(KeyCode::Esc)),
     ];
     let body = window(f, t, h, "settings", lines, &buttons, 78, false);
-    let mut x = body.x;
-    for (i, name) in (0u8..)
-        .zip(TABS)
-        .filter(|(i, _)| shown.contains(&usize::from(*i)))
-    {
-        let w = u16::try_from(name.len() + 2).unwrap_or(0);
-        let spot = Rect::new(x, body.y, w, 1).intersection(body);
-        h.keys.push((spot, key(KeyCode::F(TAB_KEY + i))));
-        x += w + 1;
+    for (row, x, w, i) in spots {
+        let tab = Rect {
+            x: body.x + x as u16,
+            width: w as u16,
+            ..body
+        };
+        click_row(h, tab, row, key(KeyCode::F(TAB_KEY + i as u8)));
     }
     for (i, n) in (0u8..).zip(0..rows.len()) {
         click_row(h, body, row_base + n, key(KeyCode::F(ROW_KEY + i)));
@@ -2276,7 +2436,7 @@ fn popup_pane(
             let first = at.saturating_sub(13);
             for (i, choice) in choices.iter().enumerate().skip(first).take(14) {
                 let row = if i == *at {
-                    Style::new().bg(t.selection_bg).fg(t.text)
+                    chosen(t).fg(t.text)
                 } else {
                     Style::new().fg(t.text)
                 };
@@ -2560,7 +2720,7 @@ fn popup_pane(
                 let text = format!("{}  {}", fit(&head, 32), fit(&hit.snippet, 32));
                 let pad = W.saturating_sub(Span::raw(&text).width());
                 let style = match row == state.at {
-                    true => Style::new().bg(t.selection_bg).fg(t.text),
+                    true => chosen(t).fg(t.text),
                     false => Style::new(),
                 };
                 lines.push(Line::from(Span::styled(
@@ -2643,10 +2803,18 @@ fn popup_pane(
         Popup::VerifyCode => {
             let code = m.current().and(m.engine.safety_code(m.selected));
             let mut lines = code.as_deref().map(qr_lines).unwrap_or_default();
-            lines.push(Line::from(""));
-            lines.push(Line::from(
-                "Their phone: safety number, Scan their code. Only from this screen.",
-            ));
+            // A cut or wrapped code cannot be scanned.
+            let (w, rows) = (lines.first().map_or(0, Line::width) + 4, lines.len() + 3);
+            if w > f.area().width.into() || rows > f.area().height.into() {
+                lines = vec![Line::from(format!(
+                    "The code needs a screen of {w} x {rows}. Compare the digits instead."
+                ))];
+            } else {
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "Their phone: safety number, Scan their code. Only from this screen.",
+                ));
+            }
             let buttons = [
                 ("↵ digits", true, key(KeyCode::Enter)),
                 ("esc close", false, esc),
@@ -2665,10 +2833,8 @@ fn popup_pane(
         }
         Popup::NewPoll(form) => {
             let width = usize::from(f.area().width.min(64).saturating_sub(4));
-            let shown = usize::from(f.area().height.saturating_sub(8)).max(1);
-            let first = (form.at + 1).saturating_sub(shown);
             let mut lines = vec![Line::from(fit("Group members can see who voted.", width))];
-            for (i, input) in form.fields.iter().enumerate().skip(first).take(shown) {
+            for (i, input) in form.fields.iter().enumerate() {
                 let label = if i == 0 {
                     "Question ".to_string()
                 } else {
@@ -2702,8 +2868,8 @@ fn popup_pane(
                 buttons.push(("Add option", false, ctrl('a')));
             }
             let body = window(f, t, h, "new poll", lines, &buttons, 64, false);
-            for (n, i) in (first..form.fields.len()).take(shown).enumerate() {
-                click_row(h, body, n + 1, key(KeyCode::F(ROW_KEY + i as u8)));
+            for i in 0..form.fields.len() {
+                click_row(h, body, i + 1, key(KeyCode::F(ROW_KEY + i as u8)));
             }
         }
         Popup::NewEvent(form) => {

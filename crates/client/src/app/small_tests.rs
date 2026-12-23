@@ -1,0 +1,226 @@
+//! PLAN H9: every window works on the small screens of cyberdecks.
+
+use super::tests::vim_main;
+use super::*;
+use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+const SIZES: [(u16, u16); 3] = [(40, 12), (32, 10), (53, 15)];
+
+struct Shot {
+    rows: Vec<Vec<String>>,
+    hits: Hits,
+}
+
+impl Shot {
+    fn text(&self, r: Rect) -> String {
+        self.rows[usize::from(r.y)][usize::from(r.x)..usize::from(r.right())].concat()
+    }
+    fn all(&self) -> String {
+        let rows: Vec<_> = self.rows.iter().map(|r| r.concat()).collect();
+        rows.join("\n")
+    }
+    /// What the window's clickable spots do, and what is written there.
+    fn spots(&self) -> Vec<(KeyEvent, String)> {
+        let Some(w) = self.hits.window else {
+            return Vec::new();
+        };
+        let keys = self.hits.keys.iter();
+        keys.filter(|(r, _)| r.area() > 0 && w.contains(r.as_position()))
+            .map(|(r, k)| {
+                let first = Rect { height: 1, ..*r };
+                (*k, self.text(first).trim().chars().take(8).collect())
+            })
+            .collect()
+    }
+}
+
+fn draw(app: &App, (w, h): (u16, u16)) -> Shot {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| crate::ui::render(f, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows = (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    let hits = app.hits.borrow().clone();
+    Shot { rows, hits }
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    app.on_key(KeyEvent::from(code));
+}
+
+fn deck(name: &str) -> (PathBuf, App) {
+    let (dir, mut main) = vim_main(name);
+    for (key, name) in [(7, "bob"), (8, "carol")] {
+        let mut msg = data::Msg::default();
+        msg.text = "meet me at the workshop at six, bring the soldering iron".into();
+        msg.id = Some(5);
+        main.engine.data.contacts.push(Contact {
+            key: [key; 32],
+            petname: Some(name.into()),
+            messages: vec![msg],
+            ..Contact::default()
+        });
+    }
+    main.engine.create_group("deck builders").unwrap();
+    let mut app = App::new(dir.join("none"));
+    app.screen = Screen::Main(main);
+    (dir, app)
+}
+
+fn main(app: &mut App) -> &mut Main {
+    match &mut app.screen {
+        Screen::Main(m) => m,
+        _ => panic!("not main"),
+    }
+}
+
+/// Scrolled from top to bottom, a small screen offers every button and row a
+/// large one does, each where it is drawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_window_works_on_a_small_screen() {
+    let (dir, mut app) = deck("small");
+    let long = "one two three four five six seven eight nine ten ".repeat(12);
+    let me = main(&mut app).engine.me();
+    let group = main(&mut app).engine.data.people();
+    let bob = main(&mut app).engine.index(&[7; 32]).unwrap();
+    let input = Input::default;
+    let mut windows = vec![
+        (bob, Popup::Notice(long.clone())),
+        (bob, Popup::Commands),
+        (bob, Popup::Menu(0)),
+        (group, Popup::Menu(0)),
+        (bob, Popup::Actions(0)),
+        (bob, Popup::Add(input())),
+        (
+            bob,
+            Popup::Invite {
+                text: "termchat:".to_string() + &"a".repeat(400),
+                kind: Share::Once,
+            },
+        ),
+        (bob, Popup::Verify),
+        (bob, Popup::VerifyCode),
+        (bob, Popup::Delete),
+        (bob, Popup::Report(long.clone())),
+        (bob, Popup::Moved(long, vec!["/tmp/x".into()])),
+        (group, Popup::Members(0)),
+        (group, Popup::Channels(0)),
+        (group, Popup::NewPoll(PollForm::default())),
+        (group, Popup::NewEvent(EventForm::default())),
+        (group, Popup::MuteMember(me)),
+        (
+            bob,
+            Popup::Emoji {
+                filter: input(),
+                at: 0,
+            },
+        ),
+        (bob, Popup::Search(Input::from("meet"))),
+        (bob, Popup::Devices(0)),
+        (
+            bob,
+            Popup::SetStatus {
+                text: input(),
+                dnd: false,
+                end: 0,
+            },
+        ),
+        (
+            bob,
+            Popup::Bridges {
+                lines: vec![],
+                input: input(),
+                error: String::new(),
+            },
+        ),
+        (bob, Popup::Form(Form::new(Kind::Wipe))),
+        (bob, Popup::Form(Form::new(Kind::Backup))),
+    ];
+    windows.extend((0..TABS.len()).map(|tab| (bob, Popup::Settings { tab, at: 0 })));
+    for (row, popup) in windows {
+        main(&mut app).select(row);
+        main(&mut app).popup = Some(popup);
+        app.hits.take();
+        let large = draw(&app, (120, 90));
+        let name = large.hits.window_title.clone();
+        assert!(!large.hits.window_overflow, "{name}");
+        for size in SIZES {
+            app.hits.take();
+            let mut seen = Vec::new();
+            // From the top down.
+            draw(&app, size);
+            app.hits.get_mut().window_scroll = -1000;
+            loop {
+                let shot = draw(&app, size);
+                seen.extend(shot.spots());
+                app.hits.get_mut().window_scroll += 1;
+                if draw(&app, size).hits.window_scroll == shot.hits.window_scroll {
+                    break;
+                }
+            }
+            for spot in large.spots() {
+                assert!(
+                    seen.contains(&spot),
+                    "{name} at {size:?}: {spot:?} not in {seen:?}"
+                );
+            }
+        }
+        for size in [(1, 1), (3, 2), (5, 5), (12, 4), (20, 7)] {
+            draw(&app, size);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The chosen row and the field being typed in stay in view; PgUp and PgDn
+/// look around without closing the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_window_follows_the_cursor() {
+    let (dir, mut app) = deck("cursor");
+    let size = SIZES[0];
+    main(&mut app).popup = Some(Popup::Menu(0));
+    let items = main(&mut app).menu();
+    for (_, label) in &items {
+        let shot = draw(&app, size).all();
+        assert!(shot.contains(label.trim()), "{label}: {shot}");
+        press(&mut app, KeyCode::Down);
+    }
+
+    let why = (0..40).map(|n| format!("line {n}\n")).collect::<String>();
+    main(&mut app).popup = Some(Popup::Moved(why, Vec::new()));
+    assert!(draw(&app, size).all().contains("PgDn"));
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Down);
+        draw(&app, size);
+    }
+    let shot = draw(&app, size).all();
+    assert!(
+        shot.contains("line 39") && shot.contains("y wipe"),
+        "{shot}"
+    );
+    assert!(main(&mut app).popup.is_some());
+
+    let mut form = Form::new(Kind::Setup);
+    form.error = "wrong".into();
+    app.screen = Screen::Setup(form);
+    for (label, _) in Kind::Setup.labels() {
+        let shot = draw(&app, size).all();
+        let word = label.split(' ').next().unwrap_or_default();
+        assert!(shot.contains(word), "{label}: {shot}");
+        assert!(shot.contains("wrong"), "{label}: {shot}");
+        if label.contains("assword") {
+            app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+            assert!(draw(&app, size).all().contains("(write it"), "{label}");
+        }
+        press(&mut app, KeyCode::PageUp);
+        assert!(app.hits.borrow().window_scroll < 0);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.hits.borrow().window_scroll, 0);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
