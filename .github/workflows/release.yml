@@ -20,7 +20,7 @@ jobs:
     strategy:
       matrix:
         dir: [a, elsewhere/b]
-        arch: [x86_64, aarch64]
+        arch: [x86_64, aarch64, armv7]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -31,16 +31,20 @@ jobs:
       - run: cargo install cargo-zigbuild@0.23.4 --locked
       - run: |
           cd "${{ matrix.dir }}"
-          cli=${{ matrix.arch }}-unknown-linux-musl
-          gui=${{ matrix.arch }}-unknown-linux-gnu
-          rustup target add "$cli" "$gui"
+          # 32-bit ARM has no desktop app.
+          case ${{ matrix.arch }} in
+            x86_64) cli=x86_64-unknown-linux-musl gui=x86_64-unknown-linux-gnu go=amd64 ;;
+            aarch64) cli=aarch64-unknown-linux-musl gui=aarch64-unknown-linux-gnu go=arm64 ;;
+            armv7) cli=armv7-unknown-linux-musleabihf gui= go=arm ;;
+          esac
+          rustup target add "$cli" $gui
           BUILD=zigbuild scripts/build-release.sh "$cli"
           # The desktop app (ADR-018): glibc, as old as Debian 10 / RHEL 8.
-          PACKAGES="-p termchat-desktop" BUILD=zigbuild scripts/build-release.sh "$gui.2.28"
-          scripts/build-lyrebird.sh linux ${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }} target/lyrebird
+          if [ -n "$gui" ]; then PACKAGES="-p termchat-desktop" BUILD=zigbuild scripts/build-release.sh "$gui.2.28"; fi
+          scripts/build-lyrebird.sh linux "$go" target/lyrebird
           cd target
           # By file name alone, the way publish lists the archives.
-          sha256sum "$cli/release/termchat" "$cli/release/termchat-relay" "$gui/release/termchat-gui" lyrebird \
+          sha256sum "$cli/release/termchat" "$cli/release/termchat-relay" ${gui:+"$gui/release/termchat-gui"} lyrebird \
             | sed 's|  .*/|  |' | sort -u > "$GITHUB_WORKSPACE/hashes.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -126,6 +130,7 @@ jobs:
           cat hashes-*/hashes.txt android-hashes-*/hashes.txt
           diff hashes-x86_64-a/hashes.txt hashes-x86_64-b/hashes.txt
           diff hashes-aarch64-a/hashes.txt hashes-aarch64-b/hashes.txt
+          diff hashes-armv7-a/hashes.txt hashes-armv7-b/hashes.txt
           cat macos-hashes-*/hashes.txt
           diff macos-hashes-x86_64-a/hashes.txt macos-hashes-x86_64-b/hashes.txt
           diff macos-hashes-aarch64-a/hashes.txt macos-hashes-aarch64-b/hashes.txt
@@ -141,6 +146,8 @@ jobs:
           # a static musl program cannot load OpenGL and X11/Wayland.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true, go: linux amd64, gui: x86_64-unknown-linux-gnu.2.28 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true, go: linux arm64, gui: aarch64-unknown-linux-gnu.2.28 }
+          # 32-bit Raspberry Pi OS (PLAN H9): no desktop app.
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, zig: true, go: linux arm }
           - { target: aarch64-apple-darwin, os: macos-latest, go: darwin arm64, gui: aarch64-apple-darwin }
           - { target: x86_64-apple-darwin, os: macos-latest, go: darwin amd64, gui: x86_64-apple-darwin }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, exe: .exe, go: windows amd64, gui: x86_64-pc-windows-msvc }
@@ -176,6 +183,7 @@ jobs:
           if [ -n "${{ matrix.exe }}" ]; then 7z a -tzip "$dir.zip" "$dir" >/dev/null; else tar -czf "$dir.tar.gz" "$dir"; fi
           # The desktop app (ADR-018), with the same lyrebird.
           gui=${{ matrix.gui }}
+          if [ -z "$gui" ]; then exit 0; fi
           gui_target=${gui%.2.28}
           rustup target add "$gui_target"
           PACKAGES="-p termchat-desktop" BUILD=${{ matrix.zig && 'zigbuild' || 'build' }} scripts/build-release.sh "$gui"
@@ -342,6 +350,11 @@ jobs:
               | sed 's|  .*/|  |' | sort -u > published.txt
             grep -v ' termchat-gui$' "compared/macos-hashes-$arch-a/hashes.txt" | diff - published.txt
           done
+          rm -rf check && mkdir check
+          tar -xzf "termchat-$tag-armv7-unknown-linux-musleabihf.tar.gz" -C check
+          (cd check && sha256sum */termchat */termchat-relay */lyrebird) \
+            | sed 's|  .*/|  |' | sort -u > published.txt
+          diff compared/hashes-armv7-a/hashes.txt published.txt
           src/scripts/apk-entries.sh "termchat-$tag-android-arm64.apk" > published.txt
           diff compared/android-hashes-0/entries.txt published.txt
           rm -rf check published.txt

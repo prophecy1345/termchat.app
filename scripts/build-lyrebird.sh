@@ -7,6 +7,8 @@ set -eu
 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 cd "$(dirname "$0")/../third_party/lyrebird"
 cgo=0
+# 32-bit ARM as in the armv7 build of termchat.
+if [ "$2" = arm ]; then export GOARM=7; fi
 if [ "$1" = android ]; then
     # Bionic's resolver: a static Go binary finds no DNS on Android, and
     # webtunnel and snowflake need it.

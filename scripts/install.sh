@@ -24,6 +24,7 @@
 #   TERMCHAT_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
 #   TERMCHAT_BASE_URL     download from here instead of GitHub (mirrors, tests)
 #   TERMCHAT_GUI          1: the desktop app instead of the terminal client
+#   TERMCHAT_RELAY        1: termchat-relay, the server, as well
 #   TERMCHAT_APP_DIR      macOS, with TERMCHAT_GUI: where termchat.app goes
 #                         (default: ~/Applications)
 set -eu
@@ -36,6 +37,7 @@ case "$(uname -s)/$(uname -m)" in
     Darwin/x86_64) target=x86_64-apple-darwin ;;
     Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-musl ;;
     Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-musl ;;
+    Linux/armv7l | Linux/armv8l) target=armv7-unknown-linux-musleabihf ;;
     *) echo "termchat: no build for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 
@@ -52,7 +54,10 @@ if [ -n "${TERMCHAT_GUI:-}" ]; then
     # A static musl program cannot load the system's OpenGL and X11/Wayland
     # libraries, so the desktop app is built against glibc.
     target=${target%-musl}
-    case $target in *linux*) target=$target-gnu ;; esac
+    case $target in
+    armv7*) echo "termchat: no desktop app for 32-bit ARM; the terminal client has a build" >&2; exit 1 ;;
+    *linux*) target=$target-gnu ;;
+    esac
 fi
 archive="$name-$tag-$target.tar.gz"
 
@@ -136,6 +141,10 @@ install -m 755 "$tmp/termchat-$tag-$target/termchat" "$dest/termchat"
 lyrebird="$tmp/termchat-$tag-$target/lyrebird"
 [ -f "$lyrebird" ] && install -m 755 "$lyrebird" "$dest/lyrebird"
 echo "Installed termchat $tag to $dest/termchat"
+if [ -n "${TERMCHAT_RELAY:-}" ]; then
+    install -m 755 "$tmp/termchat-$tag-$target/termchat-relay" "$dest/termchat-relay"
+    echo "Installed the relay to $dest/termchat-relay"
+fi
 
 case ":$PATH:" in
     *":$dest:"*) echo "Run: termchat" ;;
