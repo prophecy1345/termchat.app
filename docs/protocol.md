@@ -202,7 +202,8 @@ the same envelopes over a direct TCP connection. The relay takes no part.
 
 1. A phone listens on a random port and announces it over mDNS as
    `_termchat._tcp` under a random name. Of two phones the one with the
-   smaller name connects. Only private, link-local and unique local addresses
+   smaller name connects; if nothing came of it within 20 s, the other one
+   connects too (ADR-094). The newer of two connections stays. Only private, link-local and unique local addresses
    are used.
 2. It sends 1025 bytes: a version byte `1` and 64 tags of 16 bytes. Those are
    today's tags for its contacts and random filler for the other places, in
@@ -212,6 +213,8 @@ the same envelopes over a direct TCP connection. The relay takes no part.
 4. TLS 1.3 follows with raw Ed25519 public keys (RFC 7250) on both sides. Each
    side accepts only the `tls_key` that contact sent it. No resumption, no
    server name.
+   A computer announces the same way, and only on local networks of its own,
+   not on a VPN (ADR-094).
 5. Then frames, each a 4-byte big-endian length and postcard:
 
 ```

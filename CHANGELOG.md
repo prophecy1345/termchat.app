@@ -11,6 +11,13 @@ the desktop app.
   were cut off. A message about a wrong password or address stands right under
   the field.
 - **The highlighted row** of a menu shows in the `terminal` theme too.
+- **Nearby on computers** (ADR-094). The terminal and desktop apps write to a
+  contact on the same local network with no relay and no internet: to another
+  computer, or to an Android phone with 0.91.0 or later. Off by default, on
+  your main device: the security tab in the terminal, Contacts and devices in
+  the desktop app. On Windows only automatic tests have run so far.
+- **Nearby finds each other more often.** If one side cannot get through, a
+  firewall for example, the other now calls too. On Android as well.
 - **A build for 32-bit ARM** (ARMv7): `termchat` and the relay on a 32-bit
   Raspberry Pi OS. The install script picks it, and installs the relay as well
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/

@@ -331,8 +331,8 @@ that shows when someone was active, for as long as Prometheus keeps it.
   written without one have no such password. No help if the disk was copied
   before. The code is open, so an adversary knows about the feature. Destroying
   data after a seizure can be a crime and can increase the pressure.
-- **Nearby, without the relay (ADR-091).** Off by default, on Android. Two
-  contacts' phones on one local network exchange the same end-to-end encrypted
+- **Nearby, without the relay (ADR-091, ADR-094).** Off by default. Two
+  contacts' devices on one local network exchange the same end-to-end encrypted
   envelopes inside TLS 1.3, each accepting only the key the other gave it
   inside Olm. The relay learns nothing of a message confirmed that way. The
   local network learns more: anyone on it sees that the phone has termchat.app
@@ -347,6 +347,14 @@ that shows when someone was active, for as long as Prometheus keeps it.
   away on that network. Incognito contacts are left out, or one phone would
   tie two identities together. An unlocked phone also gives up these keys and
   tags; backups hold none of them.
+  A computer often announces its own name to the network by itself, which ties
+  that name to termchat.app; it stays in one place, so whoever watches that
+  network sees when the app is open; and a company's network may keep such
+  announcements. termchat.app leaves out VPNs, containers and virtual machines
+  by the names of their interfaces, and one with an unusual name can slip
+  through. On a computer it reads announcements from strangers itself, with the
+  mdns-sd library; one who sends them without end stops the search for ten
+  minutes, not the app.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

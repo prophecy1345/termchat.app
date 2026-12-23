@@ -53,6 +53,21 @@ The **interface** tab turns the mouse on or off. While it is on, the terminal's 
 
 **Vim keys** in the **interface** tab are off by default and affect only the terminal app. They add Normal/Insert navigation with `hjkl`, `gg`/`G`, `/` and `:`; see [Terminal](terminal.md#vim-keys-optional).
 
+## Nearby, without the internet (computers)
+
+From 0.93.0 the terminal and desktop apps can write to a contact on the same local network with no relay and no internet, to another computer or to an [Android phone](android.md#nearby-without-the-internet) with 0.91.0 or later. It is off by default and works on your main device only.
+
+- **Terminal:** **Ctrl+P**, **s**, the **security** tab, **nearby**. **Desktop:** settings, **Contacts and devices**, **Nearby**.
+- The rules are those of the phone: you are contacts already, both have it on, both were online once after that; texts, edits, deletes and reactions in a chat between two people; the rest waits for the relay.
+- **nearby** in the chat's header means the two devices talk directly now. A message that went that way is marked until you lock or close the app.
+- It works while the app is open and unlocked. `termchat daemon` and the other commands do not use it.
+- No link though both have it on? A firewall may keep calls out. One of the two has to accept incoming connections for termchat.app, and both need UDP port 5353. On Windows, allow it when the firewall asks; on a network marked public, Windows keeps others out. On macOS, allow it under **Privacy & Security → Local Network**.
+- Guest networks often keep devices apart. There nothing can help but another network.
+
+Everyone on that network can see that your computer has termchat.app. Many computers also announce their own name there, "Anna's MacBook", so the two can be put together. At work or at school such announcements may be recorded. Nearby goes directly, not through Tor. It leaves out VPNs, containers and virtual machines, by the names of their interfaces; one with an unusual name can slip through.
+
+It was checked on macOS and Linux. On Windows only automatic tests ran: if something does not work, [open an issue](https://github.com/prophecy1345/termchat.app/issues).
+
 ## Where data lives
 
 | | |

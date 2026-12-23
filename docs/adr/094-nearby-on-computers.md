@@ -1,12 +1,12 @@
 # ADR-094: nearby on computers, and what LoRa would take
 
-Status: **proposed** 2026-12-23, waits for the owner. No code. Русская версия: [094-nearby-on-computers.ru.md](094-nearby-on-computers.ru.md). PLAN H9. Extends [ADR-091](091-nearby-without-internet.md) (nearby between Android phones); [ADR-023](023-anonymous-queues.md) (queues) and [ADR-028](028-second-device.md) (devices) stay as they are.
+Status: part 1 **accepted and implemented** 2026-12-23, for 0.93.0 (questions 1 and 3 as proposed; question 2 amended: Windows too). Part 2, LoRa: the owner does not want to wait; its design is for ADR-095. Checked with two Linux containers on one network, the relay stopped; a Mac with a real phone and router is still to be done, and on Windows only the tests of CI run. Русская версия: [094-nearby-on-computers.ru.md](094-nearby-on-computers.ru.md). PLAN H9. Extends [ADR-091](091-nearby-without-internet.md) (nearby between Android phones); [ADR-023](023-anonymous-queues.md) (queues) and [ADR-028](028-second-device.md) (devices) stay as they are.
 
 ## Context
 
 Since 0.91.0 two Android phones on one Wi-Fi write to each other without the relay. A cyberdeck, a Raspberry Pi or a laptop cannot: without internet its messages wait.
 
-The owner asked for two things: the local network, and LoRa. They are far apart in cost, so this ADR **decides the first** and **says what the second needs**.
+The owner asked for two things: the local network, and LoRa. They are far apart in cost, so this ADR **decides the first** and **says what the second runs into**.
 
 What the code already gives:
 
@@ -32,6 +32,7 @@ A pure Rust mDNS library, Apache-2.0 or MIT, `forbid(unsafe_code)`, no async run
 
 - It is started when the setting is on and the account is open, and stopped by locking, quitting or turning the setting off. While off, nothing listens and nothing is sent.
 - The announced instance and host names are random for every run. The computer's own name is never used.
+- The library keeps every record it hears. A stranger could fill the memory that way, so past 2,000 records the search ends and starts again ten minutes later.
 - It parses packets from strangers on the network. We take from it only a name, a port and addresses, and the engine checks those as it does Android's: local addresses only, at most 64 phones and 4 addresses each.
 
 ### 3. Which networks
@@ -39,12 +40,13 @@ A pure Rust mDNS library, Apache-2.0 or MIT, `forbid(unsafe_code)`, no async run
 A laptop is on more kinds of networks than a phone: a company VPN, virtual machines, Docker. So:
 
 - we announce and look only on interfaces that are up, not loopback and not point-to-point, and skip the usual virtual ones by name (`docker*`, `veth*`, `br-*`, `virbr*`, `vmnet*`, `utun*`, `tun*`, `tap*`, `wg*`, `tailscale*`, `zt*`);
+- a call that comes in on any other interface is dropped before a word;
 - we call an address only if it is inside the subnet of such an interface, and from that interface's own address. Otherwise a VPN could carry the call elsewhere;
 - a VPN with an unusual interface name can slip through. The guide says so.
 
 ### 4. A blocked port
 
-In ADR-091 the phone with the smaller name makes the call. A computer's firewall often drops incoming calls, so half of the pairs would never meet. Addition: if the smaller name has not reached us within 20 seconds, we call too. If both succeed, the newer link stays, as after a reconnect today. Phones on 0.91.0 accept this already, because the called side does not compare names.
+In ADR-091 the phone with the smaller name makes the call. A computer's firewall often drops incoming calls, so half of the pairs would never meet. Addition: if the smaller name has not reached us within 20 seconds, we call too. The second call names only contacts we have no link with, so it never replaces a working one. If the two calls cross, the newer link stays, as after a reconnect today. Phones on 0.91.0 accept this already, because the called side does not compare names.
 
 When both sides block incoming calls, there is no link. The guide names what to open: the program itself, and UDP 5353.
 
@@ -54,7 +56,7 @@ When both sides block incoming calls, there is no link. The guide names what to 
 |---|---|
 | Linux | nothing; with a strict firewall the ports have to be opened |
 | macOS 15 and later | asks once for access to the local network. For the desktop app it is asked in the app's name; programs started from Terminal are [allowed](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). macOS recognises a program by its signature, and ours is not from Apple, so it may ask again after an update: to be checked |
-| Windows | the firewall asks at the first start; on a "public" network it blocks incoming calls by default |
+| Windows | the firewall asks at the first start; on a "public" network it blocks incoming calls by default. Nobody here has a Windows computer: CI runs the search and the calls there, the rest comes from users |
 
 ### 6. What a person sees
 
@@ -80,7 +82,7 @@ Everything in ADR-091 holds. A computer adds:
 - **A relay in the local network** (a Pi as a "box" for everyone): it would carry groups and documents too, but the queues have to live on it beforehand, and apps accept only `wss://` with a valid certificate. To let a local address in means weakening that rule or adding a new kind of relay address. A separate ADR if anyone asks for it.
 - **Asking again on each new network:** safer for a laptop in cafés, but one more window at each step. The setting is off by default and says what it shows. Can be added later without changing the protocol.
 
-## Part 2: LoRa — proposed to wait
+## Part 2: LoRa — what stands in the way
 
 LoRa radios reach kilometres without any network. [Meshtastic](https://meshtastic.org) boards are what people have in cyberdecks. What stands in the way, measured or taken from its documentation:
 
@@ -91,7 +93,7 @@ LoRa radios reach kilometres without any network. [Meshtastic](https://meshtasti
 - **Shorter padding would help the speed** and would show the length of each message. That is a trade the owner would have to approve separately.
 - **We have nothing to test with.** It takes two boards, better three. Without them we would release something nobody has seen work.
 
-Proposal: do not start. Return to it in a separate ADR when both are true: part 1 has been released and used, and there are at least two real boards, ours or a contributor's. Until then the guide says plainly that LoRa is not supported.
+The proposal was to wait for real boards. The owner's answer, 2026-12-23: there will be no boards; build it, cover with tests the critical parts that must work, and let users with boards check the rest. The design needs its own yes (rule 2): ADR-095.
 
 ## What changes, if accepted
 
@@ -116,9 +118,9 @@ Tests, each failing without its safeguard:
 
 Live checks we can do ourselves: two Linux containers on one Docker network with the relay stopped; a Mac and a Linux container or virtual machine. With the owner: the Mac and his Android phone on one home Wi-Fi with the internet unplugged. That is also the first check of ADR-091 on a real phone and router.
 
-## Questions for the owner
+## Questions for the owner — answered 2026-12-23
 
-1. **`mdns-sd` and its three companions** as new dependencies, for computers only? I propose yes.
-2. **Windows:** we cannot check it live. Release Linux and macOS first, and leave the setting out on Windows until someone tests it? I propose yes.
-3. **Main device only**, as on Android? If your phone is the main one, nearby stays with the phone. Linked devices would need a change to the protocol and an ADR of their own. I propose yes.
-4. **LoRa waits** for part 1 and two real boards? I propose yes.
+1. **`mdns-sd` and its three companions** as new dependencies, for computers only? **Yes.**
+2. **Windows:** we cannot check it live. Release Linux and macOS first, and leave the setting out on Windows until someone tests it? **Amended:** Windows too; what tests can cover is tested, the rest comes as issues.
+3. **Main device only**, as on Android? If your phone is the main one, nearby stays with the phone. Linked devices would need a change to the protocol and an ADR of their own. **Yes.**
+4. **LoRa waits** for part 1 and two real boards? **No:** see part 2.

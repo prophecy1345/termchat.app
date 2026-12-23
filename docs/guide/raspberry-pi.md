@@ -67,4 +67,13 @@ Then follow [Run a relay](../self-host.md) from the service file on. At home, no
 
 ## Without the internet
 
-Messages wait until the relay can be reached again. Writing [nearby](android.md#nearby-without-the-internet), with no relay, works between Android phones only. LoRa radios are not supported.
+From 0.93.0 two devices on one local network can write to each other with no relay: turn on [Nearby](settings.md#nearby-without-the-internet-computers) on both while they still have internet, and it works from then on.
+
+In a field without a router, one Pi can be the Wi-Fi network for the other:
+
+```sh
+sudo nmcli device wifi hotspot ssid deck password "at least 8 characters"   # on the first
+sudo nmcli device wifi connect deck password "at least 8 characters"        # on the second
+```
+
+A phone with termchat.app can join it too. Everything else waits until the relay can be reached again. LoRa radios are not supported.
