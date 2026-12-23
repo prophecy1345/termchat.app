@@ -11,13 +11,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [envelope, inner, client_frame, server_frame, invite, group, picture, alert, markdown, emoji_pack, signature, device_state, ssh_keys, near, lora, board]
+        target: [envelope, inner, client_frame, server_frame, invite, group, group_code, picture, alert, markdown, emoji_pack, signature, device_state, ssh_keys, near, lora, board]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz@0.13.2 --locked
       # cargo-fuzz has no --locked: fail here if fuzz/Cargo.lock is stale.
       - run: cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+      # Each night goes on from what the nights before it found.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.target }}-
       # Review 2026-11-29, finding 3: inner and group take inputs up to the
       # 64 KiB bucket and start from one seed per bucket in fuzz/seeds.
       - env:
