@@ -58,6 +58,9 @@ the desktop app.
   the settings of an AI contact made before 0.54.0 and a few small marks are
   lost. A relay does not open a database from before 0.58.4 and says what to do.
 
+The fixes come from two reviews before this release:
+`docs/security/review-2026-12-23.md` and `docs/security/review-2026-12-23b.md`.
+
 ## 0.92.0
 
 - **Which messages went nearby** (Android). A small icon of two phones beside
