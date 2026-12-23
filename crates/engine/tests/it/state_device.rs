@@ -1,15 +1,14 @@
 //! ADR-070: device-bound state migration, wrapper failures, duress and restore.
 //! The test wrapper is deliberately not cryptography: it only models the
 //! platform boundary and accepts/refuses blobs by their device id.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::PASSWORD;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use termchat_engine::{DeviceWrapper, Engine, Setup, Unlocked};
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const NEW_PASSWORD: &str = "orange notebook river lantern cloud";
 const DURESS: &str = "yellow mountain coffee stone bridge";
 

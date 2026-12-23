@@ -1,7 +1,7 @@
 //! ADR-086 (Codex review 2026-12-21, findings 1 and 2), through a real
 //! relay and its database.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::PASSWORD;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,6 @@ use termchat_relay::db::Db;
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const BACKUP_PASSWORD: &str = "other mellow canyon pebble drift";
 
 async fn start_relay(db: &Path) -> String {

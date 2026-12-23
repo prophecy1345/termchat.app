@@ -1,54 +1,18 @@
 //! Regression tests of the security review of 2026-11-29 (0.40.0, `dc41769`),
 //! from its proofs of concept in `docs/security/poc/review-2026-11-29.rs`.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
-use std::path::{Path, PathBuf};
+use crate::common::{befriend, engine, pump, start_relay};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use termchat_core::proto::{Body, Envelope, Invite, ServerFrame, VERSION};
 use termchat_engine::data::{Intro, IntroPart};
 use termchat_engine::engine::Link;
-use termchat_engine::{Engine, Event, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
+use termchat_engine::{Engine, Event};
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const ALICE: usize = 0;
 const BOB: usize = 1;
 const MALLORY: usize = 2;
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        settle(e).await;
-    }
-}
 
 async fn settle(e: &mut [Box<Engine>]) {
     let mut any = false;
@@ -63,31 +27,6 @@ async fn settle(e: &mut [Box<Engine>]) {
     if !any {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 8)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
 }
 
 /// Alice with two contacts who do not know each other: Bob and Mallory.

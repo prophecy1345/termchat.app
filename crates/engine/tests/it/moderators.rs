@@ -1,98 +1,14 @@
 //! Group moderators through a real relay (ADR-042, amendment 5).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::common::{befriend, engine, pump, settle, start_relay};
+use std::path::PathBuf;
 
+use termchat_engine::Engine;
 use termchat_engine::data::ModLogEvent;
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const ALICE: usize = 0;
 const BOB: usize = 1;
 const CAROL: usize = 2;
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    tokio::spawn(termchat_relay::serve(
-        listener,
-        None,
-        Config {
-            trust_proxy: false,
-            trusted_proxies: Vec::new(),
-            db: None,
-            reports: None,
-            limits: Limits::default(),
-        },
-    ));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    Engine::setup(
-        &dir.join(name),
-        &Setup {
-            relay_url: url,
-            onion_url: None,
-            tor: false,
-            nickname: name,
-            password: PASSWORD,
-        },
-    )
-    .unwrap()
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        let mut any = false;
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
-                any = true;
-            }
-            x.tick();
-            x.happened.clear();
-        }
-        if !any {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>]) {
-    let until = Instant::now() + Duration::from_millis(500);
-    pump(e, |_| Instant::now() > until).await;
-}
-
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 12)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
-}
 
 async fn invite(e: &mut [Box<Engine>], who: usize, invitee: usize) {
     let n = e[who].data.groups[0].members().len();
@@ -166,7 +82,7 @@ async fn a_moderator_removes_an_ordinary_members_message_once() {
         })
     })
     .await;
-    settle(&mut e).await;
+    settle(&mut e, 500).await;
     for x in &e {
         let rows: Vec<_> = x.data.groups[0]
             .modlog
@@ -233,7 +149,7 @@ async fn a_mute_hides_new_content_and_unmute_lets_it_through() {
         !visible(&e[ALICE], "late while muted") && !visible(&e[CAROL], "late while muted")
     })
     .await;
-    settle(&mut e).await;
+    settle(&mut e, 500).await;
     assert!(!visible(&e[ALICE], "late while muted"));
 
     e[CAROL].unmute_member(0, &bob).unwrap();
@@ -303,7 +219,7 @@ async fn a_held_edit_does_not_hold_back_a_muted_members_own_delete() {
     let row = row_with_text(&e[BOB], "to delete");
     e[BOB].delete_group_message(0, row).unwrap();
     pump(&mut e, |e| !visible(&e[ALICE], "to delete")).await;
-    settle(&mut e).await;
+    settle(&mut e, 500).await;
     assert!(visible(&e[ALICE], "to edit"));
     assert_eq!(e[BOB].data.groups[0].outbox.len(), 1);
 

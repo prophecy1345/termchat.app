@@ -1,98 +1,11 @@
 //! ADR-084: roster members prove their Curve25519 key (finding F-571f of
 //! the 2026-12-21 review), through a real relay.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
-use std::panic::Location;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use crate::common::{PASSWORD, befriend, engine, pump, settle, start_roomy_relay as start_relay};
 
 use termchat_core::proto::{Identity, RosterMember};
+use termchat_engine::Engine;
 use termchat_engine::engine::Unlocked;
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits, Rate};
-use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits {
-            queues_per_ip: Rate::per(1000.0, 3600.0),
-            ..Limits::default()
-        },
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-/// Two 15 s waits for a member's key (`RECLAIM_AFTER`) fit in the deadline.
-#[track_caller]
-fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) -> impl Future<Output = ()> {
-    let step = Location::caller();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    async move {
-        while !done(e) {
-            assert!(Instant::now() < deadline, "timed out: {step}");
-            for x in e.iter_mut() {
-                while let Ok(ev) = x.events.try_recv() {
-                    x.on_relay(ev);
-                }
-                x.tick();
-                x.happened.clear();
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>]) {
-    let until = Instant::now() + Duration::from_millis(800);
-    pump(e, |_| Instant::now() > until).await;
-}
-
-/// `a` adds `b`'s invite and `b` accepts.
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let knows = |x: &Engine, k| {
-            x.index(&k).is_some_and(|i| {
-                x.data.contacts[i].understands >= termchat_core::proto::UNDERSTANDS
-            })
-        };
-        knows(&e[a], kb) && knows(&e[b], ka)
-    })
-    .await;
-}
 
 fn dir_for(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("termchat-adr084-{label}-{}", std::process::id()));
@@ -174,7 +87,7 @@ async fn a_planted_roster_key_is_never_stored() {
         engine(&dir, "mallory", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 800).await;
     befriend(&mut e, VICTIM, MALLORY).await;
     befriend(&mut e, VICTIM, ALICE).await;
     befriend(&mut e, BOB, ALICE).await;
@@ -241,7 +154,7 @@ async fn a_planted_roster_key_is_never_stored() {
                 .is_some_and(|t| e[VICTIM].data.groups[t].timer() == Some(timer))
         })
         .await;
-        settle(&mut e).await;
+        settle(&mut e, 800).await;
         assert_eq!(e[VICTIM].core().curve_of(&bob.ed25519), None, "forged {n}");
         assert!(waiting(&e[VICTIM], "trap").contains(&bob.ed25519));
     }
@@ -276,7 +189,7 @@ async fn an_old_member_catches_up_and_a_handover_keeps_proofs() {
         engine(&dir, "carol", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 800).await;
     befriend(&mut e, BOB, ALICE).await;
     befriend(&mut e, CAROL, ALICE).await;
     group_of(&mut e, ALICE, "club", &[BOB, CAROL]).await;
@@ -349,7 +262,7 @@ async fn a_proven_key_replaces_a_member_entry_not_a_contact() {
         engine(&dir, "carol", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 800).await;
     befriend(&mut e, BOB, ALICE).await;
     befriend(&mut e, CAROL, ALICE).await;
     group_of(&mut e, ALICE, "club", &[BOB, CAROL]).await;
@@ -401,7 +314,7 @@ async fn a_code_joiner_and_an_invitee_are_proven() {
         engine(&dir, "carol", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 800).await;
     befriend(&mut e, CAROL, ALICE).await;
     group_of(&mut e, ALICE, "open", &[CAROL]).await;
     let code = e[ALICE].issue_group_code(0).unwrap();

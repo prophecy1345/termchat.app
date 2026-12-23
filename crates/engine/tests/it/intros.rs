@@ -1,60 +1,12 @@
 //! Three full engines through a real relay: Alice introduces Bob to Carol
 //! (ADR-045).
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{engine, pump, start_relay};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use termchat_engine::Engine;
 use termchat_engine::engine::{IntroAnswer, PendingIntro};
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-/// Feeds relay events and ticks all engines until `done` holds.
-async fn pump(e: &mut [Box<Engine>; 3], done: impl Fn(&[Box<Engine>; 3]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        let [a, b, c] = e;
-        let wait = Duration::from_millis(50);
-        tokio::select! {
-            Some(ev) = a.events.recv() => a.on_relay(ev),
-            Some(ev) = b.events.recv() => b.on_relay(ev),
-            Some(ev) = c.events.recv() => c.on_relay(ev),
-            () = tokio::time::sleep(wait) => {}
-        }
-        for x in e.iter_mut() {
-            x.tick();
-        }
-    }
-}
 
 fn index(e: &Engine, name: &str) -> Option<usize> {
     e.data

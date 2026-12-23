@@ -1,90 +1,19 @@
 //! Two full engines meeting and talking through anonymous queues (ADR-023).
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
-use std::path::{Path, PathBuf};
+use crate::common::{PASSWORD, engine, pump_two as pump, start_relay};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use termchat_engine::data::Status;
 use termchat_engine::engine::NEEDS_INVITE;
-use termchat_engine::{Engine, Happened, Setup};
-use termchat_relay::{Config, Limits};
+use termchat_engine::{Engine, Happened};
 use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("termchat-q-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-/// Feeds relay events and ticks both engines until `done` holds.
-async fn pump(a: &mut Engine, b: &mut Engine, done: impl Fn(&Engine, &Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done(a, b) {
-        let dump = |e: &Engine| -> Vec<String> {
-            e.data
-                .contacts
-                .iter()
-                .map(|c| {
-                    format!(
-                        "mine={} theirs={:?} invite={:?} req={} offer={} accept={} msgs={:?}",
-                        c.mine.is_some(),
-                        c.theirs.as_ref().map(|a| a.send_id[0]),
-                        c.their_invite.as_ref().map(|a| a.send_id[0]),
-                        c.request_pending,
-                        c.offer_pending,
-                        c.accept_pending,
-                        c.messages
-                            .iter()
-                            .map(|m| (&m.text, &m.status))
-                            .collect::<Vec<_>>()
-                    )
-                })
-                .collect()
-        };
-        assert!(
-            Instant::now() < deadline,
-            "timed out\na: {:?} {:?}\nb: {:?} {:?}",
-            dump(a),
-            a.happened,
-            dump(b),
-            b.happened
-        );
-        tokio::select! {
-            Some(ev) = a.events.recv() => a.on_relay(ev),
-            Some(ev) = b.events.recv() => b.on_relay(ev),
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
-        a.tick();
-        b.tick();
-    }
 }
 
 fn texts(e: &Engine) -> Vec<String> {

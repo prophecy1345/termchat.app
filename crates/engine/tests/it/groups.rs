@@ -1,43 +1,15 @@
 //! A small private group of three through a real relay (ADR-027): the admin
 //! knows both members, the members do not know each other.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{PASSWORD, befriend, engine, start_relay};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use termchat_engine::Engine;
 use termchat_engine::data::{ModLogEvent, Status};
 use termchat_engine::engine::{GroupFeed, Unlocked};
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const GROUP_APPROVAL: &str = "yes 0123456789abcdef";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
 
 async fn pump(e: &mut [Box<Engine>; 3], done: impl Fn(&[Box<Engine>; 3]) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -88,32 +60,6 @@ async fn pump(e: &mut [Box<Engine>; 3], done: impl Fn(&[Box<Engine>; 3]) -> bool
 async fn settle(e: &mut [Box<Engine>; 3]) {
     let until = Instant::now() + Duration::from_secs(1);
     pump(e, |_| Instant::now() > until).await;
-}
-
-/// `a` adds `b`'s invite and `b` accepts: contacts who read groups.
-async fn befriend(e: &mut [Box<Engine>; 3], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 2)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
 }
 
 fn said(e: &Engine, g: usize, text: &str) -> bool {

@@ -1,88 +1,11 @@
 //! Linking a second device (ADR-028) through a real relay: the link code,
 //! the fingerprint on both screens, and the list the primary signs.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{PASSWORD, befriend, engine, pump, settle, start_roomy_relay as start_relay};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits, Rate};
-use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        // Every device here comes from 127.0.0.1: one IP's queue budget is
-        // too small for four devices, their contacts and group moves.
-        limits: Limits {
-            queues_per_ip: Rate::per(1000.0, 3600.0),
-            ..Limits::default()
-        },
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done(e) {
-        if Instant::now() >= deadline {
-            for (n, x) in e.iter().enumerate() {
-                for g in &x.data.groups {
-                    let texts: Vec<_> = g
-                        .messages
-                        .iter()
-                        .map(|m| (m.text.as_str(), m.mine, m.author.map(|a| a[0])))
-                        .collect();
-                    let devs: Vec<_> = g.devices().iter().map(|d| d.ed25519[0]).collect();
-                    eprintln!(
-                        "#{n} left {} moving {:?} asking {} me {} devices {devs:?} shared {:?} early {} msgs {texts:?}",
-                        g.left,
-                        g.moving
-                            .as_ref()
-                            .map(|m| (m.stay.len(), m.grants.len(), m.removed.len())),
-                        g.asking.len(),
-                        x.me()[0],
-                        g.shared.iter().map(|k| k[0]).collect::<Vec<_>>(),
-                        g.early.len()
-                    );
-                }
-            }
-            panic!("timed out");
-        }
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
-            }
-            x.tick();
-            x.happened.clear();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>], ms: u64) {
-    let until = Instant::now() + Duration::from_millis(ms);
-    pump(e, |_| Instant::now() > until).await;
-}
+use termchat_engine::Engine;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_laptop_links_to_the_phone_once_both_screens_agree() {
@@ -172,33 +95,6 @@ async fn a_code_the_device_did_not_give_links_nothing() {
     assert_eq!(e[1].pending_link(), None);
     assert!(e[1].data.primary.is_none());
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// `a` adds `b`'s invite, `b` accepts; both apps read everything.
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let knows = |x: &Engine, k| {
-            x.index(&k).is_some_and(|i| {
-                x.data.contacts[i].understands >= termchat_core::proto::UNDERSTANDS
-            })
-        };
-        knows(&e[a], kb) && knows(&e[b], ka)
-    })
-    .await;
 }
 
 /// Phone and laptop linked; bob a contact of the phone from before.

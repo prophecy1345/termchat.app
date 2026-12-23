@@ -1,107 +1,9 @@
 //! ADR-067: a member's own name and icon in a group, through a real relay.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{befriend, engine, pump, settle, start_relay};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-async fn pump(e: &mut [Box<Engine>; 3], done: impl Fn(&[Box<Engine>; 3]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done(e) {
-        if Instant::now() >= deadline {
-            for (n, x) in e.iter().enumerate() {
-                for g in &x.data.groups {
-                    eprintln!(
-                        "DIAG {n}: members={} left={} outbox={} profiles={:?} msgs={:?}",
-                        g.members().len(),
-                        g.left,
-                        g.outbox.len(),
-                        g.profiles
-                            .iter()
-                            .map(|(k, w)| (k[0], w.seq, w.nickname.clone(), w.broadcast))
-                            .collect::<Vec<_>>(),
-                        g.messages
-                            .iter()
-                            .map(|m| m.text.clone())
-                            .collect::<Vec<_>>()
-                    );
-                }
-            }
-            panic!("timed out");
-        }
-        let [a, b, c] = e;
-        tokio::select! {
-            Some(ev) = a.events.recv() => a.on_relay(ev),
-            Some(ev) = b.events.recv() => b.on_relay(ev),
-            Some(ev) = c.events.recv() => c.on_relay(ev),
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
-        for x in e.iter_mut() {
-            x.tick();
-            x.happened.drain(..).for_each(drop);
-        }
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>; 3]) {
-    let until = Instant::now() + Duration::from_secs(1);
-    pump(e, |_| Instant::now() > until).await;
-}
-
-async fn befriend(e: &mut [Box<Engine>; 3], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 2)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
-}
+use termchat_engine::Engine;
 
 /// Alice runs a group with Bob and Carol in it; the members are strangers.
 async fn group_of_three(dir: &Path, url: &str, label: &str) -> [Box<Engine>; 3] {
@@ -111,7 +13,7 @@ async fn group_of_three(dir: &Path, url: &str, label: &str) -> [Box<Engine>; 3] 
         engine(dir, &format!("{label}c"), url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 1000).await;
     befriend(&mut e, 1, 0).await;
     befriend(&mut e, 2, 0).await;
     let g = e[0].create_group("weekend").unwrap();
@@ -209,7 +111,7 @@ async fn a_joining_member_catches_up_on_profiles() {
         engine(&dir, "cc", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
-    settle(&mut e).await;
+    settle(&mut e, 1000).await;
     befriend(&mut e, 1, 0).await;
     befriend(&mut e, 2, 0).await;
     let g = e[0].create_group("weekend").unwrap();

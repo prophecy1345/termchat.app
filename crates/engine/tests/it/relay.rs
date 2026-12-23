@@ -1,6 +1,5 @@
 //! The transport against a real relay on localhost: queues, reconnects,
 //! wake-ups, retries (ADR-012, ADR-020, ADR-023).
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

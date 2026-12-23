@@ -1,62 +1,13 @@
 //! ADR-082: who gets "Add to authorized_keys" for an SSH key in a message.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
-use std::path::Path;
-use std::time::{Duration, Instant};
+use crate::common::{engine, pump_two as pump, settle_two as settle, start_relay};
 
+use termchat_engine::Engine;
 use termchat_engine::engine::NOTES_KEY;
 use termchat_engine::ssh::Offer;
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII2Iasfo7+3nM55javU7sVWd2KzuQIHoyo5mFi+SDHvU bob@laptop";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-async fn pump(a: &mut Engine, b: &mut Engine, done: impl Fn(&Engine, &Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done(a, b) {
-        assert!(Instant::now() < deadline, "timed out");
-        tokio::select! {
-            Some(ev) = a.events.recv() => a.on_relay(ev),
-            Some(ev) = b.events.recv() => b.on_relay(ev),
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
-        a.tick();
-        b.tick();
-    }
-}
-
-async fn settle(a: &mut Engine, b: &mut Engine) {
-    let until = Instant::now() + Duration::from_secs(1);
-    pump(a, b, |_, _| Instant::now() > until).await;
-}
 
 /// Chat `i`'s message with `text`, if it arrived.
 fn at(e: &Engine, i: usize, text: &str) -> Option<usize> {

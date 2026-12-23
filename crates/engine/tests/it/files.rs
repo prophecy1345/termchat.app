@@ -1,71 +1,10 @@
 //! Two full engines send documents through a real relay (ADR-017).
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{PASSWORD, engine, pump_two as pump, start_relay};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use termchat_engine::{Engine, Setup};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-/// Feeds relay events and ticks both engines until `done` holds.
-async fn pump(a: &mut Engine, b: &mut Engine, done: impl Fn(&Engine, &Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done(a, b) {
-        if Instant::now() > deadline {
-            let dump = |e: &Engine| -> Vec<(String, String)> {
-                e.data
-                    .contacts
-                    .iter()
-                    .flat_map(|c| &c.messages)
-                    .map(|m| (m.text.clone(), format!("{:?}", m.status)))
-                    .collect()
-            };
-            panic!(
-                "timed out\na: {:?} {:?}\nb: {:?} {:?}",
-                dump(a),
-                a.happened,
-                dump(b),
-                b.happened
-            );
-        }
-        let wait = Duration::from_millis(50);
-        tokio::select! {
-            Some(ev) = a.events.recv() => a.on_relay(ev),
-            Some(ev) = b.events.recv() => b.on_relay(ev),
-            () = tokio::time::sleep(wait) => {}
-        }
-        a.tick();
-        b.tick();
-    }
-}
+use termchat_engine::Engine;
 
 fn last_text(e: &Engine) -> String {
     let c = &e.data.contacts[0];

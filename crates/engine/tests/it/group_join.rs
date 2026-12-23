@@ -1,16 +1,14 @@
 //! ADR-078: a stranger joins a group with a one-time code. No contact row,
 //! no contact request, no trace on either side beyond the group itself.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{PASSWORD, engine};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use termchat_engine::{Engine, Setup};
+use termchat_engine::Engine;
 use termchat_proto::Ed25519Key;
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
-
-const PASSWORD: &str = "correct horse battery staple violin";
 
 async fn start_relay() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -44,17 +42,6 @@ async fn start_relay_with_reports(journal: &Path) -> String {
     };
     tokio::spawn(termchat_relay::serve(listener, None, config));
     url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
 }
 
 async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {

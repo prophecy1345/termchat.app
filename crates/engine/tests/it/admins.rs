@@ -1,50 +1,23 @@
 //! Several admins in a group through a real relay (ADR-042): the main
 //! admin makes a helper, the helper invites a stranger to the main admin,
 //! the main admin moves everyone, and the role passes on.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
-use std::path::{Path, PathBuf};
+use crate::common::{PASSWORD, befriend, engine, pump, settle, start_relay_with as start_relay};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use termchat_engine::data::ModLogEvent;
 use termchat_engine::engine::Link;
-use termchat_engine::{Engine, Event, Setup};
+use termchat_engine::{Engine, Event};
 use termchat_proto::{
     AdminList, Body, Envelope, OLM_TYPE_MEGOLM, ReaderGrant, Roster, ServerFrame,
 };
-use termchat_relay::{Config, Limits, Rate};
-use tokio::net::TcpListener;
+use termchat_relay::{Limits, Rate};
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const ALICE: usize = 0;
 const BOB: usize = 1;
 const CAROL: usize = 2;
 const DAVE: usize = 3;
-
-async fn start_relay(limits: Limits) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits,
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
 
 async fn world(name: &str) -> (Vec<Box<Engine>>, String, PathBuf) {
     world_with(name, Limits::default()).await
@@ -60,74 +33,6 @@ async fn world_with(name: &str, limits: Limits) -> (Vec<Box<Engine>>, String, Pa
         .collect();
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
     (e, url, dir)
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        if Instant::now() >= deadline {
-            for (n, x) in e.iter().enumerate() {
-                for g in &x.data.groups {
-                    eprintln!(
-                        "DIAG {n}: send={:?} members={} admins={} token={} moving={} left={} msgs={:?}",
-                        &g.send_id[..2],
-                        g.members().len(),
-                        g.admin_keys().len(),
-                        g.is_admin(),
-                        g.moving.is_some(),
-                        g.left,
-                        g.messages
-                            .iter()
-                            .map(|m| m.text.clone())
-                            .collect::<Vec<_>>()
-                    );
-                }
-            }
-            panic!("timed out");
-        }
-        let mut any = false;
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
-                any = true;
-            }
-            x.tick();
-            x.happened.clear();
-        }
-        if !any {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>]) {
-    let until = Instant::now() + Duration::from_secs(1);
-    pump(e, |_| Instant::now() > until).await;
-}
-
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 6)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
 }
 
 fn said(e: &Engine, text: &str) -> bool {
@@ -525,7 +430,7 @@ async fn a_hand_over_to_a_member_and_a_helper_who_steps_down() {
         said(&e[ALICE], "carol's now") && said(&e[BOB], "carol's now")
     })
     .await;
-    settle(&mut e).await;
+    settle(&mut e, 1000).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -669,7 +574,7 @@ async fn two_admins_changing_the_group_at_once_end_alike() {
     let (mut e, _url, dir) = world("race").await;
     group_with_helper(&mut e).await;
     befriend(&mut e, DAVE, BOB).await;
-    settle(&mut e).await;
+    settle(&mut e, 1000).await;
     let i = e[BOB].index(&e[DAVE].me()).unwrap();
     e[BOB].invite_to_group(0, i).unwrap();
     pump_without(&mut e, ALICE, |e| e[DAVE].data.group_invites.len() == 1).await;
@@ -743,7 +648,7 @@ async fn a_reader_the_relay_refused_can_be_asked_again() {
     // Spend what is left of the budget: groups until one gets no reader.
     for _ in 0..40 {
         let n = e[ALICE].create_group("filler").unwrap();
-        settle(&mut e).await;
+        settle(&mut e, 1000).await;
         if e[ALICE].data.groups[n].reader.is_none() {
             break;
         }

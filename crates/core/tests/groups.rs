@@ -65,7 +65,7 @@ fn old_group_frames_stay_rejected_after_the_replay_window_advances() {
 #[test]
 fn a_member_cannot_write_as_another_and_others_cannot_read() {
     let mut g = group();
-    let (alice, bob) = (ed(&g[0]), ed(&g[1]));
+    let alice = ed(&g[0]);
     // Keys are filed under whoever the Olm channel said sent them. Carol
     // passing her key off as Alice's changes nothing: the session already
     // belongs to Carol, and what she writes names her.
@@ -85,7 +85,6 @@ fn a_member_cannot_write_as_another_and_others_cannot_read() {
         outsider.group_decrypt(&G, &bytes),
         Err(Error::UnknownSender)
     );
-    let _ = bob;
 }
 
 #[test]
@@ -235,4 +234,33 @@ fn a_held_member_key_is_known() {
     assert!(!g[1].group_has_member_key(&G, &alice, &fresh));
     g[1].group_member_key(&G, alice, &fresh).unwrap();
     assert!(g[1].group_has_member_key(&G, &alice, &fresh));
+}
+
+/// Review 2026-11d, finding 4: a session is found by its id alone. A member who
+/// passes on another's key as their own must not get it filed under their
+/// name, or the real owner's messages are refused.
+#[test]
+fn a_session_is_not_filed_under_whoever_brings_its_key_first() {
+    let mut alice = Client::default();
+    let mallory = Client::default();
+    let mut victor = Client::default();
+    let key = alice.group_start(G, 0).unwrap();
+    victor.group_start(G, 0).unwrap();
+    // Mallory, a member, got Alice's key like everyone and sends it on first.
+    victor
+        .group_member_key(&G, mallory.identity().ed25519, &key)
+        .unwrap();
+    victor
+        .group_member_key(&G, alice.identity().ed25519, &key)
+        .unwrap();
+    let body = Body::Text {
+        sent_at: 0,
+        expires_in: None,
+        text: "hi".into(),
+    };
+    let bytes = alice.group_encrypt(G, body).unwrap();
+    assert_eq!(
+        victor.group_decrypt(&G, &bytes).map(|(from, _)| from),
+        Ok(alice.identity().ed25519)
+    );
 }

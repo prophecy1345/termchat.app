@@ -1,5 +1,4 @@
 //! Regression tests of the audit of 2026-12-05 (0.55.1, `0f6c246`).
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
 use termchat_engine::{Engine, Setup};
 

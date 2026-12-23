@@ -1,18 +1,16 @@
 //! ADR-087 (review 2026-12-21c: X-2e63, X-5783, X-248b), through a real
 //! relay and its database: a restore keeps only what it can prove.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
+use crate::common::{befriend, engine, pump, settle};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
+use termchat_engine::Engine;
 use termchat_engine::engine::{IntroAnswer, PendingIntro, Unlocked, restore};
-use termchat_engine::{Engine, Setup};
 use termchat_proto::QueueId;
 use termchat_relay::db::Db;
 use termchat_relay::{Config, Limits, Rate};
 use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const BACKUP_PASSWORD: &str = "other mellow canyon pebble drift";
 
 fn tmp(tag: &str) -> PathBuf {
@@ -38,61 +36,6 @@ async fn start_relay(dir: &Path) -> String {
     };
     tokio::spawn(termchat_relay::serve(listener, None, config));
     url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
-            }
-            x.tick();
-            x.happened.clear();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn settle(e: &mut [Box<Engine>], ms: u64) {
-    let until = Instant::now() + Duration::from_millis(ms);
-    pump(e, |_| Instant::now() > until).await;
-}
-
-/// `a` adds `b`'s invite and `b` accepts.
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = (e[b].data.contacts.iter())
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let knows = |x: &Engine, k| {
-            x.index(&k).is_some_and(|i| {
-                x.data.contacts[i].understands >= termchat_core::proto::UNDERSTANDS
-            })
-        };
-        knows(&e[a], kb) && knows(&e[b], ka)
-    })
-    .await;
 }
 
 /// The phone `a` links the new device `b`.

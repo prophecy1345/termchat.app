@@ -1,47 +1,18 @@
 //! Regression tests of review 2026-11d, from its proofs of concept
 //! (docs/security/poc/review-2026-11d.rs): each states the safe behaviour,
 //! failed on `b5a49c8` (0.28.0) and passes since ADR-042, amendment 4.
-//! The harness is the one of `crates/engine/tests/admins.rs`.
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
+//! Finding 4 is in `crates/core/tests/groups.rs`.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::common::{befriend, engine, pump, start_relay};
+use std::path::PathBuf;
 
 use termchat_engine::engine::Link;
-use termchat_engine::{Engine, Event, Setup};
+use termchat_engine::{Engine, Event};
 use termchat_proto::{AdminGrant, Body, Envelope, OLM_TYPE_MEGOLM, Roster, ServerFrame};
-use termchat_relay::{Config, Limits};
-use tokio::net::TcpListener;
 
-const PASSWORD: &str = "correct horse battery staple violin";
 const ALICE: usize = 0;
 const BOB: usize = 1;
 const CAROL: usize = 2;
-
-async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-    let config = Config {
-        trust_proxy: false,
-        trusted_proxies: Vec::new(),
-        db: None,
-        reports: None,
-        limits: Limits::default(),
-    };
-    tokio::spawn(termchat_relay::serve(listener, None, config));
-    url
-}
-
-fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
-    let setup = Setup {
-        relay_url: url,
-        onion_url: None,
-        tor: false,
-        nickname: name,
-        password: PASSWORD,
-    };
-    Engine::setup(&dir.join(name), &setup).unwrap()
-}
 
 async fn world(name: &str) -> (Vec<Box<Engine>>, String, PathBuf) {
     let url = start_relay().await;
@@ -53,50 +24,6 @@ async fn world(name: &str) -> (Vec<Box<Engine>>, String, PathBuf) {
         .collect();
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
     (e, url, dir)
-}
-
-async fn pump(e: &mut [Box<Engine>], done: impl Fn(&[Box<Engine>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done(e) {
-        assert!(Instant::now() < deadline, "timed out");
-        let mut any = false;
-        for x in e.iter_mut() {
-            while let Ok(ev) = x.events.try_recv() {
-                x.on_relay(ev);
-                any = true;
-            }
-            x.tick();
-            x.happened.clear();
-        }
-        if !any {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
-    let invite = e[b].invite().unwrap();
-    e[a].add(&invite, false).unwrap();
-    pump(e, |e| {
-        e[b].data.contacts.iter().any(|c| e[b].is_request(&c.key))
-    })
-    .await;
-    let i = e[b]
-        .data
-        .contacts
-        .iter()
-        .position(|c| e[b].is_request(&c.key))
-        .unwrap();
-    e[b].accept(i);
-    let (ka, kb) = (e[a].me(), e[b].me());
-    pump(e, |e| {
-        let rich = |x: &Engine, k| {
-            x.index(&k)
-                .is_some_and(|i| x.rich(i) && x.data.contacts[i].understands >= 6)
-        };
-        rich(&e[a], kb) && rich(&e[b], ka)
-    })
-    .await;
 }
 
 fn admins(e: &Engine) -> Vec<[u8; 32]> {
@@ -250,64 +177,4 @@ async fn finding_2_a_helper_cannot_take_the_last_roster_number() {
         assert!(no < u64::MAX, "the group can never change again");
     }
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// Finding 2: nor may it name a key twice. The main admin cannot remove an
-/// entry under their own key, and 32 entries make the group full for good.
-#[tokio::test(flavor = "multi_thread")]
-async fn finding_2_a_helper_cannot_list_a_member_twice() {
-    let (mut e, url, dir) = world("twice").await;
-    group_with_helper(&mut e).await;
-    let alice = e[ALICE].me();
-    let doubled = signed_by_bob(&e, &|r| {
-        let mut again = r
-            .members
-            .iter()
-            .find(|m| m.ed25519 == alice)
-            .cloned()
-            .unwrap();
-        again.reader = [9; 16];
-        r.members.push(again);
-    });
-    // Fixed in `proto`: `Roster::check` refuses a key named twice, on the
-    // way out (here) and on the way in (`from_padded`, tested in proto).
-    let gid = e[BOB].data.groups[0].id;
-    let body = Body::GroupRoster { roster: doubled };
-    assert!(e[BOB].core().group_encrypt(gid, body).is_err());
-    let _ = &url;
-    for who in [CAROL, ALICE] {
-        assert_eq!(members(&e[who]), 3, "one key, two places on the roster");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// Finding 4: a Megolm session is found by its id alone, so a member who
-/// passes on someone else's key as their own gets that session filed under
-/// their name, and the real owner's messages are then refused.
-#[test]
-fn finding_4_a_session_is_not_filed_under_whoever_brings_its_key_first() {
-    use termchat_core::Client;
-    const G: [u8; 16] = [7; 16];
-    let mut alice = Client::default();
-    let mallory = Client::default();
-    let mut victor = Client::default();
-    let key = alice.group_start(G, 0).unwrap();
-    victor.group_start(G, 0).unwrap();
-    // Mallory, a member, got Alice's key like everyone and sends it on first.
-    victor
-        .group_member_key(&G, mallory.identity().ed25519, &key)
-        .unwrap();
-    victor
-        .group_member_key(&G, alice.identity().ed25519, &key)
-        .unwrap();
-    let body = Body::Text {
-        sent_at: 0,
-        expires_in: None,
-        text: "hi".into(),
-    };
-    let bytes = alice.group_encrypt(G, body).unwrap();
-    assert_eq!(
-        victor.group_decrypt(&G, &bytes).map(|(from, _)| from),
-        Ok(alice.identity().ed25519)
-    );
 }

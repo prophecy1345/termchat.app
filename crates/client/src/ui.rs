@@ -4186,7 +4186,7 @@ mod tests {
     }
 
     #[test]
-    fn news_starts_with_this_version() {
+    fn news_has_this_version() {
         let v = format!("## {}\n", env!("CARGO_PKG_VERSION"));
         assert!(news().contains(&v), "CHANGELOG.md has no {v}");
     }

@@ -2,7 +2,7 @@
 
 Status: findings 1 to 5 fixed in 0.28.1, after amendment 4 to
 [ADR-042](../adr/042-group-admins.md); the proofs of concept are regression
-tests in `crates/engine/tests/review_2026_11d.rs`. Of the notes: the hook
+tests in `crates/engine/tests/it/review_2026_11d.rs`. Of the notes: the hook
 log, the AI bot's key file and plain-http check, `.gitignore` and the README
 links are fixed; a leave stopping the group is written into ADR-042 and the
 threat model; the rest stand as written.
