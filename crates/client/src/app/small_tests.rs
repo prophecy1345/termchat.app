@@ -103,6 +103,7 @@ async fn every_window_works_on_a_small_screen() {
                 kind: Share::Once,
             },
         ),
+        (bob, Popup::Nearby),
         (bob, Popup::Verify),
         (bob, Popup::VerifyCode),
         (bob, Popup::Delete),
@@ -215,12 +216,64 @@ async fn a_small_window_follows_the_cursor() {
         assert!(shot.contains("wrong"), "{label}: {shot}");
         if label.contains("assword") {
             app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
-            assert!(draw(&app, size).all().contains("(write it"), "{label}");
+            let shot = draw(&app, size).all();
+            assert!(
+                shot.contains("Generated:") && shot.contains("down)"),
+                "{shot}"
+            );
         }
         press(&mut app, KeyCode::PageUp);
         assert!(app.hits.borrow().window_scroll < 0);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.hits.borrow().window_scroll, 0);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// ADR-094: nearby asks before it turns on, goes off at once, is kept for the
+/// next start, and never takes the place of the wipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn nearby_asks_before_it_turns_on() {
+    let (dir, mut app) = deck("nearby");
+    let label = |app: &mut App, at: usize| {
+        let s = app.settings.clone();
+        main(app).settings_rows(&s, 3)[at].0.clone()
+    };
+    assert!(label(&mut app, 8).starts_with("nearby"));
+    assert!(label(&mut app, 9).starts_with("wipe"));
+    let choose = |app: &mut App, at| {
+        main(app).popup = Some(Popup::Settings { tab: 3, at });
+        press(app, KeyCode::Enter);
+    };
+    choose(&mut app, 8);
+    assert!(matches!(main(&mut app).popup, Some(Popup::Nearby)));
+    let shot = draw(&app, (80, 24)).all();
+    assert!(
+        shot.contains("will see that this") && !shot.contains("Tor"),
+        "{shot}"
+    );
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
+
+    choose(&mut app, 8);
+    press(&mut app, KeyCode::Char('y'));
+    assert!(app.settings.nearby && main(&mut app).engine.nearby_running());
+    let path = settings::path(&main(&mut app).path);
+    assert!(Settings::load(&path).nearby);
+    choose(&mut app, 8);
+    assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
+    assert!(!Settings::load(&path).nearby);
+    choose(&mut app, 9);
+    assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
+    // A linked device has no such row, and the wipe stays the last one.
+    main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
+        ed25519: [1; 32],
+        curve25519: [2; 32],
+        signature: [3; 64],
+    });
+    assert!(label(&mut app, 8).starts_with("wipe"));
+    choose(&mut app, 8);
+    assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     let _ = std::fs::remove_dir_all(dir);
 }

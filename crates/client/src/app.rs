@@ -154,6 +154,8 @@ pub enum Popup {
     WipeAnyway(String),
     /// ADR-093: what `MOVED` would lose, and the backups it would erase.
     Moved(String, Vec<PathBuf>),
+    /// ADR-094: what turning nearby on shows to the network.
+    Nearby,
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -1049,6 +1051,10 @@ impl Main {
         main.absorb();
         main.resort();
         main.load_draft();
+        // ADR-094.
+        if let Err(e) = main.engine.nearby_resume() {
+            main.status = e;
+        }
         main
     }
 
@@ -2841,7 +2847,7 @@ impl Main {
                 row("Vim keys", s.vim_keys),
                 row("AI contacts (not end-to-end encrypted)", s.ai_contacts),
             ],
-            3 => vec![
+            3 => [
                 row(
                     &format!(
                         "back up your identity{}",
@@ -2875,8 +2881,17 @@ impl Main {
                     ),
                     false,
                 ),
-                row("wipe everything from this device", false),
-            ],
+            ]
+            .into_iter()
+            // ADR-091: between main devices only.
+            .chain(self.engine.is_primary().then(|| {
+                row(
+                    "nearby: contacts on the same network, also without the internet",
+                    s.nearby,
+                )
+            }))
+            .chain([row("wipe everything from this device", false)])
+            .collect(),
             _ => self
                 .ai_rows()
                 .into_iter()
@@ -2976,6 +2991,13 @@ impl Main {
                 self.engine.set_hurry_open(on);
             }
             (3, 7) => s.next_lock(),
+            (3, 8) if self.engine.is_primary() => {
+                if !s.nearby {
+                    return Some(Popup::Nearby);
+                }
+                s.nearby = false;
+                self.engine.set_nearby(false);
+            }
             (3, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
             (0, _) => {
                 s.theme = theme::THEMES
@@ -3410,6 +3432,21 @@ impl Main {
                 false => Some(Popup::SendOnce(s)),
             },
             Popup::Leaving => Some(Popup::Leaving),
+            Popup::Nearby => match k.code {
+                KeyCode::Char('y') => {
+                    settings.nearby = true;
+                    self.engine.set_nearby(true);
+                    if let Err(e) = self.engine.nearby_open() {
+                        self.status = e;
+                    }
+                    if let Err(e) = settings.save(&settings::path(&self.path)) {
+                        self.status = format!("cannot save settings: {e}");
+                    }
+                    Some(Popup::Settings { tab: 3, at: 8 })
+                }
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 8 }),
+                _ => Some(Popup::Nearby),
+            },
             Popup::WipeAnyway(_) => {
                 if k.code == KeyCode::Char('y') {
                     self.engine.finish_wipe("");

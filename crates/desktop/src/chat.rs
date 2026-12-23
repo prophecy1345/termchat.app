@@ -427,6 +427,10 @@ impl Chat {
             picked: None,
         };
         chat.engine.resort();
+        // ADR-094.
+        if let Err(e) = chat.engine.nearby_resume() {
+            chat.status = e;
+        }
         chat
     }
 
@@ -2234,8 +2238,10 @@ impl Chat {
                         } else {
                             ui.label(caps(&state, if ok { p.accent } else { p.warn }));
                         }
-                        // ADR-038: say why its messages are not here yet.
-                        if self.engine.chat_connecting(&c.key) {
+                        // ADR-094. ADR-038: or say why its messages are not here yet.
+                        if self.engine.nearby_with(&c.key) {
+                            ui.label(caps("NEARBY", p.accent));
+                        } else if self.engine.chat_connecting(&c.key) {
                             ui.label(caps("CONNECTING…", p.warn));
                         }
                         if let Some(prof) = self.engine.profile_of(c) {
@@ -3744,6 +3750,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         _ => (Icon::Check, p.dim, "sent"),
                     };
                     crate::sprites::icon(ui, icon, 1.0, tint).on_hover_text(hint);
+                }
+                if m.nearby {
+                    crate::sprites::icon(ui, Icon::Nearby, 1.0, p.dim).on_hover_text("nearby");
                 }
                 // In a group: each reaction once, how many, and who on hover.
                 if let (Some(g), Some(list)) = (v.group, theirs) {

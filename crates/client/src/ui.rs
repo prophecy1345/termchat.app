@@ -1101,8 +1101,10 @@ fn chat_pane(
         if m.engine.is_request(&c.key) {
             flag("request: Ctrl+Y accept, Ctrl+D reject".into(), t.peach);
         }
-        // ADR-038: why its messages are not here yet.
-        if m.engine.chat_connecting(&c.key) {
+        // ADR-094. ADR-038: or why its messages are not here yet.
+        if m.engine.nearby_with(&c.key) {
+            flag("nearby".into(), t.green);
+        } else if m.engine.chat_connecting(&c.key) {
             flag("connecting…".into(), t.yellow);
         }
         if c.notes {
@@ -1380,6 +1382,9 @@ fn chat_pane(
                 spans.push(Span::styled(format!(" ✗ {why}"), Style::new().fg(t.red)))
             }
             _ => {}
+        }
+        if msg.nearby {
+            spans.push(Span::styled(" nearby", muted));
         }
         // In a group: each reaction once, with how many chose it.
         if let Some(list) = msg.id.and_then(|id| reactions.get(&id)) {
@@ -4009,6 +4014,11 @@ no keys, no names. They get blocked in your groups either way.
         Popup::Leaving => {
             let lines = plain("Telling your contacts and the relay…");
             window(f, t, h, "wipe everything", lines, &[], 50, false);
+        }
+        Popup::Nearby => {
+            let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
+            let lines = plain(&m.engine.nearby_notice());
+            window(f, t, h, "turn on nearby?", lines, &buttons, 70, false);
         }
         Popup::WipeAnyway(why) => {
             let lines = plain(&format!("{why}\nWipe without telling your contacts?"));

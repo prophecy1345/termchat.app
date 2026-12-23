@@ -34,6 +34,8 @@ pub(crate) const LINK_CONFIRMED: &str = "confirmed: linking finishes when the ot
 
 pub enum Dialog {
     Notice(String),
+    /// ADR-094: what turning nearby on shows to the network.
+    Nearby,
     /// ADR-077: a secret for the open contact to open once, typed masked.
     SendOnce {
         text: zeroize::Zeroizing<String>,
@@ -3176,6 +3178,25 @@ impl Chat {
                              them together. On: the chat you open skips that wait, and the relay may see \
                              which chat you opened (ADR-038).",
                         );
+                        // ADR-091: between main devices only.
+                        if self.engine.is_primary() {
+                            let mut nearby = s.nearby;
+                            if ui.checkbox(&mut nearby, "Nearby").changed() {
+                                match nearby {
+                                    true => next = Some(Dialog::Nearby),
+                                    false => {
+                                        s.nearby = false;
+                                        self.engine.set_nearby(false);
+                                    }
+                                }
+                            }
+                            hint(
+                                ui,
+                                p,
+                                "Messages to contacts on the same local network go straight to their device, \
+                                 without the relay and without the internet. Text only, no groups.",
+                            );
+                        }
                         section(ui, p, "Devices");
                         let e = &self.engine;
                         let linkable =
@@ -3778,6 +3799,20 @@ impl Chat {
                         }
                         _ => *error = "type WIPE or MOVED in capitals".into(),
                     }
+                }
+                stay
+            }
+            Dialog::Nearby => {
+                ui.heading("Turn on nearby?");
+                ui.label(self.engine.nearby_notice());
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    s.nearby = true;
+                    self.engine.set_nearby(true);
+                    if let Err(e) = self.engine.nearby_open() {
+                        self.status = e;
+                    }
+                    return false;
                 }
                 stay
             }

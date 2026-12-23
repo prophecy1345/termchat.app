@@ -53,6 +53,7 @@ case $target in
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>With Nearby on, termchat.app sends messages straight to your contacts' devices on the same network.</string>
 </dict>
 </plist>
 PLIST
