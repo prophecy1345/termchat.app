@@ -837,7 +837,7 @@ fn kept(client_id: u64, relayed: bool) -> Kept {
 }
 
 /// Two contacts with nearby on and no network at all.
-fn apart(label: &str) -> (Box<Engine>, Box<Engine>) {
+pub(in crate::engine) fn apart(label: &str) -> (Box<Engine>, Box<Engine>) {
     let make = |side: &str| {
         let fast = store::KdfParams {
             m_kib: 64,
@@ -910,7 +910,7 @@ fn link(x: &mut Engine, who: Ed25519Key) -> mpsc::UnboundedReceiver<NearFrame> {
     rx
 }
 
-fn erase(e: [&Engine; 2]) {
+pub(in crate::engine) fn erase(e: [&Engine; 2]) {
     for x in e {
         let _ = std::fs::remove_dir_all(x.path.parent().unwrap());
     }

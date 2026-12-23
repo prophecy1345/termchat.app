@@ -41,6 +41,9 @@ pub use intro::{IntroAnswer, PendingIntro};
 #[path = "radio.rs"]
 mod radio;
 pub use radio::{LORA_TEXT, RadioView};
+#[path = "carry.rs"]
+mod carry;
+pub use carry::CarryRead;
 #[cfg(test)]
 #[path = "audit_tests.rs"]
 mod audit;
@@ -128,7 +131,8 @@ pub(crate) const REPORT_LOST: &str =
     "blocked, but the report did not go out: no connection to the relay";
 const MAX_REJECTED: usize = 1000;
 /// ADR-030 amendment 2: how many read envelopes a repeat is checked against.
-const READ_ENVELOPES: usize = 256;
+/// ADR-097: several full files must not push out what the relay may repeat.
+const READ_ENVELOPES: usize = 1024;
 /// ADR-017: file chunks go in a burst of this many, then one per `FILE_EVERY`,
 /// so the relay's send limit (30, then one per 2 s) never refuses one. Not
 /// to a relay that paces them with parts (ADR-047), and not in groups.
@@ -424,6 +428,8 @@ pub struct Engine {
     near: near::Nearby,
     /// ADR-095: the LoRa radio, as it is in this run.
     radio: radio::Radio,
+    /// ADR-097: messages carried by hand, as it is in this run.
+    carry: carry::Carry,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -1320,6 +1326,7 @@ impl Engine {
             deletions: deletions::Retries::default(),
             near: near::Nearby::new(settings.nearby),
             radio: radio::Radio::new(settings.lora.is_some()),
+            carry: carry::Carry::new(settings.carry),
             events,
             events_tx,
             connected: false,
@@ -3064,7 +3071,7 @@ impl Engine {
             Ok(got) => {
                 self.restarts.extend(self.restart_of(&got));
                 // ADR-091: the relay keeps the order of the contact's queue.
-                let relay = !self.near.receiving && !self.radio.receiving;
+                let relay = !self.near.receiving && !self.radio.receiving && !self.carry.receiving;
                 if let Some(k) = via.filter(|_| relay) {
                     self.core_at(slot).settle(&k, got.seq);
                 }

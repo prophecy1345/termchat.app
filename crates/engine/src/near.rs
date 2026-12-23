@@ -373,6 +373,7 @@ impl Engine {
     fn near_first(&self, i: usize) -> bool {
         self.near_ready(i)
             || self.lora_ready(i)
+            || self.carry_ready(i)
             || self.data.contacts[i].near.kept.iter().any(|k| !k.relayed)
     }
 
@@ -493,8 +494,8 @@ impl Engine {
             };
             n.kept[k].relayed = true;
             // A linked device's copy has no other path; without nearby
-            // neither has anything else.
-            if n.kept[k].seq.is_none() || !self.near_ready(i) {
+            // or files neither has anything else.
+            if n.kept[k].seq.is_none() || !(self.near_ready(i) || self.carry_ready(i)) {
                 self.data.contacts[i].near.kept.remove(k);
             }
             let key = self.data.contacts[i].key;
@@ -831,13 +832,14 @@ impl Engine {
                 continue;
             }
             let on = self.near.on;
+            let keeps = on || self.carry_ready(i);
             let devices: Vec<Addr> = (self.copies_of(i).into_iter()).map(|(_, a)| a).collect();
             let n = &mut self.data.contacts[i].near;
             // The relay has given up on these, or the device is gone.
             let before = n.kept.len();
             n.kept.retain(|k| match &k.addr {
                 Some(to) => devices.contains(to) && k.at > old,
-                None => !k.relayed || (on && k.at > old),
+                None => !k.relayed || (keeps && k.at > old),
             });
             changed |= n.kept.len() != before;
             let new = match &mut n.ours {

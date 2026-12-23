@@ -1000,6 +1000,45 @@ impl Client {
         }
     }
 
+    /// ADR-097: which of `envelopes`, by index, are new messages of
+    /// `contact`, and how many before them have not come and may still be on
+    /// the relay. Read on copies of the sessions, so nothing changes yet:
+    /// going past those could cost Olm their keys.
+    pub fn check_carried(&self, contact: &Ed25519Key, envelopes: &[Envelope]) -> (Vec<usize>, u64) {
+        let me = self.ed25519();
+        let sessions = self.contacts.get(contact).map_or(&[][..], |c| &c.sessions);
+        let copy = |s: &SessionState| {
+            let session = Session::from_pickle(s.session.pickle());
+            (session, s.received.clone(), false)
+        };
+        let mut copies: Vec<_> = sessions.iter().map(copy).collect();
+        let mut new = Vec::new();
+        for (n, env) in envelopes.iter().enumerate() {
+            let Ok(msg) = OlmMessage::from_parts(env.olm_type.into(), &env.body) else {
+                continue;
+            };
+            for (session, received, used) in copies.iter_mut().rev() {
+                let Ok(plain) = session.decrypt(&msg) else {
+                    continue;
+                };
+                if let Some((from, to, seq)) = Inner::head(&plain)
+                    && (from, to) == (*contact, me)
+                    && received.accept(seq).is_ok()
+                {
+                    *used = true;
+                    new.push(n);
+                }
+                break;
+            }
+        }
+        let mut missing = 0;
+        for ((_, after, _), before) in copies.iter().zip(sessions).filter(|((.., used), _)| *used) {
+            let waiting = after.missing.iter().filter(|n| **n > after.settled);
+            missing += waiting.count() as u64 + (after.lost - before.received.lost);
+        }
+        (new, missing)
+    }
+
     pub fn has_session(&self, contact: &Ed25519Key) -> bool {
         self.contacts
             .get(contact)

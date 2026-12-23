@@ -1079,6 +1079,61 @@ async fn introductions_come_from_a_contacts_primary_device_only() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// ADR-097: what a contact has read is their primary device's word; a linked
+/// one's would drop messages the primary never got.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_read_is_the_primary_devices_word() {
+    use termchat_core::proto::{Body, CARRY_LEVEL, NearHave, ServerFrame};
+    use termchat_engine::Event;
+    use termchat_engine::engine::Link;
+
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-carry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (alice, laptop, bob) = (e[0].me(), e[1].me(), e[2].me());
+    e[2].set_carry(true);
+    pump(&mut e, |e| {
+        e[2].index(&alice).is_some_and(|i| {
+            let c = &e[2].data.contacts[i];
+            c.understands >= CARRY_LEVEL
+                && (c.their_devices.as_ref())
+                    .is_some_and(|l| l.devices.iter().any(|d| d.ed25519 == laptop))
+        }) && e[1].core().has_session(&bob)
+    })
+    .await;
+    let a = e[2].index(&alice).unwrap();
+    e[2].send(a, "kept").unwrap();
+    let kept = |x: &Engine| {
+        let all = x.data.contacts[a].near.kept.iter();
+        all.filter_map(|k| k.seq).collect::<Vec<_>>()
+    };
+    let (session, last) = *kept(&e[2]).last().unwrap();
+    let recv_id = e[2].data.contacts[a].mine.as_ref().unwrap().recv_id;
+    for (from, left) in [(1, true), (0, false)] {
+        let have = vec![NearHave {
+            session,
+            last,
+            settled: 0,
+            missing: Vec::new(),
+        }];
+        let envelope = (e[from].core().encrypt(&bob, Body::Carry { have })).unwrap();
+        let frame = ServerFrame::Deliver {
+            recv_id,
+            relay_id: u64::MAX - from as u64,
+            envelope,
+        };
+        let link = Link {
+            who: alice,
+            relay: url.clone(),
+        };
+        e[2].on_relay((link, Event::Frame(frame)));
+        let still = kept(&e[2]).contains(&(session, last));
+        assert_eq!(still, left, "from device {from}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// ADR-049: a new note from our other device reaches the daemon's observer
 /// as from Notes; an edit does not, and a contact's text stays theirs.
 #[tokio::test(flavor = "multi_thread")]
