@@ -8248,8 +8248,6 @@ mod tests {
         let data = crate::data::Data {
             nickname: tag.into(),
             news_seen: env!("CARGO_PKG_VERSION").into(),
-            understands_resent: true,
-            levels_handed: true,
             ..crate::data::Data::default()
         };
         let mut engine = Engine::open(

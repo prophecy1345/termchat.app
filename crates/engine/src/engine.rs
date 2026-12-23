@@ -1169,8 +1169,6 @@ impl Engine {
             tor: s.tor,
             nickname: s.nickname.into(),
             news_seen: env!("CARGO_PKG_VERSION").into(),
-            understands_resent: true,
-            levels_handed: true,
             ..Data::default()
         };
         let mut engine = Self::open(

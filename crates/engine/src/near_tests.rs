@@ -853,7 +853,6 @@ fn apart(label: &str) -> (Box<Engine>, Box<Engine>) {
         let _ = std::fs::remove_dir_all(&dir);
         let data = Data {
             relay_url: "ws://127.0.0.1:9/".into(),
-            understands_resent: true,
             ..Default::default()
         };
         let path = dir.join("state");

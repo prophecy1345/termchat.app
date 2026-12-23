@@ -212,12 +212,11 @@ scrape_configs:
 - **Disk encryption.** Use full-disk encryption on the server: deleted rows can
   linger on SSDs until TRIM.
 - **Upgrades.** Stop, replace the binary, start. The schema version is stored in
-  the database (`PRAGMA user_version`); version 3 (0.7.0, anonymous queues)
-  starts empty and erases everything from before on its first start (ADR-023). Clients compare their version with the one your
+  the database (`PRAGMA user_version`). A database of a relay before 0.58.4 is
+  refused since 0.93.0: start relay 0.92.0 on it once, then the new one, or
+  delete it. Clients compare their version with the one your
   relay reports and tell their users when it is newer (ADR-010), so keep the
   relay current: an old relay keeps quiet about new releases.
-  If an older relay left the upgrade from schema version 3 to 4 halfway done,
-  starting relay 0.48.2 or later finishes it.
 - **Shutting down for good.** `systemctl stop termchat-relay`, then delete the
   data folder. With Docker: `docker compose down -v`.
 

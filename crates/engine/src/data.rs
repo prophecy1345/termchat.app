@@ -267,14 +267,6 @@ pub struct Data {
     pub pt_program: Option<String>,
     /// Which Arti folder is current: a new one for each change of bridges.
     pub tor_generation: u32,
-    pub understands_resent: bool,
-    /// ADR-062: group quotes from before 0.59.5 are bound once, on load.
-    /// A file without the field is older; a new account has nothing to bind.
-    #[serde(default = "older_file")]
-    pub quotes_to_bind: bool,
-    /// ADR-028, amendment of 2026-11-26: contacts handed to our devices again
-    /// once, so a device behind on a contact's level catches up.
-    pub levels_handed: bool,
     /// Small private groups (ADR-027).
     pub groups: Vec<Group>,
     /// Invites into groups, waiting for an answer.
@@ -316,10 +308,6 @@ pub struct Data {
     /// for the invite that follows them: (from, group, chain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invite_admins: Vec<(Ed25519Key, GroupId, Vec<AdminList>)>,
-    /// ADR-059 before amendment 1: one local pseudo-contact's provider
-    /// settings. Read only for migration; new state writes `ai_contacts`.
-    #[serde(default, skip_serializing)]
-    pub ai: Option<AiConfig>,
     /// ADR-059, amendment 1: provider settings of each local pseudo-contact.
     /// Provider keys never leave this device and are stripped from backups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2235,10 +2223,6 @@ pub struct Large {
     /// from here (audit 2026-11-25, finding 4).
     #[serde(default)]
     pub accepted: u16,
-    /// 0.47 only: a final `FileAck` still due; moved to `Contact::acks_due`
-    /// on load, never written again.
-    #[serde(default, skip_serializing)]
-    pub ack_due: bool,
     /// The spool file's name, random hex.
     pub spool: String,
 }
@@ -2333,7 +2317,7 @@ pub fn new_ai_key(keys: &[Ed25519Key]) -> Ed25519Key {
         if getrandom::fill(&mut key).is_err() {
             std::process::abort();
         }
-        if key != crate::ai::AI_KEY && key != crate::engine::NOTES_KEY && !keys.contains(&key) {
+        if key != crate::engine::NOTES_KEY && !keys.contains(&key) {
             return key;
         }
     }
@@ -2413,27 +2397,6 @@ impl Data {
         }
     }
 
-    fn migrate_ai(&mut self) {
-        if let Some(mut legacy) = self.ai.take()
-            && let Some(n) = self.contacts.iter().position(|c| c.ai)
-        {
-            if self.contacts[n].key == crate::ai::AI_KEY {
-                let keys: Vec<_> = self.contacts.iter().map(|c| c.key).collect();
-                self.contacts[n].key = new_ai_key(&keys);
-            }
-            legacy.contact = self.contacts[n].key;
-            if !self.ai_contacts.iter().any(|a| a.contact == legacy.contact) {
-                self.ai_contacts.push(legacy);
-            }
-        }
-        for n in 0..self.contacts.len() {
-            if self.contacts[n].ai && self.contacts[n].key == crate::ai::AI_KEY {
-                let keys: Vec<_> = self.contacts.iter().map(|c| c.key).collect();
-                self.contacts[n].key = new_ai_key(&keys);
-            }
-        }
-    }
-
     /// For a backup (audit 2026-11-25, finding 1): no conversation at all,
     /// in chats and groups, a pending request's held texts, drafts and
     /// unsent edits included.
@@ -2504,9 +2467,6 @@ impl Data {
         self.synced_at.clear();
         self.away = None;
         self.read_envelopes.clear();
-        if let Some(ai) = &mut self.ai {
-            ai.key = None;
-        }
         for ai in &mut self.ai_contacts {
             ai.key = None;
         }
@@ -2935,9 +2895,9 @@ impl Data {
     }
 
     /// After a restart, sends that were in flight have no transport to confirm them.
+    /// Reads states of 0.70.0 and later; what an older one kept differently is lost.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_str(json)?;
-        data.migrate_ai();
         // ADR-074: unread rows and the one draft of an older state belong
         // to `#general`; the group's total is kept as before.
         for g in &mut data.groups {
@@ -2984,44 +2944,6 @@ impl Data {
             if matches!(m.status, Status::Sending(_)) {
                 m.status = Status::Failed("not confirmed before exit".into());
             }
-        }
-        if data.quotes_to_bind {
-            data.quotes_to_bind = false;
-            data.groups
-                .iter_mut()
-                .for_each(|g| bind_quotes(&mut g.messages));
-        }
-        if !data.understands_resent {
-            data.understands_resent = true;
-            let heard = |c: &&mut Contact| c.understands >= 1;
-            data.contacts
-                .iter_mut()
-                .filter(heard)
-                .for_each(|c| c.told = 0);
-        }
-        if !data.levels_handed {
-            data.levels_handed = true;
-            data.contacts.iter_mut().for_each(|c| c.handed = false);
-        }
-        // 0.47 kept a due final `FileAck` in the message (audit 2026-11-30d, 2).
-        for c in &mut data.contacts {
-            let due: Vec<_> = c
-                .messages
-                .iter_mut()
-                .filter(|m| !m.mine)
-                .filter_map(|m| {
-                    let at = m.at;
-                    let f = m.file.as_mut()?;
-                    let l = f.large.as_mut().filter(|l| l.ack_due)?;
-                    l.ack_due = false;
-                    Some((f.id, f.done, at))
-                })
-                .collect();
-            c.acks_due.extend(due);
-        }
-        // 0.36-0.39 saved what waited to go later even in a chat without history.
-        for c in data.contacts.iter_mut().filter(|c| c.no_history) {
-            c.later.clear();
         }
         Ok(data)
     }
@@ -3271,12 +3193,6 @@ pub fn size_text(n: u32) -> String {
     }
 }
 
-/// Names a message across time: rows move as older messages expire, so a
-/// dialog or a draft that acts on one later keeps this, not its row.
-fn older_file() -> bool {
-    true
-}
-
 /// ADR-062: who wrote a quoted group message, as seen here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum QuoteAuthor {
@@ -3409,6 +3325,8 @@ pub fn bind_quotes(msgs: &mut [Msg]) {
     }
 }
 
+/// Names a message across time: rows move as older messages expire, so a
+/// dialog or a draft that acts on one later keeps this, not its row.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MsgKey {
     pub id: Option<u64>,
@@ -4453,40 +4371,6 @@ mod tests {
     }
 
     #[test]
-    fn an_old_single_ai_contact_migrates() {
-        let mut data = Data::default();
-        let mut secret = Msg::default();
-        secret.text = "remembered".into();
-        data.contacts.push(Contact {
-            key: crate::ai::AI_KEY,
-            ai: true,
-            petname: Some("AI".into()),
-            messages: vec![secret],
-            ..Default::default()
-        });
-        let mut json = serde_json::to_value(&data).unwrap();
-        json["ai"] = serde_json::json!({
-            "enabled": true,
-            "base_url": "https://example.com/v1",
-            "model": "model",
-            "key": "provider-secret"
-        });
-        let data = Data::from_json(&json.to_string()).unwrap();
-        assert!(data.ai.is_none());
-        assert_eq!(data.ai_contacts.len(), 1);
-        let migrated = &data.ai_contacts[0];
-        let contact = data.contacts.iter().find(|c| c.ai).unwrap();
-        assert_ne!(contact.key, crate::ai::AI_KEY);
-        assert_eq!(migrated.contact, contact.key);
-        assert_eq!(
-            migrated.key.as_ref().map(AiKey::as_str),
-            Some("provider-secret")
-        );
-        assert_eq!(contact.messages[0].text, "remembered");
-        assert_eq!(migrated.base_url, "https://example.com/v1");
-    }
-
-    #[test]
     fn ai_key_debug_is_redacted() {
         let key = AiKey("provider-secret".into());
         let shown = format!("{key:?}");
@@ -4518,19 +4402,6 @@ mod tests {
             [Body::Delete { id: 41 }]
         ));
         assert!(back.contacts[0].device_outbox.is_empty());
-    }
-
-    /// ADR-062: an older file binds its group quotes once; a new account and
-    /// a file saved since do not bind again.
-    #[test]
-    fn group_quotes_of_an_older_file_are_bound_once() {
-        assert!(!Data::default().quotes_to_bind);
-        let older: Data = serde_json::from_str("{}").unwrap();
-        assert!(older.quotes_to_bind);
-        let loaded = Data::from_json("{}").unwrap();
-        assert!(!loaded.quotes_to_bind);
-        let saved = serde_json::to_string(&loaded).unwrap();
-        assert!(!Data::from_json(&saved).unwrap().quotes_to_bind);
     }
 
     #[test]
@@ -4613,37 +4484,6 @@ mod tests {
         );
         assert_eq!(texts(&data.contacts[1]), [secret]);
         assert!(!data.redact_secrets(), "once is enough");
-    }
-
-    /// Audit 2026-11-30d, finding 2: a due final ack in a 0.47 state moves
-    /// to the contact on load.
-    #[test]
-    fn a_due_ack_of_0_47_moves_to_the_contact() {
-        let mut m = Msg::default();
-        m.file = Some(FileMsg {
-            id: 9,
-            name: "big.bin".into(),
-            size: 2_000_000,
-            done: 32,
-            picture: false,
-            data: None,
-            large: Some(Large::default()),
-        });
-        let mut data = Data::default();
-        data.contacts.push(Contact {
-            messages: vec![m],
-            ..Contact::default()
-        });
-        let mut json: serde_json::Value =
-            serde_json::from_str(&data.to_json(&[]).unwrap()).unwrap();
-        json["contacts"][0]["messages"][0]["file"]["large"]["ack_due"] = true.into();
-        let back = Data::from_json(&json.to_string()).unwrap();
-        let due: Vec<_> = back.contacts[0]
-            .acks_due
-            .iter()
-            .map(|&(id, next, _)| (id, next))
-            .collect();
-        assert_eq!(due, [(9, 32)]);
     }
 
     fn outgoing(bytes: Vec<u8>) -> FileMsg {
@@ -4982,25 +4822,6 @@ mod tests {
         list.sort_by_key(|c| std::cmp::Reverse(c.last_at()));
         let keys: Vec<u8> = list.iter().map(|c| c.key[0]).collect();
         assert_eq!(keys, [3, 1, 2]);
-    }
-
-    #[test]
-    fn understands_is_owed_again_once_to_contacts_who_said_it() {
-        let contact = |understands| Contact {
-            understands,
-            told: 1,
-            ..Default::default()
-        };
-        let data = Data {
-            contacts: vec![contact(1), contact(0)],
-            ..Default::default()
-        };
-        let told = |d: &Data| [d.contacts[0].told, d.contacts[1].told];
-        let mut data = Data::from_json(&data.to_json(&[]).unwrap()).unwrap();
-        assert_eq!(told(&data), [0, 1]);
-        data.contacts[0].told = 1;
-        let data = Data::from_json(&data.to_json(&[]).unwrap()).unwrap();
-        assert_eq!(told(&data), [1, 1]);
     }
 
     #[test]

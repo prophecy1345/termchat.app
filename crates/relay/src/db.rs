@@ -13,10 +13,9 @@ use termchat_proto::{Envelope, QueueId, QueueToken, SignedKey};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-/// Version 3: anonymous queues (ADR-023). Older files held accounts, keys and
-/// who wrote to whom; they are erased, not migrated. Version 4 adds groups
-/// (ADR-027) and keeps everything of version 3. Version 5 keeps each queue's
-/// envelope count and bytes beside it (audit 2026-12-06, finding 4).
+/// Kept in the file. Version 5, since 0.58.4, holds each queue's envelope
+/// count and bytes beside it (audit 2026-12-06, finding 4). Older files are
+/// refused, never half read.
 const VERSION: i64 = 5;
 
 const SCHEMA: &str = "
@@ -119,52 +118,22 @@ impl Db {
         conn.execute_batch(
             "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
         )?;
-        let mut version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let has = |sql: &str| {
-            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
-                .map(|n| n > 0)
-        };
-        if version < 3 {
-            // ADR-023: nothing of the account era survives, and VACUUM
-            // rewrites the file so its old pages are gone too.
-            conn.execute_batch(&format!(
-                "DROP TABLE IF EXISTS queue; DROP TABLE IF EXISTS prekeys; DROP TABLE IF EXISTS accounts;
-                 VACUUM; PRAGMA user_version = {VERSION};"
-            ))?;
-        } else if version == 3 {
-            // ADR-027: groups join; every queue stays. One transaction, and
-            // what a relay before it left done halfway is not done again
-            // (audit 2026-11-30 G6).
-            let groups =
-                has("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'groups'")?;
-            let grp = has("SELECT COUNT(*) FROM pragma_table_info('queues') WHERE name = 'grp'")?;
-            let mut steps = String::from("BEGIN;");
-            if !groups {
-                steps += "CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
-                     token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);";
-            }
-            if !grp {
-                steps += "ALTER TABLE queues ADD COLUMN grp BLOB REFERENCES groups(id) ON DELETE CASCADE;";
-            }
-            conn.execute_batch(&format!("{steps} PRAGMA user_version = 4; COMMIT;"))?;
-            version = 4;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let has_tables: bool =
+            conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))?;
+        if has_tables && version < VERSION {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(
+                    "the database is from a relay before 0.58.4: start relay 0.92.0 on it once, or delete it"
+                        .into(),
+                ),
+            ));
         }
-        if version == 4 {
-            // The counters start from what waits now; the triggers in SCHEMA
-            // keep them from here. One transaction with the version.
-            let mut steps = String::from(
-                "BEGIN; ALTER TABLE queues ADD COLUMN envelopes INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE queues ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;",
-            );
-            if has("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'")?
-            {
-                steps += "UPDATE queues SET
-                     envelopes = (SELECT COUNT(*) FROM messages WHERE queue = recv_id),
-                     bytes = (SELECT COALESCE(SUM(size), 0) FROM messages WHERE queue = recv_id);";
-            }
-            conn.execute_batch(&format!("{steps} PRAGMA user_version = {VERSION}; COMMIT;"))?;
-        }
-        conn.execute_batch(SCHEMA)?;
+        // Together: tables without a version read as an older file.
+        conn.execute_batch(&format!(
+            "BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
+        ))?;
         let (queue_bytes, last_id): (i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(size), 0), COALESCE(MAX(id), 0) FROM messages",
             [],
@@ -861,44 +830,28 @@ mod tests {
         remove(&path);
     }
 
+    /// An older file is refused and left as it is, not opened half read.
     #[test]
-    fn an_account_era_file_is_erased() {
-        let path = std::env::temp_dir().join(format!("termchat-relay-v2-{}", std::process::id()));
+    fn a_file_of_an_older_relay_is_refused() {
+        let path = std::env::temp_dir().join(format!("termchat-relay-old-{}", std::process::id()));
         remove(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE accounts (key BLOB PRIMARY KEY, push TEXT);
-                 CREATE TABLE queue (id INTEGER PRIMARY KEY, recipient BLOB, sender BLOB);
-                 INSERT INTO accounts VALUES (x'0101', 'https://ntfy.sh/secret');
-                 INSERT INTO queue VALUES (1, x'0101', x'0202');
-                 PRAGMA user_version = 2;",
-            )
-            .unwrap();
-        }
-        let db = Db::open(Some(&path)).unwrap();
-        let tables: Vec<String> = db
-            .conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_>>()
-            .unwrap();
-        assert_eq!(tables, ["groups", "messages", "prekeys", "queues"]);
-        drop(db);
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(
-            !bytes.windows(6).any(|w| w == b"secret"),
-            "old rows are gone from the file, not just unlinked"
-        );
-        // Opening again keeps what the new schema holds.
         let db = Db::open(Some(&path)).unwrap();
         queue(&db, 1, 0);
         drop(db);
         let db = Db::open(Some(&path)).unwrap();
-        assert!(db.owns(&[1; 16], &[1; 32]).unwrap());
+        assert!(db.owns(&[1; 16], &[1; 32]).unwrap(), "ours opens again");
+        db.conn.pragma_update(None, "user_version", 4).unwrap();
         drop(db);
+        let Err(e) = Db::open(Some(&path)) else {
+            panic!("a version 4 file opened");
+        };
+        assert!(e.to_string().contains("before 0.58.4"), "{e}");
+        let conn = Connection::open(&path).unwrap();
+        let queues: i64 = conn
+            .query_row("SELECT COUNT(*) FROM queues", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queues, 1);
+        drop(conn);
         remove(&path);
     }
 
@@ -1002,66 +955,8 @@ mod tests {
         assert_eq!(db.push(&[1; 16]).unwrap(), None);
     }
 
-    /// Audit 2026-11-30 F6, G6: an upgrade an older relay left halfway
-    /// (groups made, version still 3) finishes on the next start.
-    #[test]
-    fn a_halfway_version_3_upgrade_finishes() {
-        let path = std::env::temp_dir().join(format!("termchat-relay-v3h-{}", std::process::id()));
-        remove(&path);
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE queues (recv_id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
-                 token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-                 push TEXT, fallback_key BLOB, fallback_sig BLOB,
-                 fallback_used INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
-                 token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-             PRAGMA user_version = 3;",
-        )
-        .unwrap();
-        drop(conn);
-        let db = Db::open(Some(&path)).unwrap();
-        db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
-        db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
-            .unwrap();
-        assert_eq!(db.readers(&[7; 16]).unwrap(), [[9; 16]]);
-        drop(db);
-        remove(&path);
-    }
-
-    #[test]
-    fn a_version_3_file_keeps_its_queues_and_gains_groups() {
-        let path = std::env::temp_dir().join(format!("termchat-relay-v3-{}", std::process::id()));
-        remove(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE queues (recv_id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
-                     token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
-                     push TEXT, fallback_key BLOB, fallback_sig BLOB,
-                     fallback_used INTEGER NOT NULL DEFAULT 0);
-                 PRAGMA user_version = 3;",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO queues (recv_id, send_id, token_hash, created_at, last_seen) VALUES (?1, ?2, ?3, 0, 0)",
-                params![[1u8; 16], [101u8; 16], token_hash(&[1; 32])],
-            )
-            .unwrap();
-        }
-        let db = Db::open(Some(&path)).unwrap();
-        assert!(db.owns(&[1; 16], &[1; 32]).unwrap(), "the queue survives");
-        db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
-        db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
-            .unwrap();
-        assert_eq!(db.readers(&[7; 16]).unwrap(), [[9; 16]]);
-        drop(db);
-        remove(&path);
-    }
-
     /// Audit 2026-12-06, finding 4: the counters match a full count after
-    /// sends, an ack, expiry and a deleted queue, and a version 4 file
-    /// starts them from what waits in it.
+    /// sends, an ack, expiry and a deleted queue.
     #[test]
     fn queue_counters_follow_every_change() {
         let full = |db: &Db, q: &QueueId| {
@@ -1081,16 +976,6 @@ mod tests {
         let first = db.enqueue(&[1; 16], &env(), 0, false).unwrap();
         db.enqueue(&[1; 16], &env(), DAY, false).unwrap();
         db.enqueue(&[2; 16], &env(), DAY, false).unwrap();
-        // Back to version 4: no counters, no triggers.
-        db.conn
-            .execute_batch(
-                "DROP TRIGGER messages_in; DROP TRIGGER messages_out;
-                 ALTER TABLE queues DROP COLUMN envelopes; ALTER TABLE queues DROP COLUMN bytes;
-                 PRAGMA user_version = 4;",
-            )
-            .unwrap();
-        drop(db);
-        let mut db = Db::open(Some(&path)).unwrap();
         for q in [[1; 16], [2; 16]] {
             let (n, b, _) = db.queue_stats(&q).unwrap();
             assert_eq!((n, b), full(&db, &q));

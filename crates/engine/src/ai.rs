@@ -18,7 +18,6 @@ use crate::data::Msg;
 use crate::engine::clean_text;
 use crate::relay::Bridges;
 
-pub const AI_KEY: termchat_proto::Ed25519Key = [0xfe; 32];
 pub const MEMORY_EXCHANGES: usize = 6;
 pub const MEMORY_BYTES: usize = 24_000;
 pub const ANSWER_BYTES: usize = 12_000;

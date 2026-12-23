@@ -38,6 +38,8 @@ the desktop app.
   thread.
 - **Android:** an edit in a thread stays an edit after you go back and open it
   again. **Show** opens a reminder from another channel.
+- **Two people who add each other at the same moment** no longer lose the first
+  messages.
 - **Clear history** keeps a large document that is still being sent, and removes
   one that was declined.
 - **Scripts:** `recv` gives back every document it could not write, not only the
@@ -48,6 +50,10 @@ the desktop app.
   with `TERMCHAT_RELAY=1`. https://termchat.app/docs/raspberry-pi/
 - **SSH host keys:** if `known_hosts` has hashed lines, the window warns that one
   may hold a different key for the same host and shows how to check.
+- **Updating from a version before 0.70.0** (2026-12-11): install 0.92.0 first and
+  open it once, then this one. Straight to 0.93.0, chats and contacts stay, but
+  the settings of an AI contact made before 0.54.0 and a few small marks are
+  lost. A relay does not open a database from before 0.58.4 and says what to do.
 
 ## 0.92.0
 
