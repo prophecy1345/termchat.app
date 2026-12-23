@@ -487,3 +487,59 @@ async fn a_long_absence_is_remembered() {
     pump(&mut alice, &mut bob, |_, _| true).await;
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Both add each other's invite, and neither has heard of it yet: nothing
+/// said next is lost. Alice once wrote on in Bob's session to his invite
+/// queue, which reads only the first message of one.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_who_add_each_other_at_once_lose_nothing() {
+    use termchat_engine::Event;
+    use termchat_proto::ServerFrame;
+    let url = start_relay().await;
+    let d = dir("crossed");
+    let (mut alice, mut bob) = (engine(&d, "alice", &url), engine(&d, "bob", &url));
+    pump(&mut alice, &mut bob, |a, b| {
+        a.data.fallback_published && b.data.fallback_published
+    })
+    .await;
+    let (to_alice, to_bob) = (alice.invite().unwrap(), bob.invite().unwrap());
+    alice.add(&to_bob, false).unwrap();
+    bob.add(&to_alice, false).unwrap();
+    let mut held = [Vec::new(), Vec::new()];
+    let asked = |e: &Engine| !e.data.contacts[0].request_pending && e.all_answered();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(asked(&alice) && asked(&bob) && held.iter().all(|h| !h.is_empty())) {
+        assert!(Instant::now() < deadline, "timed out");
+        for (e, held) in [&mut alice, &mut bob].into_iter().zip(&mut held) {
+            while let Ok(ev) = e.events.try_recv() {
+                match ev.1 {
+                    Event::Frame(ServerFrame::Deliver { .. }) => held.push(ev),
+                    _ => e.on_relay(ev),
+                }
+            }
+            e.tick();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Alice hears Bob and writes before he hears her.
+    let [first, second] = held;
+    first.into_iter().for_each(|ev| alice.on_relay(ev));
+    alice.send(0, "one").unwrap();
+    let wait = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < wait {
+        while let Ok(ev) = alice.events.try_recv() {
+            alice.on_relay(ev);
+        }
+        alice.tick();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    second.into_iter().for_each(|ev| bob.on_relay(ev));
+    pump(&mut alice, &mut bob, |_, b| got("one")(b)).await;
+    bob.send(0, "two").unwrap();
+    pump(&mut alice, &mut bob, |a, _| got("two")(a)).await;
+    for e in [&alice, &bob] {
+        let all = texts(e);
+        assert!(!all.iter().any(|t| t.contains("missing")), "{all:?}");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

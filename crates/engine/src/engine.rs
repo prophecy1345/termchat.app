@@ -3311,7 +3311,10 @@ impl Engine {
                     c.accept_pending = true;
                     // Their old queue may be gone with them; the new one's
                     // address comes right after the request (protocol, 7).
+                    // Not to their invite either: their request made its
+                    // session ours, and what that sends no invite queue reads.
                     c.theirs = None;
+                    c.their_invite = None;
                     self.system(i, "connected");
                     let _ = self.sync_links();
                     self.ensure_queue(sender);
