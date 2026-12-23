@@ -3145,6 +3145,7 @@ impl Engine {
                     // ADR-091, ADR-095: between primary devices.
                     | Body::Near { .. }
                     | Body::Lora { .. }
+                    | Body::Carry { .. }
             ) {
                 return self.persist();
             }
@@ -3425,6 +3426,12 @@ impl Engine {
             Body::Lora { on, have } => {
                 if !got.request {
                     self.radio_heard(i, on, have);
+                }
+                return self.persist();
+            }
+            Body::Carry { have } => {
+                if !got.request && self.near_person(i) {
+                    self.near_they_have(i, have);
                 }
                 return self.persist();
             }

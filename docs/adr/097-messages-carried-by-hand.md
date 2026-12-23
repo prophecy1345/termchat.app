@@ -1,0 +1,130 @@
+# ADR-097: messages carried by hand
+
+Status: **accepted 2026-12-23** (owner: all five questions as proposed). Русская версия: [097-messages-carried-by-hand.ru.md](097-messages-carried-by-hand.ru.md). PLAN H8. Builds on [ADR-091](091-nearby-without-internet.md) (the store of kept envelopes, `have`) and [ADR-095](095-lora-through-meshtastic.md) (trying the sessions, no first messages of a session).
+
+## Context
+
+Two contacts have no internet, are not on one network and have no radio. Someone can still carry a USB stick or a memory card from one to the other. Briar calls this removable drives.
+
+Most of it exists. ADR-091 keeps sent envelopes in the encrypted state until the contact says they have them, and the reader drops repeats. What is missing is a file and a way to say "I have read these" in it.
+
+One limit decides the design. Olm keeps at most 40 skipped keys in a chain and 5 receiving chains. If a file overtakes messages that still wait on the relay, their keys can be lost, and those messages with them.
+
+## Decision
+
+### 1. One file for one contact
+
+`Save messages to a file` in a chat writes everything the contact has not confirmed, oldest first: the same Olm envelopes, byte for byte. The contact opens the file in their app and the messages appear in the chat.
+
+In it: what ADR-091 keeps for a chat of two (texts, edits, deletes, reactions, receipts, service messages). Not in it: documents, groups, linked devices, incognito contacts. They wait for the relay. Only the primary device writes and opens files.
+
+Saving again gives a newer file with everything still unconfirmed, so a lost stick loses nothing. The same file may be opened twice, and files in any order.
+
+### 2. The setting
+
+`Carry messages by hand` in Settings of the terminal, desktop and Android apps, off by default (rule 18). While off, no button or menu item shows.
+
+While on, envelopes to eligible contacts are kept as for nearby: at most 200 per contact; those the relay took, for 14 days; those it never took, until they get there. When 200 wait, newer messages stay queued behind them.
+
+Nothing has to be agreed beforehand, unlike nearby and LoRa: the contact needs a version that knows level 27, and turns the setting on when a file comes. Both must already have written to each other (section 4), so nobody can meet for the first time by a file.
+
+### 3. The file
+
+```
+"termchat-pack", version: u8, count: u16, then count × (length: u32, envelope)
+```
+
+- At most 256 envelopes and 1 MiB; anything else is refused before memory is taken for it. The parser is in `proto`, with negative tests and fuzzing (rule 4).
+- The name is random, for example `3f9a1c07.pack`. No name or key of a person in the name or inside.
+- The last envelope carries a new body, level 27, between primary devices of two accepted contacts:
+
+```
+Carry { have: Vec<NearHave> }
+```
+
+`have` is the list of ADR-091: what this side has read. It is inside Olm, so only the contact can say it. What it confirms leaves the store and does not go to the relay any more. It is made only if the list changed since the last file, and is kept like any other envelope.
+
+A message stays "waiting" after it was saved to a file. Writing a file proves nothing.
+
+### 4. No first messages of a session
+
+As in ADR-095: they carry the sender's permanent key in the open, and a stick can be found. If the session is that new, the app says that both must write to each other over the relay first, and writes no file.
+
+### 5. Opening
+
+1. The app tries the envelopes on the sessions of its contacts, as with the radio. The first that opens says who the file is from; the rest are tried with that contact only.
+2. **Before it accepts a message, the app looks for a gap.** It opens the envelope on a copy of the session. If earlier messages are missing and may still be on the relay, the copy is thrown away and the person is asked: "3 earlier messages have not come yet. Opening this file now may lose them." `Wait` is the default, `Open anyway` the other.
+3. The messages are saved, then shown. The result is one line: "12 new messages from Anna", or "Nothing new for you in this file". The app cannot tell a file for someone else from one read long ago, and says no more than that.
+
+The file is not deleted: the stick may be needed elsewhere. The app never looks for files by itself and opens nothing without a press (rule 9).
+
+The list of envelopes already read grows from 256 to 1024. Otherwise two or three full files would push out the digests, and the relay's repeats would show as "could not be decrypted".
+
+### 6. When the internet comes back
+
+What was not confirmed goes to the relay as usual, and the reader drops the repeats. The order of paths does not change: nearby, relay, radio. A file is made only by hand.
+
+## Metadata
+
+A stick can be lost, seized or copied. Whoever has the file learns:
+
+- that it is a termchat.app file, how many messages are in it and about how long they are;
+- when it was written, from the file system;
+- by the open part of Olm messages, which files belong to one stretch of a conversation.
+
+Not the text, the names or the keys of people. But whoever takes the stick from a person knows who carried it. A deleted file can often be recovered from a stick.
+
+The carrier can destroy, hold back or repeat a file. They cannot read, forge or confirm anything. They can also hand over a newer file and hide the older one: the newer has everything unconfirmed in it.
+
+The relay learns nothing of a message confirmed by a file.
+
+The setting, the guide and the threat model will say this.
+
+## QR: not now
+
+The shortest envelope is 580 bytes. One text is a code of about 85×85 modules: in a terminal 93 columns by 47 lines. A few messages would need a moving code and a format of its own for lost frames. Computers have no camera in our app. Two phones close enough to scan each other can use nearby through the hotspot of one of them. So QR costs much and adds little.
+
+## Rejected
+
+- **A password on the file:** it would hide the number of messages, but both must agree on it beforehand, and a forgotten one makes the file useless. The content is encrypted by Olm already.
+- **One file for all contacts:** whoever opens it learns how many others there are, and it ties them together.
+- **A separate Olm session for files:** see ADR-091, the same reasons.
+- **Asking the sender about the gap:** the sender does not know what the relay has delivered. The reader does.
+- **Passing files on through other people's apps by themselves:** a mesh, its own ADR.
+
+## What changes
+
+- `proto`: the file, `Body::Carry`, level 27.
+- `core`: opening an envelope on a copy of the session.
+- `engine`: the setting, writing and opening; the store also keeps for this setting. `core` and `proto` stay without IO; the callers read and write the file.
+- Terminal, desktop, `ffi` and Android: the setting, two actions, the question about the gap.
+- `relay`: no change. No new dependency.
+- Documents: protocol, threat model, a guide (EN/RU).
+
+Order: (1) `proto` with fuzzing; (2) `core` and the engine, two engines and no apps; (3) terminal and desktop; (4) Android; (5) documents, security review, release.
+
+Second slice, by a separate amendment: documents. A stick suits them best, but they are too big for the state file and need a store of their own.
+
+## Acceptance
+
+Tests, each failing without its safeguard:
+
+- the relay is off: files go both ways three times, all messages arrive in order; the relay comes back, no repeats and no "missing", and what was confirmed never went to it;
+- a lost file: the next one has everything;
+- the same file twice, and an old file after a newer one: nothing changes, no error in the chat;
+- 45 messages wait on the relay, then a file: the app asks; after `Wait` all of them still open;
+- a file for someone else, from a blocked contact, cut short, with a wrong count or length: refused, the state is unchanged;
+- envelopes of two contacts in one file: only the first contact's are read;
+- a session with only first messages: no file;
+- no file contains a key or a name of either side;
+- with the setting off nothing is kept and nothing shows.
+
+Live check: a stick between a Mac and an Android phone.
+
+## Questions for the owner
+
+1. **No password on the file** (sections 3, Metadata)? I propose yes: nothing to agree on, and the content is encrypted.
+2. **A file only, no QR**? I propose yes.
+3. **On a gap, ask, with `Wait` as the default** (section 5)? I propose yes. The other way is to refuse always, but then a file would be useless to someone whose relay is blocked for good.
+4. **Texts first, documents as the second slice**? I propose yes.
+5. **On Android only "save to a file", without "share"** through other apps? I propose yes: with "share" another messenger or mail service would learn who sends to whom. The price: no sending over Bluetooth in one step.

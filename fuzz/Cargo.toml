@@ -100,6 +100,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "carried"
+path = "fuzz_targets/carried.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "board"
 path = "fuzz_targets/board.rs"
 test = false

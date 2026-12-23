@@ -528,6 +528,77 @@ impl LoraFrame {
     }
 }
 
+/// ADR-097: envelopes in one file carried by hand, and its size.
+pub const MAX_CARRIED: usize = 256;
+pub const MAX_CARRIED_BYTES: usize = 1 << 20;
+/// The first bytes of such a file; the last one is its version.
+const CARRIED_MAGIC: &[u8; 14] = b"termchat-pack\x01";
+
+/// ADR-097: a file with the envelopes for one contact, in order. It names
+/// nobody, so it takes no pre-key messages: those carry the sender's key.
+pub fn write_carried(envelopes: &[Envelope]) -> Result<Vec<u8>, Error> {
+    if envelopes.is_empty() {
+        return Err(Error::Malformed);
+    }
+    if envelopes.len() > MAX_CARRIED {
+        return Err(Error::TooLarge);
+    }
+    let mut out = CARRIED_MAGIC.to_vec();
+    out.extend((envelopes.len() as u16).to_le_bytes());
+    for e in envelopes {
+        check_carried(e)?;
+        let bytes = e.encode();
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+        if out.len() > MAX_CARRIED_BYTES {
+            return Err(Error::TooLarge);
+        }
+    }
+    Ok(out)
+}
+
+/// Reads what [`write_carried`] wrote: whole, or not at all.
+pub fn read_carried(bytes: &[u8]) -> Result<Vec<Envelope>, Error> {
+    if bytes.len() > MAX_CARRIED_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let (magic, rest) = bytes.split_first_chunk().ok_or(Error::Malformed)?;
+    if magic != CARRIED_MAGIC {
+        let ours = magic[..13] == CARRIED_MAGIC[..13];
+        return Err(match ours {
+            true => Error::UnsupportedVersion,
+            false => Error::Malformed,
+        });
+    }
+    let (count, mut rest) = rest.split_first_chunk().ok_or(Error::Malformed)?;
+    let count = usize::from(u16::from_le_bytes(*count));
+    if !(1..=MAX_CARRIED).contains(&count) {
+        return Err(Error::Malformed);
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (len, tail) = rest.split_first_chunk().ok_or(Error::Malformed)?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Error::Malformed)?;
+        let (envelope, tail) = tail.split_at_checked(len).ok_or(Error::Malformed)?;
+        let envelope = Envelope::decode(envelope)?;
+        check_carried(&envelope)?;
+        out.push(envelope);
+        rest = tail;
+    }
+    match rest.is_empty() {
+        true => Ok(out),
+        false => Err(Error::Malformed),
+    }
+}
+
+fn check_carried(envelope: &Envelope) -> Result<(), Error> {
+    envelope.check()?;
+    match envelope.olm_type {
+        1 => Ok(()),
+        _ => Err(Error::Malformed),
+    }
+}
+
 /// Self-certifying identity: the Ed25519 key signs the Curve25519 key
 /// (`"termchat-id-v1" || curve25519`). Sent in invites and contact requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1168,6 +1239,12 @@ pub enum Body {
         #[serde(deserialize_with = "haves_bounded")]
         have: Vec<NearHave>,
     },
+    /// ADR-097: what the sender has read, in a file carried by hand. From one
+    /// contact's primary device to the other's.
+    Carry {
+        #[serde(deserialize_with = "haves_bounded")]
+        have: Vec<NearHave>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1200,7 +1277,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 69;
+const KNOWN_KINDS: u32 = 70;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1228,6 +1305,8 @@ pub const ROSTER_PROOF_LEVEL: u16 = 24;
 pub const NEAR_LEVEL: u16 = 25;
 /// ADR-095: the level from which a contact takes `Lora`.
 pub const LORA_LEVEL: u16 = 26;
+/// ADR-097: the level from which a contact takes `Carry`.
+pub const CARRY_LEVEL: u16 = 27;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1387,8 +1466,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077),
 /// 22 = joining a group with a one-time code (ADR-078), 23 = a code
 /// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
-/// prove their key (ADR-084), 25 = nearby without the internet (ADR-091).
-pub const UNDERSTANDS: u16 = LORA_LEVEL;
+/// prove their key (ADR-084), 25 = nearby without the internet (ADR-091),
+/// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097).
+pub const UNDERSTANDS: u16 = CARRY_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2052,6 +2132,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::Near { .. }
             // ADR-095: what we read of one contact's messages.
             | Body::Lora { .. }
+            // ADR-097: the same.
+            | Body::Carry { .. }
     )
 }
 
@@ -2469,7 +2551,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
                 false => Ok(()),
             }
         }
-        Body::Lora { have, .. } => match have.len() > MAX_NEAR_SESSIONS {
+        Body::Lora { have, .. } | Body::Carry { have } => match have.len() > MAX_NEAR_SESSIONS {
             true => Err(Error::Malformed),
             false => check_haves(have),
         },
@@ -2839,6 +2921,8 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(lora)).unwrap();
         assert_eq!(raw[head.len()], 68);
+        let raw = postcard::to_allocvec(&with(Body::Carry { have: Vec::new() })).unwrap();
+        assert_eq!(raw[head.len()], 69);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3752,6 +3836,83 @@ mod tests {
             assert!(with(bad).to_padded().is_err());
         }
         assert!(group_with(lora(vec![])).to_padded().is_err());
+    }
+
+    /// ADR-097: the same bounds, and never in a copy or a group.
+    #[test]
+    fn carry_roundtrips_and_is_direct_only() {
+        let have = |missing: Vec<u64>| NearHave {
+            session: [7; 16],
+            last: 9,
+            settled: 0,
+            missing,
+        };
+        let carry = |have| Body::Carry { have };
+        let inner = with(carry(vec![have(vec![2, 5]); MAX_NEAR_SESSIONS]));
+        assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        for bad in [
+            carry(vec![have(vec![]); MAX_NEAR_SESSIONS + 1]),
+            carry(vec![have(vec![5, 2])]),
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(carry(vec![])),
+            },
+        ] {
+            assert!(with(bad).to_padded().is_err());
+        }
+        assert!(group_with(carry(vec![])).to_padded().is_err());
+    }
+
+    #[test]
+    fn carried_files_roundtrip_and_refuse_the_rest() {
+        let envelope = |olm_type, len| Envelope {
+            version: VERSION,
+            olm_type,
+            body: vec![7; len],
+        };
+        let all = vec![envelope(1, 580), envelope(1, 1), envelope(1, 4200)];
+        let file = write_carried(&all).unwrap();
+        assert_eq!(read_carried(&file), Ok(all));
+        let full = vec![envelope(1, 580); MAX_CARRIED];
+        assert_eq!(read_carried(&write_carried(&full).unwrap()), Ok(full));
+
+        // Cut anywhere, or with a byte more.
+        for end in 0..file.len() {
+            assert!(read_carried(&file[..end]).is_err(), "{end}");
+        }
+        assert!(read_carried(&[&file[..], &[0]].concat()).is_err());
+
+        let with_byte = |at: usize, to: u8| {
+            let mut f = file.clone();
+            f[at] = to;
+            read_carried(&f)
+        };
+        assert_eq!(with_byte(0, b'T'), Err(Error::Malformed));
+        assert_eq!(with_byte(13, 2), Err(Error::UnsupportedVersion));
+        // The count: none, one less, one more, too many.
+        for (at, to) in [(14, 0), (14, 2), (14, 4), (15, 2)] {
+            assert_eq!(with_byte(at, to), Err(Error::Malformed));
+        }
+        // A length far past the end.
+        assert_eq!(with_byte(19, 0xff), Err(Error::Malformed));
+
+        // A pre-key message names its sender: neither written nor read.
+        assert!(write_carried(&[envelope(1, 9), envelope(0, 9)]).is_err());
+        let one = write_carried(&[envelope(1, 9)]).unwrap();
+        let mut named = one.clone();
+        let bytes = envelope(0, 9).encode();
+        named.truncate(20);
+        named.extend(bytes);
+        assert_eq!(named.len(), one.len());
+        assert_eq!(read_carried(&named), Err(Error::Malformed));
+
+        assert_eq!(write_carried(&[]), Err(Error::Malformed));
+        let many = vec![envelope(1, 1); MAX_CARRIED + 1];
+        assert_eq!(write_carried(&many), Err(Error::TooLarge));
+        let big = vec![envelope(1, 60_000); 18];
+        assert_eq!(write_carried(&big), Err(Error::TooLarge));
+        let long = vec![0; MAX_CARRIED_BYTES + 1];
+        assert_eq!(read_carried(&long), Err(Error::TooLarge));
     }
 
     #[test]
