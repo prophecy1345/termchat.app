@@ -78,6 +78,8 @@ impl Engine {
         let t = now();
         for i in 0..self.data.people() {
             let due = self.data.contacts[i].receipts.due.is_some_and(|d| d <= t);
+            // The radio does not carry them (ADR-095 amendment 1).
+            let due = due && !self.radio_only(i);
             if due && self.out_addr(i).is_some() && self.has_session(&self.data.contacts[i].key) {
                 self.send_receipts(i);
                 self.persist();

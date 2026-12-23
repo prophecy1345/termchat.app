@@ -101,6 +101,12 @@ pub struct Kept {
     /// ADR-095: whether the radio may carry it.
     #[serde(default, skip_serializing_if = "Air::is_no")]
     pub air: Air,
+    /// ADR-095 amendment 1: the number of its Olm chain, see `Turns`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chain: u64,
+    /// The contact has it: they answered to something the relay gave them later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proved: bool,
     /// When it was made, in this run.
     #[serde(skip)]
     pub since: Option<std::time::Instant>,
@@ -159,6 +165,27 @@ impl Air {
             Body::Lora { .. } => Self::First,
             _ => Self::No,
         }
+    }
+}
+
+/// ADR-095 amendment 1: the Olm chains with a contact. A side starts a new one
+/// when it writes after reading a new one of the other's.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Turns {
+    /// The session of our newest chain, its name from the core and our number.
+    pub session: [u8; 16],
+    pub ours: Option<u64>,
+    pub chain: u64,
+    /// The newest of our chains the radio carried anything of.
+    pub aired: u64,
+    /// Their newest chains. Olm opens messages of five.
+    pub theirs: Vec<u64>,
+}
+
+impl Turns {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -1806,6 +1833,9 @@ pub struct Contact {
     /// ADR-095: the LoRa radio with them.
     #[serde(default, skip_serializing_if = "Lora::is_empty")]
     pub lora: Lora,
+    /// ADR-095 amendment 1.
+    #[serde(default, skip_serializing_if = "Turns::is_empty")]
+    pub turns: Turns,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -2417,6 +2447,7 @@ impl Data {
             // ADR-091: this phone's keys, tags and envelopes.
             c.near = Near::default();
             c.lora = Lora::default();
+            c.turns = Turns::default();
         }
         self.near_filler = None;
         for g in &mut self.groups {
@@ -3376,6 +3407,19 @@ impl Msg {
             event: None,
             once: None,
             ..Default::default()
+        }
+    }
+
+    /// What it goes out as; `rich`: their app reads `Message` (ADR-025).
+    pub fn first_body(&self, rich: bool) -> Body {
+        let expires_in = self.timer();
+        match self.id {
+            Some(id) if rich => self.message_body(id, expires_in),
+            _ => Body::Text {
+                sent_at: self.at,
+                expires_in,
+                text: self.text.clone(),
+            },
         }
     }
 

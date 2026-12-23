@@ -220,6 +220,125 @@ async fn a_bad_air_keeps_every_message_and_their_order() {
     }
 }
 
+/// `turns` short texts each way, one after another.
+fn talk(air: &mut Air, e: &mut [Box<Engine>], turns: usize) {
+    let (a, b) = (e[0].me(), e[1].me());
+    for n in 0..turns {
+        for (from, to, who) in [(0, 1, a), (1, 0, b)] {
+            let text = format!("turn {from}-{n}");
+            say(&mut e[from], &text);
+            air.run(e, 4 * 3600, |e| texts(&e[to], who).contains(&&*text));
+        }
+    }
+}
+
+/// Amendment 1: Olm keeps five receiving chains, and each turn takes one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_text_outlives_many_turns() {
+    let net = Net::new("lora-turns").await;
+    let mut e = far(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    let long = "long ".repeat(200) + "end";
+    say(&mut e[0], &long);
+    let mut air = Air::new(3, 0);
+    talk(&mut air, &mut e, 20);
+    assert!(!texts(&e[1], a).contains(&&*long));
+    net.on(&e);
+    pump(&mut e, |e| texts(&e[1], a).contains(&&*long)).await;
+    settle(&mut e).await;
+    assert_eq!(texts(&e[1], a).len(), 2 + 40 + 1);
+    whole(&e[0], b);
+    whole(&e[1], a);
+}
+
+/// Amendment 1: a quick chat over the relay, not confirmed by `have` yet, does
+/// not stop the radio that takes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_over_the_relay_goes_on_by_radio() {
+    let net = Net::new("lora-over").await;
+    let mut e = far(&net).await;
+    let who = [e[0].me(), e[1].me()];
+    e.iter_mut().for_each(|x| x.receipts = false);
+    for n in 0..8 {
+        for from in [0, 1] {
+            let text = format!("relay {from}-{n}");
+            say(&mut e[from], &text);
+            pump(&mut e, |e| {
+                texts(&e[1 - from], who[from]).contains(&&*text)
+                    && all_sent(&e[from], who[1 - from])
+            })
+            .await;
+        }
+    }
+    let open = |k: &&data::Kept| !k.proved && k.air == data::Air::Yes;
+    assert!(chat(&e[0], who[1]).near.kept.len() > 4);
+    assert!(chat(&e[0], who[1]).near.kept.iter().filter(open).count() < 4);
+    net.off();
+    pump(&mut e, offline).await;
+    talk(&mut Air::new(6, 0), &mut e, 6);
+}
+
+/// Amendment 1: one that was encrypted before the radio took over, and does
+/// not fit it, stops the radio in time. What does fit goes by radio itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_on_the_relay_is_not_pushed_out() {
+    let net = Net::new("lora-behind").await;
+    let mut e = far(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    net.off();
+    pump(&mut e, offline).await;
+    let encrypted = |x: &mut Engine, body| {
+        x.transmit(&b, body).unwrap();
+        x.data.contacts[with(x)].near.kept.last().unwrap().client_id
+    };
+    let small = encrypted(&mut e[0], Body::Understands { level: 27 });
+    let mut air = Air::new(4, 0);
+    talk(&mut air, &mut e, 12);
+    let kept = |x: &Engine, id| {
+        chat(x, b)
+            .near
+            .kept
+            .iter()
+            .any(|k| k.client_id == id && !k.radio)
+    };
+    assert!(!kept(&e[0], small), "it did not go by radio");
+
+    let long = "long ".repeat(200) + "end";
+    let body = Body::Message {
+        id: 77,
+        sent_at: 1,
+        expires_in: None,
+        reply_to: None,
+        text: long.clone(),
+    };
+    encrypted(&mut e[0], body);
+    for n in 0..12 {
+        say(&mut e[0], &format!("after {n}"));
+        say(&mut e[1], &format!("back {n}"));
+        air.pause(&mut e, 900);
+    }
+    let came = (texts(&e[1], a).iter())
+        .filter(|t| t.starts_with("after"))
+        .count();
+    assert!((1..12).contains(&came), "{came} came");
+    assert!(e[0].radio_stuck(with(&e[0])));
+    assert_eq!(
+        e[0].radio_hint(&b, "hi").unwrap(),
+        "Waiting for your contact to confirm earlier messages"
+    );
+    net.on(&e);
+    pump(&mut e, |e| {
+        let all = |x, k, what: &str| texts(x, k).iter().filter(|t| t.starts_with(what)).count();
+        all(&e[1], a, "after") == 12 && all(&e[0], b, "back") == 12 && all(&e[1], a, "long") == 1
+    })
+    .await;
+    settle(&mut e).await;
+    whole(&e[0], b);
+    whole(&e[1], a);
+}
+
 /// Every packet, and every envelope put together from them: no permanent key,
 /// no nickname, never a message that names its sender.
 fn nobody_is_named(air: &Air, e: &[Box<Engine>]) {
@@ -291,17 +410,12 @@ async fn receipts_wait_for_the_relay() {
     say(&mut e[0], "one");
     let mut air = Air::new(7, 0);
     air.run(&mut e, 200, |e| texts(&e[1], a).contains(&"one"));
-    // Its receipt is due, and written.
+    // Its receipt is due, and waits as it is: encrypted, it would fall behind.
     let i = with(&e[1]);
     e[1].data.contacts[i].receipts.due = Some(0);
-    air.run(&mut e, 30, |e| {
-        chat(&e[1], a)
-            .near
-            .kept
-            .iter()
-            .any(|k| k.air == data::Air::No)
-    });
     air.pause(&mut e, 300);
+    let kept = &chat(&e[1], a).near.kept;
+    assert!(kept.iter().all(|k| k.air != data::Air::No));
     let parts = |air: &Air| {
         air.heard
             .iter()

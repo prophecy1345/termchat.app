@@ -148,3 +148,77 @@ Also:
 3. **`serialport` and three crates with it**, for computers? Without them only boards on Wi-Fi and modules on a Raspberry Pi work, and most boards are on USB. I propose yes.
 4. **Marked "experimental"** until someone with boards says it works? I propose yes.
 5. **Computers first, Android later?** I propose yes.
+
+## Amendment 1 (2026-12-23, accepted by the owner): the reader keeps five chains
+
+Status: **accepted and implemented** for 0.94.0, all three questions as proposed.
+
+### What is wrong
+
+Section 4 reckons with the 40 skipped keys of a chain. vodozemac has a second limit: a session keeps **5 receiving chains** and drops the oldest. A side starts a new chain whenever it writes after it has read something, so each change of turns costs one. A message left more than four chains behind cannot be opened any more, by whatever way it comes.
+
+By radio messages are left behind all the time: long texts and receipts wait for the relay, a text whose packets were lost waits its 2, 5 or 15 minutes, and `have` overtakes both.
+
+Seen in the engine's tests on 2026-12-23, code of 0.93.0:
+
+- A long text waits for the relay, eight short ones go each way by radio, the relay comes back. The long text never opens. The sender sees "Sent", the reader "4 message(s) missing". After three and after five turns it still opens.
+- `a_bad_air_keeps_every_message_and_their_order` stops for good in 6 of about 85 simulated chats. One side has free places in its window of 20 and still gets nothing through. A lost chain explains this, but it was not proved for these runs.
+
+This contradicts "delays messages, does not lose them" above. It concerns contacts who both turned LoRa on.
+
+### Decision
+
+**1. What the radio cannot carry is not encrypted ahead.** While the radio is the only way to a contact, long texts, receipts and service messages stay in the queue as written, as those behind the 16 do today. Short texts may pass them. They are encrypted when the relay or nearby can be reached, so they have a fresh key. `Lora` itself is not held.
+
+The queue is in the encrypted state file. A waiting long text shows as waiting, and can be deleted before it goes.
+
+**2. No message may push an earlier one out.** `core` counts the chains it starts in a session, and each kept envelope remembers its number. Before a new message is encrypted, the engine looks at the oldest envelope the contact has not confirmed:
+
+- a text may start at most the **third** chain after it;
+- `Lora { have }` may start the **fourth**, the last one that is safe.
+
+If there is no room, the message stays in the queue and what is missing is sent again first. The one chain kept for `have` is there so that two sides with full windows can still confirm each other.
+
+"Not confirmed" means by `have`, inside Olm. "The relay took it" is not enough: it may still lie there for a contact who is offline. The plain `Got` is not enough either.
+
+The rule is only about chains, so it holds together with the limits of 20 and 40.
+
+**3. What a person sees.** If a text waits for this reason, the message box says: "Waiting for your contact to confirm earlier messages". If what is missing is on the relay and the radio cannot carry it, the radio stops there until the relay is back. That is worse than today for whoever has the relay blocked for good, and better than losing the text without a word.
+
+### What it costs
+
+- No change to the format, no new level, no new dependency, no change to the relay. Two numbers are added to the state; an older state reads as "unknown", which counts as chain 0 of its session.
+- Slower on bad air: when a text is lost, at most three turns go by before it has to arrive.
+- Both sides need the new version to be safe: each protects only what it sends itself.
+- A message already lost this way in 0.93.0 does not come back.
+
+### Rejected
+
+- **A larger number of chains:** it is a constant inside vodozemac. A changed copy of the crypto library would be ours to maintain (rule 1).
+- **Encrypting a lost message again:** the first copy may still come, and both would be shown or one would have to be recognised. The rule above does not let it come to that.
+- **Strict order, nothing passes anything:** one long text would stop the radio until the relay is back.
+
+### Tests, each failing without its safeguard
+
+- a long text waits, eight and then thirty turns go by radio, the relay comes back: it opens, nothing is missing, nothing twice;
+- the same with a message that already lay on the relay when the radio took over;
+- 30% loss with many random seeds: every chat ends with every message, and both windows full at once do not stop for ever;
+- a state from 0.93.0 opens, with envelopes waiting;
+- the same long exchange over nearby and by files (ADR-097), with something left on the relay. This was not tried yet. If it loses messages too, the rule covers those ways as well.
+
+Then the protocol, the threat model and the guide are corrected, and the changelog of 0.94.0 says that LoRa in 0.93.0 could lose a text.
+
+### Changed while building
+
+- **The limit is on what goes on the air, not on what is encrypted.** An envelope that was not sent pushes nothing out, so it may be encrypted and wait. That covers every kind of message in one place.
+- **`have` is not the only proof.** Before the radio takes over, `have` comes only every ten messages, so an ordinary chat over the relay would have looked unconfirmed, and the radio would have stopped at once. When the contact starts a new chain, they have read something of our newest one. If the radio carried nothing of that chain, it came by the relay, which keeps the order, so everything the relay took before has come too.
+- **What fell two chains behind goes by radio itself**, if it fits: a receipt encrypted just before the relay was lost, or a short text that lies on the relay. Otherwise it would stop the radio for nothing.
+- **A message the contact is known to lack** no longer counts against the window of 20: it does not take them any further.
+- Nearby needed no change: it already stops at the first message that is only on the relay. A file carries everything that is kept and asks about gaps (ADR-097).
+- The state holds, for each contact, the number of our newest chain, eight bytes of the open key of it and of their last six.
+
+### Questions for the owner — all answered yes, 2026-12-23
+
+1. **Stop instead of lose** (point 3)? I propose yes.
+2. **Long texts let short ones pass** (point 1), so the contact may read them in another order? I propose yes; today they arrive late as well.
+3. **0.94.0 with this fix**, instead of a separate 0.93.1 for LoRa? I propose 0.94.0: main already announces level 27, so 0.93.1 would need a branch of its own.

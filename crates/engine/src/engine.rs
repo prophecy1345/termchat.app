@@ -2091,6 +2091,7 @@ impl Engine {
             let envelope = core.encrypt(key, body).map_err(|e| e.to_string())?;
             (envelope, core.last_sent(key))
         };
+        self.radio_chain(i, seq, &envelope);
         let next = &mut self.data.contacts[i].next_client_id;
         let client_id = *next;
         *next += 1;
@@ -2183,6 +2184,9 @@ impl Engine {
         if self.near_full(i) {
             self.near.behind.insert(key);
             return;
+        }
+        if self.radio_only(i) {
+            return self.radio_flush(i);
         }
         if self.data.contacts[i].request_pending {
             let (identity, nickname) = (self.core_at(slot).identity(), self.nickname_at(slot));
@@ -2288,15 +2292,7 @@ impl Engine {
                 self.data.contacts[i].messages[m].status = Status::Failed(ONCE_OLDER.into());
                 continue;
             }
-            let expires_in = msg.timer();
-            let body = match msg.id {
-                Some(id) if rich => msg.message_body(id, expires_in),
-                _ => Body::Text {
-                    sent_at: msg.at,
-                    expires_in,
-                    text: msg.text.clone(),
-                },
-            };
+            let body = msg.first_body(rich);
             self.data.contacts[i].messages[m].status = match self.transmit_all(&key, body) {
                 Ok(id) => Status::Sending(id),
                 Err(e) => Status::Failed(e),
@@ -3074,6 +3070,9 @@ impl Engine {
                 let relay = !self.near.receiving && !self.radio.receiving && !self.carry.receiving;
                 if let Some(k) = via.filter(|_| relay) {
                     self.core_at(slot).settle(&k, got.seq);
+                }
+                if via == from {
+                    self.radio_turn(slot, &got.sender, envelope);
                 }
                 let seen = &mut self.data.read_envelopes;
                 if seen.len() >= READ_ENVELOPES {

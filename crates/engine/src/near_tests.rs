@@ -832,6 +832,8 @@ fn kept(client_id: u64, relayed: bool) -> Kept {
         msg: None,
         envelope: "AA==".into(),
         relayed,
+        chain: 0,
+        proved: false,
         since: None,
     }
 }

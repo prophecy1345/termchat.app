@@ -22,6 +22,15 @@ const QUEUE: usize = 16;
 /// We say what we read after so many messages, or so long after the first.
 const SAY_AFTER: u32 = 10;
 const SAY_WITHIN: Duration = Duration::from_secs(600);
+/// Olm keeps five receiving chains: a message more than four behind the newest
+/// is lost for good. So a text goes at most three past the oldest message they
+/// may lack, and what we read four, or two full sides could not say so.
+const CHAINS: u64 = 3;
+const CHAINS_FIRST: u64 = 4;
+/// What fell so far behind goes by radio too, if it fits, whatever it is.
+const LATE: u64 = 2;
+/// The smallest padding: a longer message does not fit the air.
+const SMALL: usize = 512;
 
 /// What the settings and the status line show.
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +224,9 @@ impl Engine {
         }
         if text.len() > LORA_TEXT {
             return Some("Too long for the radio: it waits for the relay".into());
+        }
+        if self.index(key).is_some_and(|i| self.radio_stuck(i)) {
+            return Some("Waiting for your contact to confirm earlier messages".into());
         }
         let wait = self.radio.station.waits(self.radio.now(), 580)?;
         let minutes = wait.as_secs().div_ceil(60);
@@ -486,6 +498,13 @@ impl Engine {
             };
             if self.radio.station.offer(now, (key, client_id), &envelope) {
                 self.radio.turn = i + 1;
+                let c = &mut self.data.contacts[i];
+                let chain = c.near.kept.iter().find(|k| k.client_id == client_id);
+                let chain = chain.map_or(0, |k| k.chain);
+                if chain > c.turns.aired {
+                    c.turns.aired = chain;
+                    self.persist();
+                }
                 return;
             }
         }
@@ -502,20 +521,160 @@ impl Engine {
         self.nearby_with(&key) || relay.is_some_and(|l| l.connected)
     }
 
+    /// Nothing but the radio leads to them, as far as we know.
+    pub(super) fn radio_only(&self, i: usize) -> bool {
+        self.lora_ready(i) && !self.radio_other_way(i) && !self.carry.writing
+    }
+
+    /// `flush` while the radio is the only way: what it cannot carry stays as
+    /// it was written. Encrypted now, it would fall behind the others.
+    pub(super) fn radio_flush(&mut self, i: usize) {
+        let key = self.data.contacts[i].key;
+        // `near_tick` flushes again, by then perhaps with another way.
+        self.near.behind.insert(key);
+        let rich = self.data.contacts[i].understands >= RICH_LEVEL;
+        for m in 0..self.data.contacts[i].messages.len() {
+            let msg = &self.data.contacts[i].messages[m];
+            if msg.status != Status::Queued || msg.file.is_some() {
+                continue;
+            }
+            let body = msg.first_body(rich);
+            if !radio_fits(&body) {
+                continue;
+            }
+            if self.near_full(i) {
+                return;
+            }
+            let status = match self.transmit_all(&key, body) {
+                Ok(id) => Status::Sending(id),
+                Err(e) => Status::Failed(e),
+            };
+            self.data.contacts[i].messages[m].status = status;
+            self.persist();
+        }
+        // Edits, deletes and reactions keep their order, and none goes before
+        // the message it is about.
+        let mut n = 0;
+        while let Some(body) = self.data.contacts[i].outbox.get(n).cloned() {
+            if data::Air::of(&body) != data::Air::Yes {
+                n += 1;
+                continue;
+            }
+            let about = match &body {
+                Body::Edit { id, .. } | Body::Delete { id } => Some(*id),
+                Body::React { target, .. } if !target.theirs => Some(target.id),
+                _ => None,
+            };
+            let waits = (self.data.contacts[i].messages.iter())
+                .any(|m| m.mine && m.status == Status::Queued && about.is_some() && m.id == about);
+            if waits || !radio_fits(&body) || self.near_full(i) {
+                return;
+            }
+            match self.transmit_all(&key, body) {
+                Ok(_) => drop(self.data.contacts[i].outbox.remove(n)),
+                Err(e) => return self.note(e),
+            }
+            self.persist();
+        }
+    }
+
+    /// An envelope of ours to contact `i` was made: which chain it is in.
+    pub(super) fn radio_chain(
+        &mut self,
+        i: usize,
+        seq: Option<([u8; 16], u64)>,
+        envelope: &proto::Envelope,
+    ) {
+        if !self.near_person(i) {
+            return;
+        }
+        let t = &mut self.data.contacts[i].turns;
+        let ours = Client::chain_of(envelope);
+        if t.ours != ours {
+            t.chain = t.chain.saturating_add(1);
+        }
+        (t.ours, t.session) = (ours, seq.map_or([0; 16], |(session, _)| session));
+    }
+
+    /// A message of contact `key` was read. The first of a new chain of theirs
+    /// answers our newest one, so something of that reached them. If the radio
+    /// carried none of it, it came by the relay, which keeps the order: they
+    /// have all it took before.
+    pub(super) fn radio_turn(&mut self, slot: usize, key: &Ed25519Key, envelope: &proto::Envelope) {
+        let session = self
+            .core_at(slot)
+            .last_sent(key)
+            .map(|(session, _)| session);
+        let Some(theirs) = Client::chain_of(envelope) else {
+            return;
+        };
+        let Some(i) = self.index(key).filter(|&i| self.near_person(i)) else {
+            return;
+        };
+        let c = &mut self.data.contacts[i];
+        let t = &mut c.turns;
+        if t.theirs.contains(&theirs) {
+            return;
+        }
+        let known = !t.theirs.is_empty();
+        t.theirs.push(theirs);
+        if t.theirs.len() > 6 {
+            t.theirs.remove(0);
+        }
+        if known && session == Some(t.session) && t.chain > t.aired {
+            let before = |k: &data::Kept| {
+                k.relayed && k.chain < t.chain && k.seq.is_some_and(|(s, _)| s == t.session)
+            };
+            for k in c.near.kept.iter_mut().filter(|k| before(k)) {
+                k.proved = true;
+            }
+        }
+    }
+
+    /// Whether `k` can go by radio without pushing out an earlier message.
+    fn radio_room(c: &Contact, k: &data::Kept) -> bool {
+        let session = |k: &data::Kept| k.seq.map(|(session, _)| session);
+        let oldest = (c.near.kept.iter())
+            .filter(|o| !o.proved && session(o) == session(k))
+            .map(|o| o.chain)
+            .min();
+        let most = match k.air {
+            data::Air::First => CHAINS_FIRST,
+            _ => CHAINS,
+        };
+        oldest.is_none_or(|o| k.chain <= o.saturating_add(most))
+    }
+
+    /// A text of ours waits because it would push out an earlier message.
+    fn radio_stuck(&self, i: usize) -> bool {
+        let c = &self.data.contacts[i];
+        let waits = |k: &&data::Kept| k.air == data::Air::Yes && !k.relayed && !k.radio;
+        (c.near.kept.iter().filter(waits)).any(|k| !Self::radio_room(c, k))
+    }
+
     /// What we read, the newest word of it, or else the oldest message for
-    /// contact `i`. One that nobody answered holds up the ones after it.
+    /// contact `i`. A text that nobody answered holds up the ones after it.
     fn radio_next(&self, i: usize, now: Instant) -> Option<(u64, Vec<u8>)> {
         let c = &self.data.contacts[i];
         let first = |k: &&data::Kept| k.air == data::Air::First;
-        let word = c.near.kept.iter().rfind(first).into_iter();
-        let texts = c.near.kept.iter().filter(|k| k.air == data::Air::Yes);
-        for k in word.chain(texts).filter(|k| !k.relayed && !k.radio) {
+        let word = c.near.kept.iter().rfind(first).filter(|k| !k.relayed);
+        let late = |k: &data::Kept| !k.proved && c.turns.chain >= k.chain + LATE;
+        let fresh = |k: &data::Kept| k.air == data::Air::Yes && !k.relayed;
+        let rest = c.near.kept.iter().filter(|k| fresh(k) || late(k));
+        for k in word.into_iter().chain(rest).filter(|k| !k.radio) {
             let Some((session, seq)) = k.seq else {
                 continue;
             };
-            // What they may lack of this session, this one included.
+            if !Self::radio_room(c, k) {
+                continue;
+            }
+            // What they may lack of this session, this one included. One they
+            // are known to lack does not take them any further.
             let read = c.lora.have.iter().find(|h| h.session == session);
-            let lacks = read.map_or(seq, |h| seq.saturating_sub(h.last) + h.missing.len() as u64);
+            let lacks = read.map_or(seq, |h| match seq > h.last {
+                true => seq - h.last + h.missing.len() as u64,
+                false => 0,
+            });
             let most = if first(&k) { AHEAD_FIRST } else { AHEAD };
             if lacks > most {
                 continue;
@@ -531,13 +690,24 @@ impl Engine {
             let which = (c.key, k.client_id);
             match self.radio.station.due(now, &which) {
                 true => return Some((k.client_id, bytes)),
-                // A word that did not get through does not hold up the texts.
-                false if first(&k) => continue,
+                // Only a text holds up those after it.
+                false if first(&k) || !fresh(k) => continue,
                 false => return None,
             }
         }
         None
     }
+}
+
+/// Whether `body` may go by radio, and is short enough.
+fn radio_fits(body: &Body) -> bool {
+    let inner = proto::Inner {
+        sender: [0; 32],
+        recipient: [0; 32],
+        seq: u64::from(u32::MAX),
+        body: body.clone(),
+    };
+    data::Air::of(body) == data::Air::Yes && inner.to_padded().is_ok_and(|p| p.len() <= SMALL)
 }
 
 #[cfg(test)]

@@ -17,6 +17,8 @@ pub(super) struct Carry {
     told: BTreeMap<Ed25519Key, Vec<NearHave>>,
     /// The envelope being read came in a file.
     pub(super) receiving: bool,
+    /// A file is being written: it takes what the radio would hold back.
+    pub(super) writing: bool,
 }
 
 /// What came of opening a file; the text is for the person.
@@ -34,6 +36,7 @@ impl Carry {
             on,
             told: BTreeMap::new(),
             receiving: false,
+            writing: false,
         }
     }
 }
@@ -64,7 +67,9 @@ impl Engine {
         let i = (self.index(key))
             .filter(|&i| self.carry_ready(i))
             .ok_or("messages to this contact cannot go in a file")?;
+        self.carry.writing = true;
         self.flush(i);
+        self.carry.writing = false;
         let slot = self.slot_for(key).ok_or(MISSING_PROFILE)?;
         let have = self.core_at(slot).progress(key);
         let news = have.iter().any(|h| h.last > 0) && self.carry.told.get(key) != Some(&have);

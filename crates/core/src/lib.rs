@@ -979,6 +979,17 @@ impl Client {
         Some((session_name(&s.session), s.sent))
     }
 
+    /// ADR-095 amendment 1: names the Olm chain an envelope belongs to, by the
+    /// open ratchet key in it.
+    pub fn chain_of(env: &Envelope) -> Option<u64> {
+        let key = match OlmMessage::from_parts(env.olm_type.into(), &env.body).ok()? {
+            OlmMessage::Normal(m) => m.ratchet_key(),
+            OlmMessage::PreKey(m) => m.message().ratchet_key(),
+        };
+        let (first, _) = key.as_bytes().split_first_chunk()?;
+        Some(u64::from_le_bytes(*first))
+    }
+
     /// ADR-091: what of `contact`'s messages this side has read.
     pub fn progress(&self, contact: &Ed25519Key) -> Vec<proto::NearHave> {
         let sessions = self.contacts.get(contact).map_or(&[][..], |c| &c.sessions);

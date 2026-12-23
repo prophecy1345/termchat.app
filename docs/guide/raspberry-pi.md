@@ -95,6 +95,8 @@ Then:
 - Texts up to 380 bytes go, about 380 Latin or 190 Cyrillic letters, also edits, deletions and reactions. Longer texts, documents and groups wait for the relay.
 - A text takes 5 seconds on the air and may take minutes to arrive. termchat.app transmits at most 6 minutes an hour.
 - **sent by radio** means that someone answered that it came. That can be forged, so the message also goes to the relay later. A tick means the contact has confirmed it.
+- **Waiting for your contact to confirm earlier messages** under the text field: something you sent earlier may not have reached them, and going on could lose it for good. It goes on by itself once they confirm, by radio or when the relay is back.
+- **Update both sides to 0.94.0.** In 0.93.0 a message that waited for the relay could be lost while you two wrote back and forth by radio.
 
 Anyone within kilometres can hear that your board transmits, when and how much, and can find where it is. They do not learn the text, the names or whom you write to. **Do not transmit where being found is a danger.**
 

@@ -362,6 +362,11 @@ impl Engine {
         self.near.on && n.ours.is_some() && n.theirs.is_some() && self.near_person(i)
     }
 
+    /// What the relay took is kept until the contact says they have it.
+    fn near_waits_for_word(&self, i: usize) -> bool {
+        self.near_ready(i) || self.carry_ready(i) || self.lora_ready(i)
+    }
+
     /// Whether a message with `body` to contact `i` is kept for nearby.
     /// Documents are not: their pieces would grow every save. With nearby off
     /// again it goes on while something kept waits: a newer message that got
@@ -411,6 +416,7 @@ impl Engine {
         envelope: &proto::Envelope,
     ) -> Result<(), String> {
         let envelope = B64.encode(envelope.encode());
+        let chain = self.data.contacts[i].turns.chain;
         let kept = &mut self.data.contacts[i].near.kept;
         let copy = seq.is_none();
         // Room is made from what the relay took: most likely they have it by
@@ -435,6 +441,8 @@ impl Engine {
             relayed: false,
             radio: false,
             air,
+            chain,
+            proved: false,
             since: Some(Instant::now()),
         });
         if !self.persist() {
@@ -493,9 +501,9 @@ impl Engine {
                 continue;
             };
             n.kept[k].relayed = true;
-            // A linked device's copy has no other path; without nearby
-            // or files neither has anything else.
-            if n.kept[k].seq.is_none() || !(self.near_ready(i) || self.carry_ready(i)) {
+            // A linked device's copy has no other path; without nearby,
+            // files or the radio neither has anything else.
+            if n.kept[k].seq.is_none() || !self.near_waits_for_word(i) {
                 self.data.contacts[i].near.kept.remove(k);
             }
             let key = self.data.contacts[i].key;
@@ -820,7 +828,8 @@ impl Engine {
         let mut changed = false;
         let old = now().saturating_sub(proto::QUEUE_TTL_DAYS * 86_400);
         for i in 0..self.data.contacts.len() {
-            if self.data.contacts[i].near.is_empty() && !self.near.on {
+            let c = &self.data.contacts[i];
+            if c.near.is_empty() && !self.near.on && !self.near.behind.contains(&c.key) {
                 continue;
             }
             if !self.near_person(i) {
@@ -832,7 +841,7 @@ impl Engine {
                 continue;
             }
             let on = self.near.on;
-            let keeps = on || self.carry_ready(i);
+            let keeps = on || self.near_waits_for_word(i);
             let devices: Vec<Addr> = (self.copies_of(i).into_iter()).map(|(_, a)| a).collect();
             let n = &mut self.data.contacts[i].near;
             // The relay has given up on these, or the device is gone.

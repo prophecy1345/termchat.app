@@ -260,6 +260,11 @@ A packet, integers little-endian:
 - `Lora { on, have }` (level 26, section 7) says inside Olm what was read,
   after 10 messages or 10 minutes. It goes before other messages. At most 20
   messages go out past it.
+- Olm keeps 5 receiving chains, and a side starts a new one when it writes after
+  reading a new one of the other's. So a message goes out at most 3 chains past
+  the oldest one the contact may lack, `Lora` at most 4. What is 2 chains behind
+  goes by radio as well, if it fits, whatever its kind. While the radio is the
+  only way, anything it cannot carry waits unencrypted (ADR-095, amendment 1).
 - No answer: again after 2, 5 and 15 minutes, then every hour for a day, then
   once the contact is heard. At most 360 s of air in an hour.
 

@@ -178,6 +178,10 @@ impl Engine {
     /// Sends what contact `i` is owed if its moment came, or `busy`:
     /// something else goes to them now. Our devices get it at once.
     pub(super) fn send_status(&mut self, i: usize, busy: bool) {
+        // The radio does not carry it (ADR-095 amendment 1).
+        if self.radio_only(i) {
+            return;
+        }
         let Some(body) = self.status_owed(i).map(StatusWrite::body) else {
             self.data.contacts[i].status_due = None;
             return;
