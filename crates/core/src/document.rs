@@ -34,6 +34,12 @@ impl DocumentSession {
     }
 }
 
+impl Clone for DocumentSession {
+    fn clone(&self) -> Self {
+        Self(GroupSession::from_pickle(self.0.pickle()))
+    }
+}
+
 impl Serialize for DocumentSession {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.0.pickle().serialize(s)

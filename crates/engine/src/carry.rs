@@ -3,7 +3,9 @@
 //! all between them. The caller reads and writes the file.
 
 use super::*;
-use termchat_core::proto::{CARRY_LEVEL, MAX_CARRIED, NearHave, read_carried, write_carried};
+use termchat_core::proto::{
+    CARRY_LEVEL, MAX_CARRIED, NearHave, write_carried, write_carried_start,
+};
 
 /// The newest envelopes of a file, tried with each contact to see whose it
 /// is. A forged one costs up to 0.4 ms for each session, so not all of them;
@@ -49,7 +51,7 @@ impl Engine {
 
     /// What a person reads before turning it on.
     pub fn carry_notice() -> &'static str {
-        "Messages a contact has not confirmed can go in a file: carry it to them on a USB stick or a memory card, and they open it in their termchat.app. For when neither of you has a network. Texts only, no documents and no groups. You must have written to each other before.\n\nWhoever finds the file sees that it is from termchat.app, how many messages are in it and about how long they are. The text, the names and the keys stay hidden. A deleted file can often be recovered from a stick."
+        "Messages and documents a contact has not confirmed can go in a file: carry it to them on a USB stick or a memory card, and they open it in their termchat.app. For when neither of you has a network. Not for groups. You must have written to each other before.\n\nWhoever finds the file sees that it is from termchat.app, how many messages and documents are in it and about how large they are. The text, the names and the keys stay hidden. A deleted file can often be recovered from a stick."
     }
 
     /// Whether messages to this contact can go in a file.
@@ -61,15 +63,28 @@ impl Engine {
         self.carry.on && self.data.contacts[i].understands >= CARRY_LEVEL && self.near_person(i)
     }
 
-    /// Everything contact `key` has not confirmed: a name for the file, which
-    /// tells nothing, and its bytes.
-    pub fn carry_write(&mut self, key: &Ed25519Key) -> Result<(String, Vec<u8>), String> {
+    /// The first messages of a session name their sender: no file has them.
+    fn carry_begun(&self, i: usize) -> Result<Vec<proto::Envelope>, String> {
+        let kept = &self.data.contacts[i].near.kept;
+        let all: Vec<_> = (kept.iter().filter(|k| k.seq.is_some()))
+            .filter_map(near::opened)
+            .collect();
+        if all.last().is_some_and(|e| e.olm_type != 1) {
+            return Err("write to each other over the relay first".into());
+        }
+        Ok(all)
+    }
+
+    /// Everything contact `key` has not confirmed. The caller writes it.
+    pub fn carry_out(&mut self, key: &Ed25519Key) -> Result<CarryOut, String> {
         let i = (self.index(key))
             .filter(|&i| self.carry_ready(i))
             .ok_or("messages to this contact cannot go in a file")?;
         self.carry.writing = true;
         self.flush(i);
         self.carry.writing = false;
+        self.carry_begun(i)?;
+        let (documents, left) = self.carry_documents(i)?;
         let slot = self.slot_for(key).ok_or(MISSING_PROFILE)?;
         let have = self.core_at(slot).progress(key);
         let news = have.iter().any(|h| h.last > 0) && self.carry.told.get(key) != Some(&have);
@@ -77,38 +92,69 @@ impl Engine {
             self.transmit(key, Body::Carry { have: have.clone() })?;
             self.carry.told.insert(*key, have);
         }
-        let kept = &self.data.contacts[i].near.kept;
-        let all: Vec<proto::Envelope> = (kept.iter().filter(|k| k.seq.is_some()))
-            .filter_map(near::opened)
-            .collect();
-        // The first messages of a session name their sender. Older ones of
-        // that kind went by the relay before the contact answered.
-        if all.last().is_some_and(|e| e.olm_type != 1) {
-            return Err("write to each other over the relay first".into());
-        }
-        let mut all: Vec<_> = all.into_iter().filter(|e| e.olm_type == 1).collect();
-        if all.is_empty() {
-            return Err("nothing waits for this contact".into());
-        }
+        // Older ones of that kind went by the relay before the contact answered.
+        let mut all = self.carry_begun(i)?;
+        all.retain(|e| e.olm_type == 1);
         all.truncate(MAX_CARRIED);
-        let bytes = write_carried(&all).map_err(|e| e.to_string())?;
+        let start = match documents.len() {
+            0 if all.is_empty() => {
+                let nothing = "nothing waits for this contact";
+                return Err(left.unwrap_or_else(|| nothing.into()));
+            }
+            0 => write_carried(&all),
+            n => write_carried_start(&all, n),
+        };
         let name = getrandom::u32().map_err(|e| e.to_string())?;
-        Ok((format!("{name:08x}.pack"), bytes))
+        Ok(CarryOut {
+            name: format!("{name:08x}.pack"),
+            left,
+            start: start.map_err(|e| e.to_string())?,
+            documents,
+        })
+    }
+
+    /// `carry_out` in memory: a name for the file and its bytes.
+    pub fn carry_write(&mut self, key: &Ed25519Key) -> Result<(String, Vec<u8>), String> {
+        let out = self.carry_out(key)?;
+        let (name, mut bytes) = (out.name.clone(), Vec::new());
+        out.write(&mut bytes)?;
+        Ok((name, bytes))
     }
 
     /// Reads a file someone brought. `anyway`: also past earlier messages
     /// that have not come.
     pub fn carry_read(&mut self, file: &[u8], anyway: bool) -> Result<CarryRead, String> {
+        self.carry_opens()?;
+        let file = CarryIn::start(file)?;
+        match self.carry_messages(&file, anyway)? {
+            CarryStep::Gap(why) => Ok(CarryRead::Gap(why)),
+            CarryStep::Read(news) => {
+                let arrived = file.documents(self.carry_keys());
+                self.carry_take(news, arrived).map(CarryRead::Done)
+            }
+        }
+    }
+
+    /// Whether files can be opened here at all.
+    pub fn carry_opens(&self) -> Result<(), String> {
         if !self.carry.on {
             return Err("carrying messages by hand is off in the settings".into());
         }
         if !self.is_primary() {
             return Err("open it on your main device".into());
         }
-        let mut envelopes = read_carried(file).map_err(|e| match e {
-            proto::Error::UnsupportedVersion => "this file is from a newer termchat.app",
-            _ => "this is not a file with messages, or it is damaged",
-        })?;
+        Ok(())
+    }
+
+    /// The first step of a file: its messages. Then, without the engine,
+    /// `CarryIn::documents` with `carry_keys`, and `carry_take` at the end.
+    pub fn carry_messages<R>(
+        &mut self,
+        file: &CarryIn<R>,
+        anyway: bool,
+    ) -> Result<CarryStep, String> {
+        self.carry_opens()?;
+        let mut envelopes = file.envelopes.clone();
         // What an earlier try read is not safe yet: that is not "nothing new".
         if self.save_failed && !self.persist() {
             return Err(self.take_note());
@@ -126,8 +172,7 @@ impl Engine {
             Some((i, new, missing))
         });
         let Some((i, new, missing)) = found else {
-            let none = "Nothing new for you in this file";
-            return Ok(CarryRead::Done(none.into()));
+            return Ok(CarryStep::Read(CarryNews::default()));
         };
         let (key, name) = {
             let c = &self.data.contacts[i];
@@ -138,7 +183,7 @@ impl Engine {
                 1 => (" has", "it"),
                 _ => ("s have", "them"),
             };
-            return Ok(CarryRead::Gap(format!(
+            return Ok(CarryStep::Gap(format!(
                 "{missing} earlier message{are} not come from {name} yet. Opening this file now may lose {them}."
             )));
         }
@@ -158,14 +203,13 @@ impl Engine {
         if !saved && !self.persist() {
             return Err(self.take_note());
         }
-        Ok(CarryRead::Done(match theirs(self).saturating_sub(before) {
-            0 => format!("Read the file from {name}: no new messages"),
-            1 => format!("1 new message from {name}"),
-            n => format!("{n} new messages from {name}"),
+        Ok(CarryStep::Read(CarryNews {
+            from: Some(key),
+            messages: theirs(self).saturating_sub(before),
         }))
     }
 }
 
 #[cfg(test)]
 #[path = "carry_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -1,0 +1,408 @@
+//! ADR-097, amendment 2, section "Order and tests".
+
+use super::*;
+use crate::engine::carry::CarryRead;
+use crate::engine::carry::tests::{file, read, relay, say, two};
+use crate::engine::near::tests::{Net, befriend, chat, erase, offline, pump, settle, texts, whole};
+
+const MIB: usize = 1 << 20;
+
+fn bytes(size: usize) -> Vec<u8> {
+    (0..size).map(|n| (n % 251) as u8).collect()
+}
+
+fn files(x: &Engine) -> Vec<&FileMsg> {
+    let c = x.data.contacts.iter().find(|c| !c.notes).unwrap();
+    c.messages.iter().filter_map(|m| m.file.as_ref()).collect()
+}
+
+/// What reader `x` has of a document called `name`.
+fn got(x: &Engine, i: usize, name: &str) -> Option<Vec<u8>> {
+    let rows = &x.data.contacts[i].messages;
+    let of = |m: &Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.name == name);
+    x.file_bytes(i, rows.iter().position(of)?).map(|(_, b)| b)
+}
+
+/// Files in the spool of `x`.
+fn spooled(x: &Engine) -> usize {
+    std::fs::read_dir(data::spool_dir(&x.path)).map_or(0, Iterator::count)
+}
+
+/// Where the first document of `file` begins, with the number of its pieces.
+fn documents_at(file: &[u8]) -> usize {
+    let (mut reader, mut at) = (CarriedReader::default(), 0);
+    loop {
+        let next = &file[at..at + reader.need()];
+        if let Some(Carried::File(_)) = reader.feed(next).unwrap() {
+            return at;
+        }
+        at += next.len();
+    }
+}
+
+#[tokio::test]
+async fn documents_of_every_size_go_by_file() {
+    let mut e = two("doc-sizes");
+    let sizes = [("a", 1), ("b", MIB), ("c", 25 * MIB)];
+    say(&mut e[0], "with them");
+    for (name, size) in sizes {
+        // The one before does not hold it up.
+        e[0].send_file(0, name, bytes(size)).unwrap();
+    }
+    assert!(files(&e[0]).iter().all(|f| f.data.is_none() && f.held()));
+    let first = file(&mut e[0]);
+    let says = read(&mut e[1], &first);
+    assert!(
+        says.starts_with("1 new message and 3 documents from "),
+        "{says}"
+    );
+    for (name, size) in sizes {
+        assert!(got(&e[1], 0, name).unwrap() == bytes(size), "{name}");
+    }
+    assert!(e[1].data.contacts[0].carry_keys.is_empty());
+
+    // The writer keeps them until the reader's word, which goes by file too.
+    e[0].sweep_spool();
+    assert_eq!(spooled(&e[0]), 3);
+    let answer = file(&mut e[1]);
+    read(&mut e[0], &answer);
+    assert_eq!(spooled(&e[0]), 0);
+    let done = |f: &&FileMsg| f.complete() && !f.held() && !f.offered() && f.carry.is_none();
+    assert!(files(&e[0]).iter().all(done));
+    let mine = e[0].data.contacts[0].messages.iter().filter(|m| m.mine);
+    assert!(mine.clone().all(|m| m.status == Status::Sent));
+
+    // The same file again, and the spool still has what is not saved.
+    let says = read(&mut e[1], &first);
+    assert_eq!(says, "Nothing new for you in this file");
+    e[1].sweep_spool();
+    assert_eq!((files(&e[1]).len(), spooled(&e[1])), (3, 3));
+    erase([&e[0], &e[1]]);
+}
+
+/// Pieces in the Olm session would have cost these texts their keys.
+#[tokio::test]
+async fn lost_files_cost_later_texts_nothing() {
+    let mut e = two("doc-lost");
+    let a = e[0].me();
+    for n in 0..5 {
+        e[0].send_file(0, &format!("{n}"), bytes(MIB)).unwrap();
+        let _lost = file(&mut e[0]);
+    }
+    for n in 0..45 {
+        say(&mut e[0], &format!("text {n}"));
+    }
+    relay(&mut e, 0);
+    assert_eq!(texts(&e[1], a).len(), 2 + 45);
+    whole(&e[1], a);
+    // Their keys came with the texts, and that is not the documents: the
+    // writer keeps every one.
+    assert!(files(&e[1]).is_empty());
+    assert!(files(&e[0]).iter().all(|f| f.held()));
+    let last = file(&mut e[0]);
+    assert!(read(&mut e[1], &last).starts_with("5 documents from "));
+    assert!((0..5).all(|n| got(&e[1], 0, &format!("{n}")).unwrap() == bytes(MIB)));
+    erase([&e[0], &e[1]]);
+}
+
+#[tokio::test]
+async fn a_damaged_document_spares_the_rest() {
+    let mut e = two("doc-damaged");
+    let a = e[0].me();
+    say(&mut e[0], "text");
+    e[0].send_file(0, "one", bytes(100_000)).unwrap();
+    e[0].send_file(0, "two", bytes(50)).unwrap();
+    let good = file(&mut e[0]);
+    let mut bad = good.clone();
+    // Deep in the second piece of the first document.
+    bad[documents_at(&good) + 2 + 4 + 65_536 + 400 + 5_000] ^= 1;
+    let says = read(&mut e[1], &bad);
+    assert!(
+        says.starts_with("1 new message and 1 document from "),
+        "{says}"
+    );
+    assert!(says.contains("\none is damaged in this file."), "{says}");
+    assert_eq!(texts(&e[1], a).last(), Some(&"text"));
+    assert!(got(&e[1], 0, "one").is_none() && got(&e[1], 0, "two").is_some());
+    e[1].sweep_spool();
+    assert_eq!(spooled(&e[1]), 1);
+
+    // Its first piece: no key opens it, and it is named all the same.
+    let mut bad = good.clone();
+    bad[documents_at(&good) + 200] ^= 1;
+    let says = read(&mut e[1], &bad);
+    assert!(
+        says.contains("one could not be read from this file"),
+        "{says}"
+    );
+    // Cut short in it.
+    let cut = &good[..documents_at(&good) + 70_000];
+    let says = read(&mut e[1], cut);
+    assert!(says.contains("the rest of it was not read"), "{says}");
+    e[1].sweep_spool();
+    assert_eq!(spooled(&e[1]), 1);
+    // The key is still there for a good one.
+    assert!(read(&mut e[1], &good).starts_with("1 document from "));
+    assert!(got(&e[1], 0, "one").unwrap() == bytes(100_000));
+    erase([&e[0], &e[1]]);
+}
+
+#[tokio::test]
+async fn a_document_waits_for_room() {
+    let mut e = two("doc-room");
+    let mut full = Msg::default();
+    let mut held = FileMsg::new("held", 0, None, Some(Large::default())).unwrap();
+    held.size = MAX_SPOOLED_THEIRS as u32 - 99;
+    if let Some(l) = &mut held.large {
+        (l.held, l.wanted, l.spool) = (true, true, "none".into());
+    }
+    held.done = held.parts() as u16;
+    full.file = Some(held);
+    e[1].data.contacts[0].messages.push(full);
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let brought = file(&mut e[0]);
+    let says = read(&mut e[1], &brought);
+    assert!(says.contains("plan did not fit"), "{says}");
+    assert!(got(&e[1], 0, "plan").is_none());
+    let at = e[1].data.contacts[0]
+        .messages
+        .iter()
+        .position(|m| m.file.is_some());
+    e[1].discard_file(0, at.unwrap());
+    assert!(read(&mut e[1], &brought).starts_with("1 document from "));
+    assert!(got(&e[1], 0, "plan").unwrap() == bytes(100));
+    erase([&e[0], &e[1]]);
+}
+
+/// The room and the keys may change while the file is read without the engine.
+#[tokio::test]
+async fn what_changed_meanwhile_counts() {
+    let mut e = two("doc-meanwhile");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let brought = file(&mut e[0]);
+    let step = |x: &mut Engine| {
+        let input = CarryIn::start(&brought[..]).unwrap();
+        let CarryStep::Read(news) = x.carry_messages(&input, false).unwrap() else {
+            panic!("a gap");
+        };
+        (news, input.documents(x.carry_keys()))
+    };
+    // A sweep in between leaves them alone.
+    let (news, arrived) = step(&mut e[1]);
+    e[1].sweep_spool();
+    assert_eq!(spooled(&e[1]), 1);
+    // The same file opened twice at once.
+    let (again, twice) = step(&mut e[1]);
+    let says = e[1].carry_take(news, arrived).unwrap();
+    assert!(says.starts_with("1 document from "), "{says}");
+    let says = e[1].carry_take(again, twice).unwrap();
+    assert_eq!(says, "Nothing new for you in this file");
+    e[1].sweep_spool();
+    assert_eq!((files(&e[1]).len(), spooled(&e[1])), (1, 1));
+
+    // Blocked while it was read.
+    e[0].send_file(0, "later", bytes(9)).unwrap();
+    let brought = file(&mut e[0]);
+    let input = CarryIn::start(&brought[..]).unwrap();
+    e[1].carry_messages(&input, true).unwrap();
+    let arrived = input.documents(e[1].carry_keys());
+    e[1].data.contacts[0].blocked = true;
+    e[1].carry_take(CarryNews::default(), arrived).unwrap();
+    assert_eq!((files(&e[1]).len(), spooled(&e[1])), (1, 1));
+    erase([&e[0], &e[1]]);
+}
+
+/// Not saved: an error, and the sender hears nothing yet.
+#[tokio::test]
+async fn an_unsaved_document_is_not_confirmed() {
+    let mut e = two("doc-disk");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let brought = file(&mut e[0]);
+    let input = CarryIn::start(&brought[..]).unwrap();
+    e[1].carry_messages(&input, false).unwrap();
+    let arrived = input.documents(e[1].carry_keys());
+    let before = e[1].data.contacts[0].near.kept.len();
+    e[1].broken_disk = true;
+    let why = e[1].carry_take(CarryNews::default(), arrived);
+    assert!(why.unwrap_err().contains("SAVE FAILED"));
+    assert_eq!(e[1].data.contacts[0].near.kept.len(), before);
+    e[1].broken_disk = false;
+    assert!(e[1].persist());
+    assert!(got(&e[1], 0, "plan").unwrap() == bytes(100));
+    assert_eq!(e[1].data.contacts[0].acks_due.len(), 1);
+    erase([&e[0], &e[1]]);
+}
+
+#[tokio::test]
+async fn an_older_app_gets_the_texts_alone() {
+    let mut e = two("doc-older");
+    let b = e[1].me();
+    say(&mut e[0], "text");
+    e[0].send_file(0, "secret-plan.pdf", bytes(100)).unwrap();
+    e[0].data.contacts[0].understands = proto::CARRY_LEVEL;
+    let out = e[0].carry_out(&b).unwrap();
+    let left = "1 document waits for the relay: their app is older.";
+    assert_eq!(out.left.as_deref(), Some(left));
+    let mut old = Vec::new();
+    out.write(&mut old).unwrap();
+    assert_eq!(old[13], 1);
+    assert!(proto::read_carried(&old).is_ok());
+    // They updated.
+    e[0].data.contacts[0].understands = CARRY_FILES_LEVEL;
+    let new = file(&mut e[0]);
+    assert_eq!(new[13], 2);
+    let name = b"secret-plan";
+    assert!(!new.windows(name.len()).any(|w| w == name));
+    assert!(read(&mut e[1], &new).starts_with("1 new message and 1 document"));
+    erase([&e[0], &e[1]]);
+}
+
+#[tokio::test]
+async fn limits_name_what_stays() {
+    let mut e = two("doc-limits");
+    let b = e[1].me();
+    for n in 0..MAX_CARRIED_FILES {
+        e[0].send_file(0, &format!("{n}"), bytes(9)).unwrap();
+    }
+    let why = e[0].send_file(0, "over", bytes(9)).unwrap_err();
+    assert!(why.contains("too many documents"), "{why}");
+    let out = e[0].carry_out(&b).unwrap();
+    assert_eq!((out.documents.len(), out.left), (MAX_CARRIED_FILES, None));
+    // Three of 25 MiB: the third waits, a small one after it does not.
+    let rows = &mut e[0].data.contacts[0].messages;
+    for (n, m) in rows.iter_mut().filter(|m| m.file.is_some()).enumerate() {
+        if let Some(f) = m.file.as_mut().filter(|_| n < 3) {
+            f.size = 25 << 20;
+        }
+    }
+    let out = e[0].carry_out(&b).unwrap();
+    assert_eq!(out.documents.len(), MAX_CARRIED_FILES - 1);
+    let left = "1 document waits for the next file.";
+    assert_eq!(out.left.as_deref(), Some(left));
+    // Keys of a contact who sends no documents do not pile up.
+    for n in 0..MAX_CARRY_KEYS as u32 + 5 {
+        let body = Body::CarryFile {
+            id: n,
+            name: "x".into(),
+            size: 1,
+            expires_in: None,
+            key: proto::SecretBytes(vec![1; 9]),
+        };
+        e[1].carry_key_came(0, body.clone());
+        e[1].carry_key_came(0, body);
+    }
+    let keys = &e[1].data.contacts[0].carry_keys;
+    assert_eq!((keys.len(), keys[0].id), (MAX_CARRY_KEYS, 5));
+    e[1].take_large(0, Body::FileStop { id: 5 });
+    assert_eq!(e[1].data.contacts[0].carry_keys[0].id, 6);
+    erase([&e[0], &e[1]]);
+}
+
+/// Begun over the relay at the reader's side: the file finishes the same row,
+/// and what the relay still brings is dropped.
+#[tokio::test]
+async fn a_file_finishes_what_the_relay_began() {
+    let mut e = two("doc-begun");
+    e[0].send_file(0, "plan", bytes(40_000)).unwrap();
+    let brought = file(&mut e[0]);
+    let id = files(&e[0])[0].id;
+    let chunk = |index: u16| {
+        let at = usize::from(index) * proto::FILE_CHUNK;
+        let data = bytes(40_000)[at..40_000.min(at + proto::FILE_CHUNK)].to_vec();
+        Body::File {
+            id,
+            name: "plan".into(),
+            size: 40_000,
+            index,
+            expires_in: None,
+            data,
+        }
+    };
+    e[1].data.take_chunk(0, chunk(0), 5);
+    assert!(read(&mut e[1], &brought).starts_with("1 document from "));
+    for index in [1, 2, 0] {
+        assert!(!e[1].data.take_chunk(0, chunk(index), 6));
+    }
+    assert_eq!(files(&e[1]).len(), 1);
+    assert!(got(&e[1], 0, "plan").unwrap() == bytes(40_000));
+    let system = |m: &Msg| m.status == Status::System && m.text.contains("plan");
+    assert!(!e[1].data.contacts[0].messages.iter().any(system));
+    erase([&e[0], &e[1]]);
+}
+
+/// With a real relay: a file written before a restart opens, and when the
+/// relay is back before the reader's word, there is one copy of each.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_comes_back_before_the_word() {
+    let net = Net::new("doc-relay").await;
+    let mut e = vec![net.engine("alice"), net.engine("bob")];
+    befriend(&mut e, 0, 1).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    e.iter_mut().for_each(|x| x.set_carry(true));
+    let at = [e[0].index(&b).unwrap(), e[1].index(&a).unwrap()];
+    e[0].send(at[0], "hello").unwrap();
+    pump(&mut e, |e| texts(&e[1], a).len() == 1).await;
+    e[1].send(at[1], "hello you").unwrap();
+    pump(&mut e, |e| texts(&e[0], b).len() == 2).await;
+    settle(&mut e).await;
+    net.off();
+    pump(&mut e, offline).await;
+    let sizes = [("small", 700_000), ("large", 2 * MIB), ("left", 300_000)];
+    for (name, size) in &sizes[..2] {
+        e[0].send_file(at[0], name, bytes(*size)).unwrap();
+    }
+    let (_, first) = e[0].carry_write(&b).unwrap();
+    e[0].persist();
+    drop(e.remove(0));
+    let mut again = net.restart("alice");
+    again.set_nearby(false);
+    again.set_carry(true);
+    e.insert(0, again);
+    // Into no file at all, from the spool to the relay.
+    e[0].send_file(at[0], "left", bytes(300_000)).unwrap();
+    let CarryRead::Done(says) = e[1].carry_read(&first, false).unwrap() else {
+        panic!("a gap");
+    };
+    assert!(says.starts_with("2 documents from "), "{says}");
+    net.on(&e);
+    let settled = |x: &Engine| {
+        let mine = chat(x, b).messages.iter().filter(|m| m.file.is_some());
+        mine.clone()
+            .all(|m| m.status == Status::Sent && !m.file.as_ref().unwrap().held())
+    };
+    pump(&mut e, |e| {
+        settled(&e[0]) && got(&e[1], at[1], "left").is_some()
+    })
+    .await;
+    settle(&mut e).await;
+    assert_eq!(files(&e[1]).len(), 3);
+    for (name, size) in sizes {
+        assert!(got(&e[1], at[1], name).unwrap() == bytes(size), "{name}");
+    }
+    whole(&e[1], a);
+    e[0].sweep_spool();
+    assert_eq!(spooled(&e[0]), 0);
+}
+
+/// Turned off with documents waiting: the relay takes them, as ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_they_go_by_the_relay() {
+    let net = Net::new("doc-off").await;
+    let mut e = vec![net.engine("alice"), net.engine("bob")];
+    befriend(&mut e, 0, 1).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    let at = [e[0].index(&b).unwrap(), e[1].index(&a).unwrap()];
+    e[0].set_carry(true);
+    net.off();
+    pump(&mut e, offline).await;
+    for name in ["one", "two"] {
+        e[0].send_file(at[0], name, bytes(100_000)).unwrap();
+    }
+    e[0].set_carry(false);
+    assert!(e[0].send_file(at[0], "three", bytes(9)).is_err());
+    net.on(&e);
+    let have = |x: &Engine, name| got(x, at[1], name).is_some_and(|b| b == bytes(100_000));
+    pump(&mut e, |e| have(&e[1], "one") && have(&e[1], "two")).await;
+    e[0].sweep_spool();
+    assert_eq!(spooled(&e[0]), 0);
+}

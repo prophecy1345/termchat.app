@@ -5,9 +5,10 @@ use super::*;
 use crate::engine::near::tests::{
     Net, all_sent, apart, befriend, chat, erase, offline, pump, settle, texts, whole,
 };
+use termchat_core::proto::read_carried;
 
 /// Alice and bob with files on, nearby off, past their first messages.
-fn two(label: &str) -> [Box<Engine>; 2] {
+pub(in crate::engine) fn two(label: &str) -> [Box<Engine>; 2] {
     let (mut a, mut b) = apart(label);
     for x in [&mut a, &mut b] {
         x.near = near::Nearby::new(false);
@@ -23,7 +24,7 @@ fn two(label: &str) -> [Box<Engine>; 2] {
     e
 }
 
-fn say(x: &mut Engine, text: &str) {
+pub(in crate::engine) fn say(x: &mut Engine, text: &str) {
     x.send(0, text).unwrap();
 }
 
@@ -33,7 +34,7 @@ fn hear(x: &mut Engine, from: Ed25519Key, envelope: &proto::Envelope) {
 }
 
 /// The relay takes and delivers what `from` has kept.
-fn relay(e: &mut [Box<Engine>; 2], from: usize) {
+pub(in crate::engine) fn relay(e: &mut [Box<Engine>; 2], from: usize) {
     let me = e[from].me();
     let waits = |k: &&data::Kept| !k.relayed;
     let kept: Vec<_> = (e[from].data.contacts[0].near.kept.iter().filter(waits))
@@ -46,13 +47,13 @@ fn relay(e: &mut [Box<Engine>; 2], from: usize) {
     }
 }
 
-fn file(x: &mut Engine) -> Vec<u8> {
+pub(in crate::engine) fn file(x: &mut Engine) -> Vec<u8> {
     let who = x.data.contacts[0].key;
     x.carry_write(&who).unwrap().1
 }
 
 #[track_caller]
-fn read(x: &mut Engine, file: &[u8]) -> String {
+pub(in crate::engine) fn read(x: &mut Engine, file: &[u8]) -> String {
     match x.carry_read(file, false).unwrap() {
         CarryRead::Done(says) => says,
         CarryRead::Gap(why) => panic!("{why}"),
@@ -166,7 +167,7 @@ async fn a_file_does_not_cost_what_waits_on_the_relay() {
 
     // Told to go on, it does.
     e[0].core()
-        .encrypt(&b, Body::Understands { level: 27 })
+        .encrypt(&b, Body::Understands { level: 28 })
         .unwrap();
     say(&mut e[0], "later");
     let bytes = file(&mut e[0]);

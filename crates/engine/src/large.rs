@@ -33,15 +33,17 @@ pub(super) const FASTER_BURST: f64 = 30.0;
 pub(super) const FASTER_EVERY: f64 = 0.12;
 /// An offer nobody answered is dropped on both sides.
 const OFFER_TTL: u64 = 7 * 86_400;
+/// The same after the last file a document went into.
+const CARRY_TTL: u64 = 14 * 86_400;
 /// The sender's offers waiting or moving, and their bytes, at once.
 const MAX_OFFERS: usize = 4;
 const MAX_SPOOLED_MINE: usize = 100 << 20;
 /// Received documents asked for and not saved yet.
-const MAX_SPOOLED_THEIRS: usize = 64 << 20;
+pub(super) const MAX_SPOOLED_THEIRS: usize = 64 << 20;
 /// The first relay version that takes parts in 72 KiB frames.
 const LARGE_RELAY: (u32, u32, u32) = (0, 29, 0);
 
-fn aad(id: u32, index: u16) -> [u8; 6] {
+pub(super) fn aad(id: u32, index: u16) -> [u8; 6] {
     let mut a = [0; 6];
     a[..4].copy_from_slice(&id.to_le_bytes());
     a[4..].copy_from_slice(&index.to_le_bytes());
@@ -92,9 +94,9 @@ impl PendingOffer {
     }
 }
 
-pub struct DocumentRead(DocumentSource);
+pub struct DocumentRead(pub(super) DocumentSource);
 
-enum DocumentSource {
+pub(super) enum DocumentSource {
     Inline(Option<Zeroizing<Vec<u8>>>),
     Spool {
         path: PathBuf,
@@ -180,14 +182,15 @@ impl Engine {
         })
     }
 
-    fn spool_path(&self, name: &str) -> PathBuf {
+    pub(super) fn spool_path(&self, name: &str) -> PathBuf {
         data::spool_dir(&self.path).join(name)
     }
 
     /// Spool files no message needs any more go.
     pub(super) fn sweep_spool(&self) {
         // Audit 2026-12-10 R1: the saved state may still name what memory dropped.
-        if self.save_failed {
+        // Nor are documents that are just coming from a file anyone's yet.
+        if self.save_failed || self.arriving.strong_count() > 0 {
             return;
         }
         let mut keep = self.data.spool_names();
@@ -208,19 +211,32 @@ impl Engine {
         if c.understands < LARGE_FILES_LEVEL {
             return Err("their app takes documents up to 1 MiB".into());
         }
-        let mine = self
-            .data
-            .contacts
-            .iter()
-            .flat_map(|c| &c.messages)
-            .filter(|m| m.mine)
-            .filter_map(|m| m.file.as_ref())
-            .filter(|f| f.large.as_ref().is_some_and(|l| l.held));
-        let (count, spooled) = mine.fold((0, 0), |(n, b), f| (n + 1, b + f.size as usize));
-        if count >= MAX_OFFERS || spooled + size as usize > MAX_SPOOLED_MINE {
-            return Err("too many large documents waiting to be taken".into());
+        self.spool_target(i, size)
+    }
+
+    /// Whether the spool takes one more document of ours, to contact `i`.
+    pub(super) fn spool_target(&self, i: usize, size: u32) -> Result<Ed25519Key, String> {
+        let carried = self.carry_files_ready(i);
+        let (mut count, mut spooled) = (0, 0);
+        for (n, c) in self.data.contacts.iter().enumerate() {
+            let files = c.messages.iter().filter(|m| m.mine);
+            for f in files.filter_map(|m| m.file.as_ref().filter(|f| f.spool().is_some())) {
+                spooled += f.size as usize;
+                // ADR-097 amendment 2: those for files count by contact.
+                count += usize::from(match carried {
+                    true => n == i,
+                    false => !self.carry_files_ready(n),
+                });
+            }
         }
-        Ok(c.key)
+        let most = match carried {
+            true => proto::MAX_CARRIED_FILES,
+            false => MAX_OFFERS,
+        };
+        if count >= most || spooled + size as usize > MAX_SPOOLED_MINE {
+            return Err("too many documents waiting to be taken".into());
+        }
+        Ok(self.data.contacts[i].key)
     }
 
     /// Reserves one spool file before the writer releases the engine lock.
@@ -235,6 +251,17 @@ impl Engine {
             .filter(|&n| (proto::MAX_FILE_BYTES + 1..=MAX_LARGE_FILE_BYTES).contains(&n))
             .ok_or("large documents must be over 1 MiB and at most 25 MiB")?;
         let contact = self.large_target(i, size)?;
+        self.spool_file(contact, name, size, true)
+    }
+
+    /// The same for a document of any size, `large` if offered first.
+    pub(super) fn spool_file(
+        &mut self,
+        contact: Ed25519Key,
+        name: &str,
+        size: u32,
+        large: bool,
+    ) -> Result<PendingOffer, String> {
         if self.spooling.strong_count() != 0 {
             return Err("wait until the previous document is ready".into());
         }
@@ -243,12 +270,17 @@ impl Engine {
         let mut spool = [0; 12];
         getrandom::fill(&mut spool).map_err(|e| e.to_string())?;
         let spool: String = spool.iter().map(|b| format!("{b:02x}")).collect();
-        let large = Large {
+        let large = large.then(|| Large {
             held: true,
             spool: spool.clone(),
             ..Default::default()
-        };
-        let file = FileMsg::new(name, size, None, Some(large))?;
+        });
+        let small = large.is_none().then(|| data::CarryDoc {
+            spool: spool.clone(),
+            ..Default::default()
+        });
+        let mut file = FileMsg::new(name, size, None, large)?;
+        file.carry = small;
         let path = Arc::new(self.spool_path(&spool));
         let output = data::create_private(&path, true)
             .map_err(|e| format!("cannot keep the document: {e}"))?;
@@ -264,8 +296,13 @@ impl Engine {
         })
     }
 
-    pub fn offer_large_file(&mut self, i: usize, mut offer: SealedOffer) -> Result<(), String> {
-        if self.large_target(i, offer.file.size)? != offer.contact
+    pub fn offer_large_file(&mut self, i: usize, offer: SealedOffer) -> Result<(), String> {
+        self.large_target(i, offer.file.size)?;
+        self.queue_spooled(i, offer)
+    }
+
+    pub(super) fn queue_spooled(&mut self, i: usize, mut offer: SealedOffer) -> Result<(), String> {
+        if self.data.contacts.get(i).map(|c| c.key) != Some(offer.contact)
             || !offer
                 .path
                 .as_ref()
@@ -432,6 +469,7 @@ impl Engine {
             l.stopped = true;
             l.held = false;
         }
+        f.carry = None;
         if let Some(why) = why {
             self.data.contacts[i].messages[m].status = Status::Failed(why);
         }
@@ -479,6 +517,7 @@ impl Engine {
                         picture: false,
                         data: None,
                         large: Some(Large::default()),
+                        carry: None,
                     }),
                     poll: None,
                     event: None,
@@ -505,6 +544,9 @@ impl Engine {
                 }
             }
             Body::FileAck { id, next } => {
+                if self.carried_whole(i, id, next) {
+                    return;
+                }
                 let Some(m) = self.find_large(i, id, true) else {
                     return;
                 };
@@ -516,11 +558,13 @@ impl Engine {
                     l.acked = l.acked.max(next.min(done));
                     if usize::from(l.acked) == whole {
                         l.held = false;
+                        f.carry = None;
                         self.sweep_spool();
                     }
                 }
             }
             Body::FileStop { id } => {
+                self.data.contacts[i].carry_keys.retain(|k| k.id != id);
                 for mine in [true, false] {
                     if let Some(m) = self.find_large(i, id, mine) {
                         let whole = self.data.contacts[i].messages[m]
@@ -595,9 +639,18 @@ impl Engine {
         self.send_chunks();
     }
 
+    /// Their document `id` is whole here: we owe the last `FileAck`, and its
+    /// key for a file is of no more use.
+    pub(super) fn ack_due(&mut self, i: usize, id: u32, next: u16) {
+        let c = &mut self.data.contacts[i];
+        c.carry_keys.retain(|k| k.id != id);
+        c.acks_due.retain(|&(d, ..)| d != id);
+        c.acks_due.push((id, next, crate::engine::now()));
+    }
+
     /// Our last `FileAck` for their document `id`; it stays due until the
     /// relay takes it (ADR-043, note of 2026-11-30).
-    fn final_ack(&mut self, key: Ed25519Key, id: u32, next: u16) {
+    pub(super) fn final_ack(&mut self, key: Ed25519Key, id: u32, next: u16) {
         if let Ok(client_id) = self.transmit(&key, Body::FileAck { id, next }) {
             self.acks_out.insert(client_id, (key, id));
         }
@@ -666,9 +719,7 @@ impl Engine {
         }
         let (next, whole) = (f.done, f.complete());
         if whole {
-            let c = &mut self.data.contacts[i];
-            c.acks_due.retain(|&(d, ..)| d != id);
-            c.acks_due.push((id, next, crate::engine::now()));
+            self.ack_due(i, id, next);
             self.final_ack(key, id, next);
         } else if next % ACK_EVERY == 0 {
             let _ = self.transmit(&key, Body::FileAck { id, next });
@@ -805,6 +856,7 @@ impl Engine {
                 && let Some(l) = m.file.as_mut().and_then(|f| f.large.as_mut())
             {
                 (l.stopped, l.held) = (true, false);
+                m.file.iter_mut().for_each(|f| f.carry = None);
                 changed = true;
             }
         }
@@ -825,7 +877,9 @@ fn stale(m: &Msg, t: u64) -> bool {
         true => l.held,
         false => !f.complete(),
     };
-    moving && t >= m.at + OFFER_TTL
+    // ADR-097 amendment 2: one that went into a file may still be carried.
+    let carried = f.carry.as_ref().map_or(0, |c| c.at + CARRY_TTL);
+    moving && t >= carried.max(m.at + OFFER_TTL)
 }
 
 #[cfg(test)]
@@ -849,6 +903,7 @@ mod tests {
                     wanted,
                     ..Default::default()
                 }),
+                carry: None,
             });
             m
         };
@@ -862,6 +917,16 @@ mod tests {
         assert!(!stale(&doc(true, 10, true, true), late - 1));
         assert!(!stale(&doc(true, 33, true, false), late));
         assert!(!stale(&doc(false, 33, true, true), late));
+        // In a file since: later than the offer alone.
+        let mut carried = doc(true, 0, false, true);
+        if let Some(f) = &mut carried.file {
+            f.carry = Some(data::CarryDoc {
+                at: late - 1,
+                ..Default::default()
+            });
+        }
+        assert!(!stale(&carried, late - 1 + CARRY_TTL - 1));
+        assert!(stale(&carried, late - 1 + CARRY_TTL));
     }
 }
 

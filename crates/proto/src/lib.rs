@@ -1509,7 +1509,6 @@ pub const LORA_LEVEL: u16 = 26;
 /// ADR-097: the level from which a contact takes `Carry`.
 pub const CARRY_LEVEL: u16 = 27;
 /// ADR-097, amendment 2: the level from which a contact takes `CarryFile`.
-// `UNDERSTANDS` stays below it until the engine reads documents from a file.
 pub const CARRY_FILES_LEVEL: u16 = 28;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
@@ -1671,8 +1670,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 22 = joining a group with a one-time code (ADR-078), 23 = a code
 /// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
 /// prove their key (ADR-084), 25 = nearby without the internet (ADR-091),
-/// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097).
-pub const UNDERSTANDS: u16 = CARRY_LEVEL;
+/// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097),
+/// 28 = documents with them (ADR-097, amendment 2).
+pub const UNDERSTANDS: u16 = CARRY_FILES_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;

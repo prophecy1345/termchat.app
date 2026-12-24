@@ -44,6 +44,9 @@ pub use radio::{LORA_TEXT, RadioView};
 #[path = "carry.rs"]
 mod carry;
 pub use carry::CarryRead;
+#[path = "carry_files.rs"]
+mod carry_files;
+pub use carry_files::{CarryArrived, CarryIn, CarryKeys, CarryNews, CarryOut, CarryStep};
 #[cfg(test)]
 #[path = "audit_tests.rs"]
 mod audit;
@@ -455,6 +458,8 @@ pub struct Engine {
     pub happened: Vec<Happened>,
     path: PathBuf,
     spooling: Weak<PathBuf>,
+    /// ADR-097 amendment 2: documents from a file are being written.
+    arriving: Weak<()>,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -1343,6 +1348,7 @@ impl Engine {
             leaving: None,
             gone: false,
             spooling: Weak::new(),
+            arriving: Weak::new(),
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
@@ -3379,6 +3385,7 @@ impl Engine {
                     .map(|f| f.id)
                 {
                     self.got(i, data::Seen::File(id));
+                    self.data.contacts[i].carry_keys.retain(|k| k.id != id);
                 }
                 self.happened.push(alert(false));
             }
@@ -3458,9 +3465,14 @@ impl Engine {
                 }
                 return self.persist();
             }
-            // ADR-025: a kind from a newer client; its `seq` counted. ADR-097
-            // amendment 2: nobody sends `CarryFile` before we say level 28.
-            Body::Unknown | Body::CarryFile { .. } => return self.persist(),
+            body @ Body::CarryFile { .. } => {
+                if !got.request && self.near_person(i) {
+                    self.carry_key_came(i, body);
+                }
+                return self.persist();
+            }
+            // ADR-025: a kind from a newer client; its `seq` counted.
+            Body::Unknown => return self.persist(),
             Body::Heartbeat { sent_at } => {
                 let saved = self.persist();
                 if saved
@@ -4945,7 +4957,8 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|f| f.held() && f.large.as_ref().is_none_or(|l| l.wanted))
         };
-        if c.messages.iter().any(busy) {
+        // ADR-097 amendment 2: those that wait for a file wait side by side.
+        if !self.carry_files_ready(i) && c.messages.iter().any(busy) {
             return Err("wait until the previous file is sent".into());
         }
         Ok(c)
@@ -4961,6 +4974,12 @@ impl Engine {
         proto::check_file_name(name).map_err(|_| "this file name cannot be sent")?;
         if bytes.is_empty() {
             return Err("the file is empty".into());
+        }
+        if self.carry_files_ready(i) {
+            let size = bytes.len() as u32;
+            let contact = self.spool_target(i, size)?;
+            let file = self.spool_file(contact, name, size, false)?.seal(bytes)?;
+            return self.queue_spooled(i, file);
         }
         let file = FileMsg::new(name, bytes.len() as u32, Some(bytes), None)?;
         self.queue_file(i, file)
@@ -5022,6 +5041,15 @@ impl Engine {
                     large::FASTER_BURST,
                 );
             }
+            if *self.tokens(fast) >= 1.0
+                && let Err(e) = self.leave_spool(i, m)
+            {
+                let msg = &mut self.data.contacts[i].messages[m];
+                msg.status = Status::Failed(e);
+                msg.file.iter_mut().for_each(|f| f.carry = None);
+                sent = true;
+                continue;
+            }
             while *self.tokens(fast) >= 1.0 {
                 let Some(f) = self.data.contacts[i].messages[m].file.as_mut() else {
                     break;
@@ -5048,7 +5076,7 @@ impl Engine {
                     Err(e) => msg.status = Status::Failed(e),
                 }
                 if let Some(f) = msg.file.as_mut() {
-                    f.data = None;
+                    (f.data, f.carry) = (None, None);
                 }
                 break;
             }
@@ -5075,7 +5103,7 @@ impl Engine {
         }
         msg.status = Status::Failed(why);
         for f in msg.file.iter_mut() {
-            f.data = None;
+            (f.data, f.carry) = (None, None);
             f.large
                 .iter_mut()
                 .for_each(|l| (l.held, l.stopped) = (false, true));
@@ -6825,6 +6853,7 @@ mod tests {
             picture: false,
             data: Some(vec![1; 16_000]),
             large: None,
+            carry: None,
         });
         let c = &mut e.data.contacts[i];
         c.messages = vec![
@@ -8429,6 +8458,7 @@ mod tests {
             picture: false,
             data: Some(vec![0; 16_000]),
             large: None,
+            carry: None,
         });
         e.data.contacts[1].messages.push(file);
 
@@ -8472,6 +8502,7 @@ mod tests {
             picture: false,
             data: Some(vec![0; 10]),
             large: None,
+            carry: None,
         };
         let msgs = &mut e.data.contacts[0].messages;
         msgs.push(Msg::outgoing_file(file(1, "first.pdf"), None));

@@ -4479,6 +4479,7 @@ mod tests {
                         id: 0,
                         large: None,
                         picture: false,
+                        carry: None,
                     });
                     m
                 },

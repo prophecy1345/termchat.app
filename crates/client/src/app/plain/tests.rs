@@ -118,6 +118,7 @@ async fn spoken_events_and_stable_numbers() {
         data: None,
         large: None,
         picture: true,
+        carry: None,
     });
     m.engine.data.contacts[i].messages.push(file);
     assert_eq!(

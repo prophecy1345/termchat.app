@@ -1704,6 +1704,10 @@ pub struct Contact {
     /// cleared history keeps them (ADR-043, note of 2026-11-30).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acks_due: Vec<(u32, u16, u64)>,
+    /// ADR-097 amendment 2: keys of their documents not read from a file yet,
+    /// oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carry_keys: Vec<CarryKey>,
     /// No sound or notification for its messages until then (Unix seconds,
     /// `u64::MAX` for always); unread still counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2235,6 +2239,43 @@ pub struct FileMsg {
     /// ADR-044: received, and it starts with an image signature.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picture: bool,
+    /// ADR-097 amendment 2: ours, for a contact it can reach in a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<CarryDoc>,
+}
+
+/// ADR-097 amendment 2: a document of ours that can go in a file.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CarryDoc {
+    /// The spool file of a small one until it starts over the relay; a large
+    /// one has its own (`Large`). Empty: its bytes are in `FileMsg::data`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub spool: String,
+    /// Made when it first goes into a file; the contact has its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<termchat_core::DocumentSession>,
+    /// When it last went into a file.
+    pub at: u64,
+}
+
+/// ADR-097 amendment 2: the key of a document of theirs that is to come in a
+/// file.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CarryKey {
+    pub id: u32,
+    pub name: String,
+    pub size: u32,
+    pub expires_in: Option<u32>,
+    /// Base64.
+    pub key: String,
+}
+
+impl Drop for CarryKey {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.key.zeroize();
+    }
 }
 
 /// ADR-043: where a document sent on request stands.
@@ -2276,6 +2317,7 @@ impl FileMsg {
             picture: false,
             data,
             large,
+            carry: None,
         })
     }
 
@@ -2293,7 +2335,17 @@ impl FileMsg {
 
     /// Its bytes are still on this device, in the state file or the spool.
     pub fn held(&self) -> bool {
-        self.data.is_some() || self.large.as_ref().is_some_and(|l| l.held)
+        self.data.is_some() || self.spool().is_some()
+    }
+
+    /// The spool file its bytes are in.
+    pub fn spool(&self) -> Option<&str> {
+        match &self.large {
+            Some(l) => l.held.then_some(&l.spool),
+            None => (self.carry.as_ref()).map(|c| &c.spool),
+        }
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
     }
 
     /// ADR-044: a received image that can be viewed now: whole and held.
@@ -2442,6 +2494,7 @@ impl Data {
             c.device_outbox.clear();
             // Which documents arrived and when (audit 2026-11-30e, finding 6).
             c.acks_due.clear();
+            c.carry_keys.clear();
             c.unreadable = 0;
             c.queue_lost_at = None;
             // ADR-091: this phone's keys, tags and envelopes.
@@ -2657,9 +2710,8 @@ impl Data {
         self.contacts
             .iter()
             .flat_map(|c| &c.messages)
-            .filter_map(|m| m.file.as_ref()?.large.as_ref())
-            .filter(|l| l.held)
-            .map(|l| l.spool.clone())
+            .filter_map(|m| m.file.as_ref()?.spool())
+            .map(String::from)
             .collect()
     }
 }
@@ -2754,6 +2806,7 @@ fn take_into(
         data: Some(data),
         large: None,
         picture: false,
+        carry: None,
     };
     let whole = file.complete();
     msgs.push(Msg {
@@ -2900,6 +2953,8 @@ impl Data {
             c.hidden.clear();
             c.draft.clear();
             c.later.clear();
+            // They name documents.
+            c.carry_keys.clear();
             // Waiting edits and copies are history too (audit 2026-12-20,
             // finding 2); what keeps the link working stays.
             c.outbox.retain(|b| !chat_content(b));
@@ -4409,6 +4464,13 @@ mod tests {
             messages: vec![said("direct secret")],
             draft: "draft secret".into(),
             acks_due: vec![(7, 3, 1_764_000_000)],
+            carry_keys: vec![CarryKey {
+                id: 7,
+                name: "secret.pdf".into(),
+                size: 1,
+                expires_in: None,
+                key: "secret".into(),
+            }],
             ..Default::default()
         });
         d.groups.push(Group {
@@ -4560,6 +4622,7 @@ mod tests {
             picture: false,
             data: Some(bytes),
             large: None,
+            carry: None,
         }
     }
 
@@ -4940,6 +5003,7 @@ mod tests {
                 picture: false,
                 data,
                 large: None,
+                carry: None,
             });
             m
         };
