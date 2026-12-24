@@ -3,6 +3,32 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.94.1
+
+Fixes from an audit of 0.94.0; the report is in
+`docs/security/review-2026-12-24.md`.
+
+- **Android:** an open message menu no longer passes to the message next to it
+  when a new one arrives, so it cannot delete the wrong one. A document is saved
+  also when you turn the phone while choosing where. When a group's last extra
+  channel is deleted, you can write in the group again.
+- **Sending:** if the disk replaced your saved data but did not confirm it, a
+  message is no longer shown as failed and then sent anyway.
+- **Messages carried by hand:** with LoRa on, the file holds everything that
+  waits, up to 200 messages. It stopped at 16 and did not say so.
+- **Connections:** a proxy that takes a connection and never answers is given up
+  after 45 seconds, and termchat.app tries again. One relay written with and
+  without a closing slash is one relay. A message to a contact's linked device
+  no longer waits for your next one after a lost connection.
+- **Documents:** one that starts over no longer counts twice against the limit
+  of unsaved files. With `termchat daemon` running, `termchat send-file` keeps
+  to 1 MiB, as without it.
+- **AI contacts:** when you delete a question, its answer no longer goes to the
+  provider as part of the one before. Nothing is sent that could not be saved,
+  and a failed add leaves no double.
+- **Terminal and desktop:** jumping to a pinned message outside a thread keeps
+  the thread's draft; a search result in Notes is shown even if a filter hid it.
+
 ## 0.94.0
 
 - **Messages carried by hand** (ADR-097). When neither of you has a network, your

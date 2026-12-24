@@ -1,0 +1,1 @@
+Fixes. An open message menu no longer passes to the message next to it when a new one arrives. A document is saved also when you turn the phone while choosing where. When a group's last extra channel is deleted, you can write in the group again. A connection that hangs is tried again after 45 seconds. Messages to linked devices no longer get stuck after a lost connection.
