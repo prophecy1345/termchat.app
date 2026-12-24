@@ -1374,6 +1374,14 @@ async fn commands_go_through_a_running_daemon() {
     let (code, out, _) = text(&termchat(&mut phone, &home, &["contacts"]).await);
     assert_eq!(code, Some(0));
     assert!(out.contains("\tok"), "{out}");
+    // Audit 2026-12-24, finding 7: the limit holds with a daemon, too, asked
+    // by the command or by anything else on the socket.
+    let big = dir.join("big.bin");
+    std::fs::write(&big, vec![1u8; (1 << 20) + 1]).unwrap();
+    let send = ["send-file", "alice", big.to_str().unwrap()];
+    let (code, _, err) = text(&termchat(&mut phone, &home, &send).await);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("up to 1 MiB"), "{err}");
     let (code, _, _) = text(&termchat(&mut phone, &home, &["send", "nobody", "hi"]).await);
     assert_eq!(code, Some(3));
 

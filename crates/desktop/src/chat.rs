@@ -2134,9 +2134,13 @@ impl Chat {
                 else {
                     return false;
                 };
-                let msgs = &self.engine.data.contacts[i].messages;
-                if hit_row(msgs, &hit.key, hit.row).is_none() {
+                let c = &self.engine.data.contacts[i];
+                let Some(row) = hit_row(&c.messages, &hit.key, hit.row) else {
                     return false;
+                };
+                // As in the terminal: a filter that hides the hit goes.
+                if c.notes && !note_shown(&c.messages[row], &self.note_filter) {
+                    self.note_filter = NoteFilter::All;
                 }
                 self.select(key);
                 self.jump_to_message(hit.key, false);
@@ -4314,6 +4318,35 @@ mod tests {
         chat.engine.data.groups[0].messages.remove(0);
         chat.refresh_threads(false);
         assert!(chat.threads.as_ref().is_some_and(|t| t.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-24, finding 16.
+    #[test]
+    fn a_note_hit_resets_only_a_filter_that_hides_it() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        let notes = engine.notes().unwrap();
+        engine.send(notes, "plain needle").unwrap();
+        engine.send(notes, "thread https://example.org").unwrap();
+        let plain = engine.search_all("needle", 50).remove(0);
+        let link = engine.search_all("thread", 50).remove(0);
+        let mut chat = Chat::new(engine);
+        chat.note_filter = NoteFilter::Links;
+        assert!(chat.open_search_hit(&link));
+        assert_eq!(chat.note_filter, NoteFilter::Links);
+        assert!(chat.open_search_hit(&plain));
+        assert_eq!(chat.note_filter, NoteFilter::All);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

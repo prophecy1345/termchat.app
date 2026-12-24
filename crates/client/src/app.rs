@@ -1170,7 +1170,10 @@ impl Main {
         if in_thread {
             self.open_thread(at);
         } else {
-            self.thread = None;
+            // Its text and its answer mode stay with it (audit 2026-12-24, 6).
+            if self.thread.is_some() {
+                self.close_thread();
+            }
             self.picked = Some(at);
         }
     }
@@ -5571,6 +5574,43 @@ mod tests {
         main.on_key(y, true, &mut Settings::default());
         assert_eq!(main.status, "");
         assert_eq!(main.engine.data.groups[0].messages.len(), before - 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-24, finding 6.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pin_outside_the_thread_leaves_its_text_there() {
+        let dir = std::env::temp_dir().join(format!("termchat-pin-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        main.selected = main.engine.data.people();
+        assert!(main.engine.send_group(0, "root").is_ok());
+        assert!(main.engine.reply_group(0, 0, "answer").is_ok());
+        assert!(main.engine.send_group(0, "pin").is_ok());
+        assert!(main.engine.pin_group_message(0, 2).is_ok());
+        main.absorb();
+        main.popup = None;
+        main.input.insert("group draft");
+        main.open_thread(0);
+        main.input.insert("thread draft");
+        main.jump_to_pin();
+        assert_eq!(main.picked, Some(2));
+        assert!(matches!(main.compose, Compose::New));
+        assert_eq!(*main.input.take(), "group draft");
+        main.open_thread(0);
+        assert_eq!(*main.input.take(), "thread draft");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

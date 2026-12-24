@@ -373,6 +373,7 @@ fn handle(
                                 data,
                             )
                             .map_err(|_| Fail(2, "the file data is not base64".into()))?;
+                            super::fits(&bytes)?;
                             e.send_file(i, &s("name").unwrap_or_default(), bytes)
                         }
                     };
@@ -787,6 +788,7 @@ fn request(a: &Args) -> Result<Value, Fail> {
             // The command reads the file as its own user; the daemon opens no paths.
             let (name, bytes) =
                 data::read_document(&data::expand(file)).map_err(|why| Fail(1, why))?;
+            super::fits(&bytes)?;
             let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
             json!({ "cmd": "send_file", "to": to, "name": name, "data": data, "timeout": timeout })
         }
