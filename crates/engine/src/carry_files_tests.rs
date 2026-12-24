@@ -440,11 +440,19 @@ async fn a_file_takes_over_from_the_relay() {
         e[1].download_file(at[1], row).unwrap();
         pump(&mut e, |e| done(&e[1], "large") > 5).await;
         send(&mut e[0], 1).unwrap();
-        pump(&mut e, |e| done(&e[1], "small") > 1).await;
+        pump(&mut e, |e| done(&e[0], "small") > 1).await;
+        // The sender stands still: on a slow machine it would hand over all
+        // of it before the reader has two pieces.
+        pump(&mut e[1..], |e| done(&e[0], "small") > 1).await;
         net.off();
+        pump(&mut e[1..], offline).await;
         pump(&mut e, offline).await;
         for x in &e {
-            assert!(files(x).iter().all(|f| f.done > 0 && !f.complete()));
+            let half: Vec<_> = files(x).iter().map(|f| (f.done, f.parts())).collect();
+            assert!(
+                half.iter().all(|&(n, of)| 0 < n && usize::from(n) < of),
+                "{half:?}"
+            );
         }
 
         let (_, brought) = e[0].carry_write(&b).unwrap();
