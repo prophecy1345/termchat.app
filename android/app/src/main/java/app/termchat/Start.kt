@@ -167,7 +167,7 @@ fun Start(m: Model) {
                             ?: throw IOException("cannot read backup")
                         // Streamed with a cap: a large stray file must not fill memory
                         // (audit 2026-12-07, finding 10). Backups hold no conversations.
-                        input.use { i -> tmp.outputStream().use { o -> copyCapped(i, o, MAX_BACKUP) } }
+                        input.use { i -> tmp.outputStream().use { o -> copyCapped(i, o, MAX_BACKUP, "termchat.app backup") } }
                         val opened = m.idAt(Uri.fromFile(tmp))
                         restoredId = opened
                         val restored = restore(m.dir, tmp.absolutePath, pw, m, m.stateWrapper)
@@ -222,14 +222,14 @@ fun Start(m: Model) {
 /** A backup holds keys and contacts, never conversations: far below this. */
 private const val MAX_BACKUP = 64L shl 20
 
-private fun copyCapped(input: java.io.InputStream, output: java.io.OutputStream, cap: Long) {
+internal fun copyCapped(input: java.io.InputStream, output: java.io.OutputStream, cap: Long, what: String) {
     val buf = ByteArray(1 shl 16)
     var total = 0L
     while (true) {
         val n = input.read(buf)
         if (n < 0) return
         total += n
-        if (total > cap) throw IOException("not a termchat.app backup: too large")
+        if (total > cap) throw IOException("not a $what: too large")
         output.write(buf, 0, n)
     }
 }

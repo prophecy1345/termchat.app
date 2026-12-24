@@ -26,6 +26,7 @@ pub(super) struct Carry {
 }
 
 /// What came of opening a file; the text is for the person.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CarryRead {
     Done(String),
@@ -117,6 +118,7 @@ impl Engine {
     }
 
     /// `carry_out` in memory: a name for the file and its bytes.
+    #[cfg(test)]
     pub fn carry_write(&mut self, key: &Ed25519Key) -> Result<(String, Vec<u8>), String> {
         let out = self.carry_out(key)?;
         let (name, mut bytes) = (out.name.clone(), Vec::new());
@@ -126,6 +128,7 @@ impl Engine {
 
     /// Reads a file someone brought. `anyway`: also past earlier messages
     /// that have not come.
+    #[cfg(test)]
     pub fn carry_read(&mut self, file: &[u8], anyway: bool) -> Result<CarryRead, String> {
         self.carry_opens()?;
         let file = CarryIn::start(file)?;

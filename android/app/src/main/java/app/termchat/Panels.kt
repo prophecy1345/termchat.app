@@ -601,7 +601,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         ) { if (m.nearbyOn) m.nearbyOn(false) else askNearby = true }
         MenuRow(
             "Carry messages by hand: ${if (m.carryOn) "on" else "off"}",
-            "Messages to a contact in a file, on a USB stick, when there is no network at all. Texts only, no groups.",
+            "Messages and documents to a contact in a file, on a USB stick, when there is no network at all. Not for groups.",
         ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
     }

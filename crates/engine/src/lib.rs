@@ -25,8 +25,8 @@ pub mod ssh;
 pub mod themes;
 
 pub use engine::{
-    CarryRead, DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked,
-    clean, device_state_lost,
+    DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked, clean,
+    device_state_lost,
 };
 pub use nearby::Bind as BindSocket;
 pub use relay::*;

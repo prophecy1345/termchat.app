@@ -6,13 +6,42 @@ use std::fs::File;
 use std::path::Path;
 use std::thread::JoinHandle;
 
-use super::carry_files::{CarryArrived, CarryIn, CarryNews, CarryStep};
+use super::carry_files::{CarryArrived, CarryIn, CarryNews, CarryOut, CarryStep};
 use super::*;
 
 pub(super) enum Work {
     /// What to say at the end.
     Saving(JoinHandle<Result<String, String>>),
     Reading(CarryNews, JoinHandle<CarryArrived>),
+}
+
+impl CarryOut {
+    /// Writes a new file at `path`, for its owner alone; none stays there if
+    /// that fails.
+    pub fn save_at(self, path: &Path) -> Result<(), String> {
+        let file = data::open_new(path).map_err(|e| format!("cannot save: {e}"))?;
+        self.save(path, file)
+    }
+
+    fn save(self, path: &Path, mut file: File) -> Result<(), String> {
+        let written = (self.write(&mut file))
+            .and_then(|()| file.sync_all().map_err(|e| format!("cannot save: {e}")));
+        if written.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        written
+    }
+}
+
+impl CarryIn<File> {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        // Before it is opened: a pipe would wait for a writer.
+        let meta = std::fs::metadata(path).map_err(data::unreadable)?;
+        if !meta.is_file() {
+            return Err("pick a file, not a folder".into());
+        }
+        Self::start(File::open(path).map_err(data::unreadable)?)
+    }
 }
 
 impl Engine {
@@ -29,16 +58,11 @@ impl Engine {
     pub fn carry_save(&mut self, key: &Ed25519Key, dir: &Path) -> Result<(), String> {
         self.carry_free()?;
         let out = self.carry_out(key)?;
-        let (path, mut file) =
+        let (path, file) =
             data::create_new(dir, &out.name).map_err(|e| format!("cannot save: {e}"))?;
         let left = out.left.as_ref().map(|l| format!("{l}\n"));
         let work = move || {
-            let written = (out.write(&mut file))
-                .and_then(|()| file.sync_all().map_err(|e| format!("cannot save: {e}")));
-            if let Err(e) = written {
-                let _ = std::fs::remove_file(&path);
-                return Err(e);
-            }
+            out.save(&path, file)?;
             Ok(format!(
                 "Saved to {}.\n{}What is in it counts as waiting until the contact confirms it.",
                 path.display(),
@@ -51,15 +75,11 @@ impl Engine {
     }
 
     /// Opens a file someone brought. `Some`: nothing was read yet, as with
-    /// `CarryRead::Gap`; ask, and call again with `anyway`.
+    /// `CarryStep::Gap`; ask, and call again with `anyway`.
     pub fn carry_open(&mut self, path: &Path, anyway: bool) -> Result<Option<String>, String> {
         self.carry_free()?;
         self.carry_opens()?;
-        // Before it is opened: a pipe would wait for a writer.
-        if !std::fs::metadata(path).map_err(data::unreadable)?.is_file() {
-            return Err("pick a file, not a folder".into());
-        }
-        let file = CarryIn::start(File::open(path).map_err(data::unreadable)?)?;
+        let file = CarryIn::open(path)?;
         let news = match self.carry_messages(&file, anyway)? {
             CarryStep::Gap(why) => return Ok(Some(why)),
             CarryStep::Read(news) => news,

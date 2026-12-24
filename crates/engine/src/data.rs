@@ -2863,7 +2863,7 @@ pub fn save_new_at(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_new(path, open_new(path)?, bytes)
 }
 
-fn open_new(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn open_new(path: &Path) -> io::Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]

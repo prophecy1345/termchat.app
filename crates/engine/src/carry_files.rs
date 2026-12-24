@@ -311,7 +311,8 @@ pub struct CarryNews {
 /// What came of a file's messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CarryStep {
-    /// As `CarryRead::Gap`: nothing was read, the documents neither.
+    /// Nothing was read yet, the documents neither: earlier messages may
+    /// still be on the relay. Ask, with waiting as the default.
     Gap(String),
     Read(CarryNews),
 }

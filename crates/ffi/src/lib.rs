@@ -12,7 +12,8 @@ use termchat_engine::ai::Preset as EngineAiPreset;
 use termchat_engine::data::{Contact, Forward, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
 // Audit 2026-12-14 #8: passwords and secrets from the app are wiped here once used.
-use termchat_engine::{CarryRead, Engine, Happened, Unlocked};
+use termchat_engine::engine::{CarryIn, CarryStep};
+use termchat_engine::{Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -589,11 +590,13 @@ pub enum Place {
     Group { index: u32 },
 }
 
-/// ADR-097: messages for one contact, for the app to write where the person chose.
+/// ADR-097: a file for one contact, for the app to copy where the person chose.
 #[derive(uniffi::Record)]
 pub struct CarriedFile {
+    /// A name to offer, which tells nothing.
     pub name: String,
-    pub data: Vec<u8>,
+    /// Documents that are not in it, for the person.
+    pub left: Option<String>,
 }
 
 /// ADR-097: what came of opening a file; the text is for the person.
@@ -2292,23 +2295,42 @@ impl Account {
         self.lock().set_carry(on);
     }
 
-    /// ADR-097: everything this contact has not confirmed.
-    pub fn carry_write(&self, index: u32, fingerprint: String) -> Result<CarriedFile> {
-        self.with_contact(index, &fingerprint, |e, i| {
+    /// ADR-097: everything this contact has not confirmed, into a new file
+    /// at `path`, which holds only ciphertext. The engine is free meanwhile.
+    pub fn carry_write(
+        &self,
+        index: u32,
+        fingerprint: String,
+        path: String,
+    ) -> Result<CarriedFile> {
+        let mut out = self.with_contact(index, &fingerprint, |e, i| {
             let key = e.data.contacts[i].key;
-            let (name, data) = e.carry_write(&key)?;
-            Ok(CarriedFile { name, data })
-        })
+            e.carry_out(&key)
+        })?;
+        let file = CarriedFile {
+            name: out.name.clone(),
+            left: out.left.take(),
+        };
+        out.save_at(Path::new(&path))?;
+        Ok(file)
     }
 
-    /// ADR-097: a file a contact brought. `anyway`: after a `Gap`, when the
-    /// person chose not to wait.
-    pub fn carry_read(&self, file: Vec<u8>, anyway: bool) -> Result<CarryOutcome> {
+    /// ADR-097: a file a contact brought, at `path`. `anyway`: after a `Gap`,
+    /// when the person chose not to wait. The engine is free while the
+    /// documents are read.
+    pub fn carry_read(&self, path: String, anyway: bool) -> Result<CarryOutcome> {
         let _rt = runtime().enter();
-        Ok(match self.lock().carry_read(&file, anyway)? {
-            CarryRead::Done(says) => CarryOutcome::Done { says },
-            CarryRead::Gap(why) => CarryOutcome::Gap { why },
-        })
+        self.lock().carry_opens()?;
+        let file = CarryIn::open(Path::new(&path))?;
+        let step = self.lock().carry_messages(&file, anyway)?;
+        let news = match step {
+            CarryStep::Gap(why) => return Ok(CarryOutcome::Gap { why }),
+            CarryStep::Read(news) => news,
+        };
+        let keys = self.lock().carry_keys();
+        let arrived = file.documents(keys);
+        let says = self.lock().carry_take(news, arrived)?;
+        Ok(CarryOutcome::Done { says })
     }
 
     /// ADR-068: statuses, off by default. Off clears ours for everyone it
@@ -4635,7 +4657,9 @@ mod tests {
             "no reader yet, no push instance"
         );
         // ADR-097: off until the app turns it on; then a stray file is refused.
-        let read = || a.carry_read(b"not ours".to_vec(), false).err();
+        let stray = Path::new(&dir).join("stray");
+        std::fs::write(&stray, "not ours").unwrap();
+        let read = || a.carry_read(stray.display().to_string(), false).err();
         let off = read().unwrap().to_string();
         a.set_carry(true);
         assert!(off.contains("off in the settings"));

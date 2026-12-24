@@ -1330,44 +1330,67 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
     )
 }
 
+/** ADR-097: envelopes, 64 MiB of documents and what encryption adds. */
+private const val MAX_CARRIED = 80L shl 20
+
 /** ADR-097: what waits for this contact, into a file. No "share": another app would learn who writes to whom. */
 @Composable
 private fun CarrySave(m: Model, c: ContactView, done: () -> Unit) {
     val a = m.account ?: return done()
     val context = LocalContext.current
     var error by remember { mutableStateOf("") }
-    var file by remember { mutableStateOf<ByteArray?>(null) }
+    var left by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { if (!m.busy) m.carried.delete() } }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val bytes = file
-        file = null
-        uri ?: return@rememberLauncherForActivityResult
-        m.slow({ writeDocument(context, uri, bytes ?: error("Nothing was saved. Try again.")).getOrThrow() }) { r ->
-            r.onSuccess { m.note = "Saved. The messages count as waiting until ${c.name} confirms them."; done() }
-                .onFailure { error = it.message ?: "$it" }
+        if (uri == null) {
+            m.carried.delete()
+            return@rememberLauncherForActivityResult
+        }
+        m.slow({
+            try {
+                if (!m.carried.exists()) error("Nothing was saved. Try again.")
+                context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> m.carried.inputStream().use { it.copyTo(o, 1 shl 16) } }
+            } catch (e: Exception) {
+                // No part of a file stays behind.
+                runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                throw e
+            } finally {
+                m.carried.delete()
+            }
+        }) { r ->
+            r.onSuccess {
+                if (m.account === a) m.notice = listOfNotNull("Saved.", left, "What is in it counts as waiting until ${c.name} confirms it.").joinToString("\n")
+                done()
+            }.onFailure { error = it.message ?: "$it" }
             m.changed()
         }
     }
     AlertDialog(
-        onDismissRequest = done,
+        onDismissRequest = { if (!m.busy) done() },
         containerColor = Tc.surface,
         shape = corner,
         title = { Text("Save messages to a file", style = Tc.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Everything this contact has not confirmed, end-to-end encrypted. Carry the file to them: only they can open it. If it is lost, save a new one: it has everything again.", style = Tc.mono)
+                Text("Messages and documents this contact has not confirmed, end-to-end encrypted. Carry the file to them: only they can open it. If it is lost, save a new one: it has everything again.", style = Tc.mono)
+                if (m.busy) Text("Saving the file…", style = Tc.small.copy(color = Tc.dim))
                 if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
             }
         },
         confirmButton = {
             Flat("Choose where", enabled = !m.busy, color = Tc.lime) {
-                m.slow({ a.carryWrite(c.index, c.fingerprint) }) { r ->
-                    r.onSuccess { error = ""; file = it.data; save.launch(it.name) }
+                error = ""
+                m.slow({
+                    m.carried.delete()
+                    a.carryWrite(c.index, c.fingerprint, m.carried.path)
+                }) { r ->
+                    r.onSuccess { left = it.left; save.launch(it.name) }
                         .onFailure { error = it.message ?: "$it" }
                     m.changed()
                 }
             }
         },
-        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = done) },
+        dismissButton = { Flat("Cancel", enabled = !m.busy, color = Tc.dim, onClick = done) },
     )
 }
 
@@ -1377,42 +1400,52 @@ private fun CarryOpen(m: Model, done: () -> Unit) {
     val a = m.account ?: return done()
     val context = LocalContext.current
     var error by remember { mutableStateOf("") }
-    var gap by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
-    fun read(anyway: Boolean, file: () -> ByteArray) = m.slow({
-        val bytes = file()
-        bytes to a.carryRead(bytes, anyway)
+    var gap by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { if (!m.busy) m.carried.delete() } }
+    fun read(anyway: Boolean, fetch: () -> Unit) = m.slow({
+        fetch()
+        a.carryRead(m.carried.path, anyway)
     }) { r ->
-        r.onSuccess { (bytes, outcome) ->
-            when (outcome) {
-                is CarryOutcome.Done -> { m.note = outcome.says; done() }
-                is CarryOutcome.Gap -> gap = outcome.why to bytes
-            }
-        }.onFailure { gap = null; error = it.message ?: "$it" }
+        val outcome = r.getOrNull()
+        gap = (outcome as? CarryOutcome.Gap)?.why
+        // Kept only while the question is open.
+        if (gap == null || m.account !== a) m.carried.delete()
+        if (outcome is CarryOutcome.Done) {
+            if (m.account === a) m.notice = outcome.says
+            done()
+        }
+        r.onFailure { error = it.message ?: "$it" }
         m.changed()
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        read(false) { readDocument(context, uri).second }
+        read(false) {
+            m.carried.delete()
+            context.contentResolver.openInputStream(uri)!!.use { i ->
+                m.carried.outputStream().use { o -> copyCapped(i, o, MAX_CARRIED, "file with messages") }
+            }
+        }
     }
     val asked = gap
     AlertDialog(
-        onDismissRequest = done,
+        onDismissRequest = { if (!m.busy) done() },
         containerColor = Tc.surface,
         shape = corner,
         title = { Text(if (asked == null) "Open a file with messages" else "Messages are missing", style = Tc.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(asked?.first ?: "A file a contact saved for you, from the stick they gave you. Opening it twice does no harm. The file stays where it is.", style = Tc.mono)
+                Text(asked ?: "A file a contact saved for you, from the stick they gave you. Documents in it wait in the chat for you to save them. Opening it twice does no harm. The file stays where it is.", style = Tc.mono)
+                if (m.busy) Text("Reading the file…", style = Tc.small.copy(color = Tc.dim))
                 if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
             }
         },
         confirmButton = {
             if (asked == null) Flat("Choose file", enabled = !m.busy, color = Tc.lime) { error = ""; pick.launch(arrayOf("*/*")) }
-            else Flat("Wait", color = Tc.lime, onClick = done)
+            else Flat("Wait", enabled = !m.busy, color = Tc.lime, onClick = done)
         },
         dismissButton = {
-            if (asked == null) Flat("Cancel", color = Tc.dim, onClick = done)
-            else Flat("Open anyway", enabled = !m.busy, color = Tc.dim) { read(true) { asked.second } }
+            if (asked == null) Flat("Cancel", enabled = !m.busy, color = Tc.dim, onClick = done)
+            else Flat("Open anyway", enabled = !m.busy, color = Tc.dim) { read(true) {} }
         },
     )
 }

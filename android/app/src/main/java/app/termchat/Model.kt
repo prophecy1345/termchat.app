@@ -58,7 +58,14 @@ class Model(private val context: Context) : Listener {
     val stateWrapper = StateKeyStore(context.applicationContext)
     /** ADR-083: lets a restart reopen an account open in "stay connected". */
     val resume = ResumeStore(context.applicationContext, java.io.File(context.filesDir, "resume"))
+    /** ADR-097: a file carried by hand on its way to or from where the person keeps it; only ciphertext. */
+    val carried get() = java.io.File(context.cacheDir, "carried") // a wipe takes the folder: asked for anew
     private val main = Handler(Looper.getMainLooper())
+
+    init {
+        // One an app killed meanwhile left behind.
+        carried.delete()
+    }
 
     var account by mutableStateOf<Account?>(null)
         private set
