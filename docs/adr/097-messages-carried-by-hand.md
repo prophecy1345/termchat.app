@@ -147,7 +147,7 @@ Tests: 15, 16, 17 and 230 messages go by file and the radio carries on after it;
 
 ## Amendment 2 (2026-12-24): documents in the file
 
-Status: **accepted** 2026-12-24 (owner: all four questions as proposed; question 4 changed later the same day). The second slice named in "What changes".
+Status: **accepted and implemented** 2026-12-24, for 0.95.0 (owner: all four questions as proposed; question 4 changed later the same day). Review: [2026-12-24b](../security/review-2026-12-24b.md). The second slice named in "What changes".
 
 ### Context
 

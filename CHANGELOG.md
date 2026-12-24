@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.95.0
+
+- **Documents carried by hand** (ADR-097). The file you carry to a contact on a
+  USB stick now takes documents along with the messages: up to 25 MiB each, up
+  to 32 of them and 64 MiB in one file. What does not fit waits for the next
+  file, and the app says so. Both of you need 0.95.0; to a contact with 0.94 the
+  file has the messages, and the documents wait for the relay.
+- They arrive in the chat, where the contact saves or discards them as usual.
+  Nothing opens by itself. One that was partly sent over the relay goes into the
+  file whole and arrives once.
+- With the setting on, one document no longer has to wait for the one before.
+- Whoever finds the file also sees how many documents are in it and about how
+  large each is, and can tell two files with the same document. Names, types and
+  contents stay hidden. https://termchat.app/docs/settings/#messages-carried-by-hand
+
 ## 0.94.1
 
 Fixes from an audit of 0.94.0; the report is in

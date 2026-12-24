@@ -3267,8 +3267,8 @@ impl Chat {
                             hint(
                                 ui,
                                 p,
-                                "Messages to a contact in a file, on a USB stick, when there is no network at all. \
-                                 Texts only, no groups.",
+                                "Messages and documents to a contact in a file, on a USB stick, when there is no \
+                                 network at all. Not for groups.",
                             );
                         }
                         section(ui, p, "Devices");

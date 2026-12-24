@@ -372,10 +372,16 @@ that shows when someone was active, for as long as Prometheus keeps it.
   be lost, seized or copied. Whoever has it sees that it is from termchat.app,
   how many messages are in it and about how long they are, when it was written,
   and which files belong to one stretch of a conversation; not the text, the
-  names or the keys. Whoever takes the stick from a person knows who carried
+  names or the keys. Of documents they see how many there are and how large
+  each is, to within 64 KB and more closely for small ones; two files with the
+  same document can be tied together by its bytes. Names, types and contents of
+  documents stay hidden. Whoever takes the stick from a person knows who carried
   it. The carrier can destroy, hold back or repeat a file, not read, forge or
   confirm anything. Until the contact has read those messages, their unlocked
-  device can still open a copy of the file; afterwards the keys are gone. A
+  device can still open a copy of the file; afterwards the keys are gone. The
+  key of a document stays on both devices, in the encrypted state, until the
+  document has arrived whole. If it never does, its name stays there too, also
+  for a disappearing one. A
   deleted file can often be recovered from a stick, and a wipe does not reach
   it. The plain settings file says whether this is on. The relay learns nothing
   of a message confirmed by a file.

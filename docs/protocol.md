@@ -275,11 +275,15 @@ one file, oldest first. The engine makes and reads the bytes; the app reads and
 writes the file. Integers little-endian:
 
 ```
-"termchat-pack", version: u8 = 1, count: u16, then count × (length: u32, Envelope)
+"termchat-pack", version: u8, count: u16, then count × (length: u32, Envelope)
+version 2 goes on: files: u8, then files × (pieces: u16, pieces × (length: u32, Megolm message))
 ```
 
-- 1 to 256 envelopes and at most 1 MiB, nothing after the last one. A file is
-  read whole or not at all.
+- Version 1 has no documents: 1 to 256 envelopes, nothing after the last one.
+  Version 2 has 1 to 32 documents and 0 to 256 envelopes, and goes only to a
+  contact at level 28. The envelopes take at most 1 MiB together, the documents
+  64 MiB. Every length is checked before memory is taken for it. The envelopes
+  are read whole or not at all; each document stands for itself.
 - Only `olm_type` 1: the first messages of a session carry the sender's key.
   Older ones of that kind are left out; if the newest is one, no file is made.
 - The file names nobody. Its own name is random: 8 hex digits and `.pack`.
@@ -293,6 +297,27 @@ writes the file. Integers little-endian:
   missing, the person is asked before anything is read: they may still be on
   the relay, and Olm keeps few skipped keys.
 - Repeats are dropped by digest; the last 1024 are remembered.
+
+Documents (amendment 2) go one to one between primary devices, up to 25 MiB each:
+
+- Each has a Megolm session of its own (version 1, as for groups), used for
+  nothing else. Its key goes over Olm in `CarryFile` (level 28, section 7),
+  once. So a document costs the Olm session one message, whatever its size.
+- A piece holds 64,000 bytes, the last one the rest, padded like a part of a
+  large document (section 7). Its number is its Megolm index, from 0. The reader
+  refuses a piece that is out of place or whose length does not fit `size`, and
+  the document with it.
+- Every file encrypts the same bytes from the start of the session again, so one
+  key never covers two contents, and two files with one document hold the same
+  bytes for it.
+- The reader tries the keys it has whose number of pieces fits, at most 64 a
+  contact. A document no key opens is skipped.
+- Whole and saved, it is confirmed with `FileAck`, `next` being the number of
+  pieces, by any path. Then the sender drops its copy and the session. A key
+  that arrived confirms nothing. (A document of up to 1 MiB is also dropped once
+  its last part was handed to the relay, as always.)
+- A document partly sent over the relay goes into the file whole. The reader
+  knows it by `id` and keeps one copy.
 
 ## 6. Envelope
 
@@ -356,6 +381,12 @@ what they read (section 5).
 `Carry { have: Vec<NearHave> }` (ADR-097, `Understands` level 27) goes one to
 one between primary devices: what the sender read, for a file carried by hand
 (section 5).
+
+`CarryFile { id: u32, name, size: u32, expires_in: Option<u32>, key }` (ADR-097
+amendment 2, `Understands` level 28) goes the same way: a document of `size`
+bytes, at most 25 MiB, that comes in such a file, and the key of its Megolm session
+(section 5). `name` follows the rules of `File` below, `id` is the one the
+document has over the relay.
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
