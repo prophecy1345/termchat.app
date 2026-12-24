@@ -474,6 +474,19 @@ pub fn split_answer(text: &str) -> Vec<String> {
     parts
 }
 
+/// The answers to the questions `gone` names leave the memory with them, or
+/// they would read as answers to the question before (audit 2026-12-24, 15).
+pub(crate) fn forget_answers(messages: &mut [Msg], gone: impl Fn(usize, &Msg) -> bool) {
+    let mut orphan = false;
+    for (n, m) in messages.iter_mut().enumerate() {
+        if m.mine {
+            orphan = gone(n, m);
+        } else if orphan {
+            m.ai_before_clear = true;
+        }
+    }
+}
+
 pub fn memory_messages(messages: &[Msg]) -> Vec<(bool, String)> {
     let mut pairs: Vec<Vec<(bool, String)>> = Vec::new();
     let mut answers: Vec<String> = Vec::new();

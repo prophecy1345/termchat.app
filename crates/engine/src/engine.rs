@@ -3903,6 +3903,11 @@ impl Engine {
         }
         for c in &mut self.data.contacts {
             let before = c.messages.len();
+            if c.ai {
+                crate::ai::forget_answers(&mut c.messages, |_, m| {
+                    m.expires_at.is_some_and(|e| e <= t)
+                });
+            }
             c.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
             changed |= c.messages.len() != before;
         }
@@ -4677,6 +4682,9 @@ impl Engine {
     pub fn delete_here(&mut self, i: usize, rows: &[usize]) -> Result<usize, String> {
         let c = self.data.contacts.get_mut(i).ok_or("no such chat")?;
         let was = c.clone();
+        if c.ai {
+            crate::ai::forget_answers(&mut c.messages, |n, m| rows.contains(&n) && !on_its_way(m));
+        }
         let n = drop_rows(&mut c.messages, rows);
         self.save_or_restore(i, was)?;
         Ok(n)

@@ -161,6 +161,9 @@ impl Engine {
             key: None,
         });
         if !self.persist() {
+            // Or a second try would make two (audit 2026-12-24, finding 12).
+            self.data.contacts.retain(|c| c.key != key);
+            self.data.ai_contacts.retain(|c| c.contact != key);
             return Err(AI_SAVE_FAILED.into());
         }
         Ok(index)
@@ -502,8 +505,14 @@ impl Engine {
             once: None,
             ..Default::default()
         });
+        // Not saved means not sent; the file stays ready for another try
+        // (audit 2026-12-24, finding 13).
+        if !self.persist() {
+            self.data.contacts[i].messages.retain(|m| m.id != Some(id));
+            self.ai_pending.insert(token, (key, payload));
+            return Err(AI_SAVE_FAILED.into());
+        }
         self.ai_payloads.insert(id, payload);
-        self.persist();
         self.deliver(i);
         Ok(())
     }
@@ -634,12 +643,16 @@ impl Engine {
         } else {
             AiDial::Direct
         };
+        // Nothing goes to the provider that a restart would not know of.
+        self.data.contacts[i].messages[row].status = Status::Sending(0);
+        if !self.persist() {
+            self.data.contacts[i].messages[row].status = Status::Failed(AI_SAVE_FAILED.into());
+            return;
+        }
         let generation = self.next_ai_generation(key);
         self.ai_in_flight.insert(key, id);
         let cancel = Arc::new(AiCancel::default());
         self.ai_cancel.insert(key, cancel.clone());
-        self.data.contacts[i].messages[row].status = Status::Sending(0);
-        self.persist();
         let tx = self.ai_results_tx.clone();
         std::thread::spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
@@ -704,6 +717,8 @@ impl Engine {
                         answer.text = text;
                         answer.at = now();
                         answer.status = Status::Received;
+                        // Its question is gone: no part of what goes next.
+                        answer.ai_before_clear = row.is_none();
                         messages.insert(at, answer);
                         at += 1;
                     }
@@ -1118,6 +1133,84 @@ mod tests {
         assert!(file.picture);
         assert!(file.complete());
         assert!(file.data.is_none());
+        cleanup(dir);
+    }
+
+    /// Audit 2026-12-24, finding 13.
+    #[tokio::test]
+    async fn nothing_goes_to_the_provider_unsaved() {
+        let (mut e, dir) = offline("ai-unsaved");
+        let (port, rx, thread) = server_once(None);
+        let index = e
+            .add_ai(&format!("http://127.0.0.1:{port}/v1"), "model")
+            .unwrap();
+        let preview = e
+            .prepare_ai_file(index, "error.log", b"first".to_vec())
+            .unwrap();
+        e.broken_disk = true;
+        assert!(e.send_ai_file(index, preview.token, "").is_err());
+        assert!(e.data.contacts[index].messages.is_empty());
+        // Saved while it waited, but not when its turn came.
+        let mut waiting = Msg::default();
+        waiting.mine = true;
+        waiting.text = "waiting".into();
+        waiting.id = Some(7);
+        waiting.status = Status::Queued;
+        e.data.contacts[index].messages.push(waiting);
+        e.start_ai(index);
+        let status = &e.data.contacts[index].messages[0].status;
+        assert!(matches!(status, Status::Failed(_)), "{status:?}");
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+        e.broken_disk = false;
+        e.send_ai_file(index, preview.token, "").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        thread.join().unwrap();
+        cleanup(dir);
+    }
+
+    /// Audit 2026-12-24, finding 12.
+    #[tokio::test]
+    async fn a_failed_add_leaves_no_ai_contact() {
+        let (mut e, dir) = offline("ai-add-unsaved");
+        let url = "http://127.0.0.1:11434/v1";
+        e.broken_disk = true;
+        assert!(e.add_ai(url, "model").is_err());
+        e.broken_disk = false;
+        e.add_ai(url, "model").unwrap();
+        assert_eq!(e.data.ai_contacts.len(), 1);
+        assert_eq!(e.data.contacts.iter().filter(|c| c.ai).count(), 1);
+        cleanup(dir);
+    }
+
+    /// Audit 2026-12-24, finding 15: deleted, run out, or gone before the
+    /// answer came.
+    #[tokio::test]
+    async fn an_answer_goes_with_its_question() {
+        let (mut e, dir) = offline("ai-orphans");
+        let i = e.add_ai("http://127.0.0.1:9/v1", "model").unwrap();
+        let first = vec![(true, "Q1".to_string()), (false, "A1".to_string())];
+        let memory = |e: &Engine| crate::ai::memory_messages(&e.data.contacts[i].messages);
+        prior(&mut e, i, "Q1", "A1");
+        prior(&mut e, i, "Q2", "A2");
+        let mut part = Msg::default();
+        part.text = "A2, part 2".into();
+        part.status = Status::Received;
+        e.data.contacts[i].messages.push(part);
+        assert_eq!(e.delete_here(i, &[2]).unwrap(), 1);
+        assert_eq!(memory(&e), first);
+        prior(&mut e, i, "Q3", "A3");
+        e.data.contacts[i].messages[4].expires_at = Some(1);
+        e.expire();
+        assert_eq!(e.data.contacts[i].messages.len(), 5);
+        assert_eq!(memory(&e), first);
+        let key = e.data.contacts[i].key;
+        let generation = e.next_ai_generation(key);
+        e.ai_in_flight.insert(key, 99);
+        let late = Ok(vec!["A4".to_string()]);
+        e.ai_results_tx.send((key, generation, late)).unwrap();
+        e.finish_ai();
+        assert_eq!(e.data.contacts[i].messages.len(), 6);
+        assert_eq!(memory(&e), first);
         cleanup(dir);
     }
 
