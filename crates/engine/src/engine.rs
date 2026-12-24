@@ -3375,15 +3375,15 @@ impl Engine {
             Body::File { .. } if got.request => return self.persist(),
             body @ Body::File { .. } => {
                 // ADR-047 amendment of 2026-11-28: as a part, saved with the next ones.
+                // Not always the newest: a later one may have come in a file.
+                let id = match &body {
+                    Body::File { id, .. } => Some(*id),
+                    _ => None,
+                };
                 if !self.data.take_chunk(i, body, now()) {
                     return false;
                 }
-                let whole = self.data.contacts[i].messages.iter().rev();
-                if let Some(id) = whole
-                    .filter(|m| !m.mine)
-                    .find_map(|m| m.file.as_ref())
-                    .map(|f| f.id)
-                {
+                if let Some(id) = id {
                     self.got(i, data::Seen::File(id));
                     self.data.contacts[i].carry_keys.retain(|k| k.id != id);
                 }

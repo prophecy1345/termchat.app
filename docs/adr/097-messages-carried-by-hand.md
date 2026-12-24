@@ -147,7 +147,7 @@ Tests: 15, 16, 17 and 230 messages go by file and the radio carries on after it;
 
 ## Amendment 2 (2026-12-24): documents in the file
 
-Status: **accepted** 2026-12-24 (owner: all four questions as proposed). The second slice named in "What changes".
+Status: **accepted** 2026-12-24 (owner: all four questions as proposed; question 4 changed later the same day). The second slice named in "What changes".
 
 ### Context
 
@@ -185,7 +185,7 @@ After the envelopes: `count: u8`, then for each document `pieces: u16` and `piec
 
 #### 3. Which documents go
 
-Those to this contact that have not started over the relay, oldest first, up to 25 MiB each. One that has started stays with the relay; the person can delete it and send it again. What does not fit waits for the next file, and the app says how many.
+Those to this contact that the app still holds, oldest first, up to 25 MiB each. One that has started over the relay goes too, and whole: the file does not depend on which pieces arrived. A large one is held until the contact confirms all of it, a small one until its last piece is handed to the relay connection. What does not fit waits for the next file, and the app says how many.
 
 While the setting is on, waiting documents for such a contact lie in the encrypted store next to the state file (ADR-043, section 7), small ones too, and a waiting one does not block the next. At most 32 per contact; the limit of 100 MiB for everything stays. A large document is dropped 14 days after it was last saved to a file, not 7 days after it was sent.
 
@@ -202,11 +202,11 @@ First the messages, with the question about the gap as now. `Wait` leaves the do
 
 When a document is whole and saved, the contact's app sends the `FileAck` of ADR-043 for all of it, by any path, also in the next file. Only then does the sender drop its copy. That the key arrived proves nothing about the document.
 
-If the relay comes back first, the document goes over it as usual. The reader recognises it by its id and drops the second copy.
+If the relay comes back first, the document goes over it as usual, from where it stopped. The reader recognises it by its id and drops the second copy. A half that came over the relay is replaced by the whole document from the file, in the same row of the chat, and does not count twice against the 64 MiB.
 
 ### What it does not do
 
-- Groups, linked devices and incognito contacts: as before. A document confirmed by a file does not reach linked devices, neither ours nor theirs.
+- Groups, linked devices and incognito contacts: as before. A document confirmed by a file does not reach linked devices, neither ours nor theirs; a small one that had started over the relay stays unfinished on theirs.
 - Nearby and the radio do not carry documents.
 
 ### Metadata
@@ -230,6 +230,7 @@ Each test fails without its safeguard:
 - five files with documents are lost, then 45 texts come over the relay: all of them open;
 - a piece missing, swapped, cut short or from another document: that document is refused, the messages and the other documents stay;
 - the same file twice, and the relay coming back before the confirmation: one copy;
+- the relay is lost while a small and a large document are half over: the file brings both whole, whether the confirmation or the relay comes first afterwards;
 - no room at the reader: it is named, and opening again after a Discard brings it;
 - the key without the document: the sender keeps its copy;
 - a wrong count or length, or more than the limits: refused before memory is taken;
@@ -243,4 +244,4 @@ Live check: a 25 MiB document on a stick between a Mac and an Android phone.
 1. **A Megolm session per document, its key over Olm** (section 1)? I propose yes. It is the one new use of cryptography here.
 2. **No question before a large document is taken from a file** (section 4)? I propose yes.
 3. **At most 32 documents and 64 MiB per file** (section 2)? I propose yes: the reader cannot hold more than 64 MiB unsaved anyway.
-4. **A document that has started over the relay stays there** (section 3)? I propose yes. Taking it over as well would need rules for two halves on two paths.
+4. **A document that has started over the relay stays there** (section 3)? I propose yes. Taking it over as well would need rules for two halves on two paths. **Changed by the owner 2026-12-24: it goes into the file too.** The proposal relied on deleting it and sending it again, and no app can cancel a document on its way. There are no two halves to join: the file has the whole document.

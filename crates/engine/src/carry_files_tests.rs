@@ -330,6 +330,147 @@ async fn a_file_finishes_what_the_relay_began() {
     erase([&e[0], &e[1]]);
 }
 
+/// The half that came over the relay does not count against the whole one.
+#[tokio::test]
+async fn a_begun_document_does_not_take_room_twice() {
+    let mut e = two("doc-twice");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let brought = file(&mut e[0]);
+    let id = files(&e[0])[0].id;
+    for (id, size) in [(id, 100), (id ^ 1, MAX_SPOOLED_THEIRS as u32 - 100)] {
+        let large = Large {
+            held: true,
+            wanted: true,
+            spool: "none".into(),
+            ..Default::default()
+        };
+        let mut begun = FileMsg::new("begun", size, None, Some(large)).unwrap();
+        begun.id = id;
+        let mut m = Msg::default();
+        m.file = Some(begun);
+        e[1].data.contacts[0].messages.push(m);
+    }
+    assert!(read(&mut e[1], &brought).starts_with("1 document from "));
+    assert_eq!(files(&e[1]).len(), 2);
+    assert!(got(&e[1], 0, "plan").unwrap() == bytes(100));
+    erase([&e[0], &e[1]]);
+}
+
+/// The relay finishes an older document after a newer one came in a file.
+#[tokio::test]
+async fn the_key_of_the_finished_document_goes() {
+    let mut e = two("doc-older-row");
+    let b = e[1].me();
+    e[0].send_file(0, "old", bytes(20_000)).unwrap();
+    e[0].send_file(0, "new", bytes(9)).unwrap();
+    let mut brought = file(&mut e[0]);
+    let id = files(&e[0])[0].id;
+    let a = e[0].me();
+    // "old" is damaged there.
+    let at = documents_at(&brought);
+    brought[at + 200] ^= 1;
+    let chunk = |x: &mut Engine, index: u16| {
+        let at = usize::from(index) * proto::FILE_CHUNK;
+        let body = Body::File {
+            id,
+            name: "old".into(),
+            size: 20_000,
+            index,
+            expires_in: None,
+            data: bytes(20_000)[at..20_000.min(at + proto::FILE_CHUNK)].to_vec(),
+        };
+        let slot = x.slot_for(&b).unwrap();
+        x.core_at(slot).encrypt(&b, body).unwrap()
+    };
+    let first = chunk(&mut e[0], 0);
+    e[1].receive(a, &first, &mut |_, _| {});
+    read(&mut e[1], &brought);
+    assert_eq!(e[1].data.contacts[0].carry_keys.len(), 1);
+    let second = chunk(&mut e[0], 1);
+    e[1].receive(a, &second, &mut |_, _| {});
+    assert!(got(&e[1], 0, "old").unwrap() == bytes(20_000));
+    assert!(e[1].data.contacts[0].carry_keys.is_empty());
+    erase([&e[0], &e[1]]);
+}
+
+/// With a real relay, lost while a small and a large document are half over:
+/// a file has both whole. Then the reader's word comes first, by file, or
+/// the relay does, with the rest of the pieces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_takes_over_from_the_relay() {
+    for word_first in [true, false] {
+        let net = Net::new(&format!("doc-half-{word_first}")).await;
+        let mut e = vec![net.engine("alice"), net.engine("bob")];
+        befriend(&mut e, 0, 1).await;
+        let (a, b) = (e[0].me(), e[1].me());
+        e.iter_mut().for_each(|x| x.set_carry(true));
+        let at = [e[0].index(&b).unwrap(), e[1].index(&a).unwrap()];
+        e[0].send(at[0], "hello").unwrap();
+        pump(&mut e, |e| texts(&e[1], a).len() == 1).await;
+        e[1].send(at[1], "hello you").unwrap();
+        pump(&mut e, |e| texts(&e[0], b).len() == 2).await;
+        settle(&mut e).await;
+
+        let sizes = [("large", 10 * MIB), ("small", MIB)];
+        let done = |x: &Engine, name| {
+            let f = files(x).into_iter().find(|f| f.name == name);
+            f.map_or(0, |f| f.done)
+        };
+        let send = |x: &mut Engine, n: usize| x.send_file(at[0], sizes[n].0, bytes(sizes[n].1));
+        send(&mut e[0], 0).unwrap();
+        pump(&mut e, |e| !files(&e[1]).is_empty()).await;
+        let row = e[1].unsaved_file(at[1]).unwrap();
+        e[1].download_file(at[1], row).unwrap();
+        pump(&mut e, |e| done(&e[1], "large") > 5).await;
+        send(&mut e[0], 1).unwrap();
+        pump(&mut e, |e| done(&e[1], "small") > 1).await;
+        net.off();
+        pump(&mut e, offline).await;
+        for x in &e {
+            assert!(files(x).iter().all(|f| f.done > 0 && !f.complete()));
+        }
+
+        let (_, brought) = e[0].carry_write(&b).unwrap();
+        // Pieces may have been lost on the way: that is the gap.
+        let CarryRead::Done(says) = e[1].carry_read(&brought, true).unwrap() else {
+            panic!("a gap");
+        };
+        assert!(says.starts_with("2 documents from "), "{says}");
+        let settled = |x: &Engine| {
+            let mut mine = chat(x, b).messages.iter().filter(|m| m.file.is_some());
+            mine.all(|m| {
+                let f = m.file.as_ref().unwrap();
+                m.status == Status::Sent && f.complete() && !f.held() && f.carry.is_none()
+            })
+        };
+        assert!(!settled(&e[0]));
+        if word_first {
+            let (_, word) = e[1].carry_write(&a).unwrap();
+            e[0].carry_read(&word, true).unwrap();
+            assert!(settled(&e[0]));
+        }
+        net.on(&e);
+        // The next one is not held up, on either side.
+        e[0].send_file(at[0], "next", bytes(50_000)).unwrap();
+        pump(&mut e, |e| {
+            settled(&e[0]) && got(&e[1], at[1], "next").is_some()
+        })
+        .await;
+        settle(&mut e).await;
+        assert_eq!(files(&e[1]).len(), 3);
+        for (name, size) in sizes {
+            assert!(got(&e[1], at[1], name).unwrap() == bytes(size), "{name}");
+        }
+        let c = chat(&e[1], a);
+        let broken = |m: &Msg| m.text.contains("did not arrive whole");
+        assert!(!c.messages.iter().any(broken));
+        assert!(c.carry_keys.is_empty());
+        whole(&e[1], a);
+        e.iter().for_each(|x| x.sweep_spool());
+        assert_eq!((spooled(&e[0]), spooled(&e[1])), (0, 2));
+    }
+}
+
 /// With a real relay: a file written before a restart opens, and when the
 /// relay is back before the reader's word, there is one copy of each.
 #[tokio::test(flavor = "multi_thread")]

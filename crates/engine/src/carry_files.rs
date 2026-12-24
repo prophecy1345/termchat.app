@@ -316,15 +316,16 @@ pub enum CarryStep {
     Read(CarryNews),
 }
 
-/// A document of ours that has not started over the relay.
+/// A document of ours the contact may still lack, also one that is partly
+/// over the relay: a file has all of it again.
 fn waits(m: &Msg) -> bool {
     m.mine
         && m.file.as_ref().is_some_and(|f| {
-            let not_yet = match &f.large {
-                Some(l) => !l.wanted && !l.stopped,
+            let going = match &f.large {
+                Some(l) => !l.stopped,
                 None => m.status == Status::Queued,
             };
-            not_yet && f.done == 0 && f.held()
+            going && f.held()
         })
 }
 
@@ -488,19 +489,34 @@ impl Engine {
         }
     }
 
+    /// What document `id` of contact `i`, begun over the relay, already
+    /// takes in the spool: one from a file comes in its place.
+    fn begun_size(&self, i: usize, id: u32) -> usize {
+        let theirs = self.data.contacts[i].messages.iter().filter(|m| !m.mine);
+        let mut files = theirs.filter_map(|m| m.file.as_ref());
+        let begun = |f: &&FileMsg| f.id == id && f.large.as_ref().is_some_and(|l| l.held);
+        files.find(begun).map_or(0, |f| f.size as usize)
+    }
+
     /// After a file's messages: what its documents need.
     pub fn carry_keys(&mut self) -> CarryKeys {
         let guard = self.arriving.upgrade().unwrap_or_default();
         self.arriving = Arc::downgrade(&guard);
         let people = (0..self.data.contacts.len()).filter(|&i| self.near_person(i));
-        let keys = people.map(|i| &self.data.contacts[i]);
+        let (mut keys, mut begun) = (Vec::new(), 0);
+        for i in people {
+            let c = &self.data.contacts[i];
+            for k in &c.carry_keys {
+                begun += self.begun_size(i, k.id);
+                keys.push((c.key, k.clone()));
+            }
+        }
         CarryKeys {
-            keys: keys
-                .flat_map(|c| c.carry_keys.iter().map(|k| (c.key, k.clone())))
-                .collect(),
+            keys,
             spool: data::spool_dir(&self.path),
             seal: self.key.clone(),
-            room: MAX_SPOOLED_THEIRS.saturating_sub(self.data.spooled_theirs()),
+            // `carry_take` counts again, by what really came.
+            room: (MAX_SPOOLED_THEIRS + begun).saturating_sub(self.data.spooled_theirs()),
             guard,
         }
     }
@@ -527,7 +543,8 @@ impl Engine {
             if !waiting.iter().any(|k| k.id == id && k.key == doc.key.key) {
                 continue;
             }
-            if self.data.spooled_theirs() + size as usize > MAX_SPOOLED_THEIRS {
+            let others = self.data.spooled_theirs() - self.begun_size(i, id);
+            if others + size as usize > MAX_SPOOLED_THEIRS {
                 arrived.notes.push(no_room(&doc.key));
                 continue;
             }
