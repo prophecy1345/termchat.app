@@ -20,7 +20,7 @@ use crate::app::{
     ROW_KEY, SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock, VimMode,
     VimTarget,
 };
-use crate::data::{Contact, Status, reaction_buckets};
+use crate::data::{Contact, MsgKey, Status, reaction_buckets};
 use crate::engine;
 use crate::form::Form;
 use crate::input::Input;
@@ -573,6 +573,12 @@ fn command_rows(t: &Palette) -> Vec<Line<'static>> {
     lines.push(row("//", "text", "send text that starts with /"));
     lines.push(row("Tab", "", "complete a command or an @name"));
     lines
+}
+
+/// The row a picker highlights; none once what it named is gone.
+fn at_row<T: PartialEq>(rows: &[T], at: &Option<T>) -> usize {
+    let row = |at| rows.iter().position(|r| r == at);
+    at.as_ref().and_then(row).unwrap_or(usize::MAX)
 }
 
 /// Menu rows "k  label", the highlighted one on the selection colour.
@@ -1294,12 +1300,7 @@ fn chat_pane(
         }
         prev = Some(msg);
         // ADR-025: the picked message stands out, answers show what they answer.
-        let marked = msg.id.is_some_and(|id| {
-            m.marked.contains(&termchat_core::proto::Ref {
-                id,
-                theirs: !msg.mine,
-            })
-        });
+        let marked = m.marked.contains(&MsgKey::of(msg));
         let row = match (m.picked == Some(n), marked) {
             (true, _) => {
                 picked_line = Some(lines.len());
@@ -1803,17 +1804,13 @@ fn input_bar(
     let banner = match m.compose {
         Compose::New => None,
         Compose::Reply(r) => m.current().map(|c| {
-            let quoted = c
-                .messages
-                .iter()
-                .find(|q| q.id == Some(r.id) && q.mine != r.theirs)
-                .map(|q| {
-                    crate::engine::clean_text(&q.text)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                });
+            let quoted = c.messages.iter().find(|q| MsgKey::of(q) == r).map(|q| {
+                crate::engine::clean_text(&q.text)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            });
             format!("↳ answering: {}", quoted.unwrap_or_default())
         }),
         Compose::Thread(_) => Some("↳ replying in thread".into()),
@@ -3354,7 +3351,8 @@ fn popup_pane(
                     let mut lines = plain(
                         "They are asked first and see this contact's nickname and fingerprint.",
                     );
-                    lines.extend(menu_rows(t, &rows, *to, 52));
+                    let at = at_row(&m.introducible_keys(), to);
+                    lines.extend(menu_rows(t, &rows, at, 52));
                     lines
                 }
             };
@@ -3406,11 +3404,12 @@ fn popup_pane(
                 })
                 .collect();
             rows.extend(m.engine.data.groups.iter().map(|g| ('#', clean(g.name()))));
-            let mut lines = menu_rows(t, &rows, *to, 52);
+            let at = at_row(&m.forward_rows(), to);
+            let mut lines = menu_rows(t, &rows, at, 52);
             if *confirm_ai {
                 let where_to = m
                     .engine
-                    .ai_settings_at(*to)
+                    .ai_settings_at(at)
                     .map(|s| s.base_url)
                     .unwrap_or_default();
                 let (first, second) = ai_notice(&where_to);
@@ -3474,7 +3473,7 @@ fn popup_pane(
                 true => {
                     plain("No contact to invite: everyone is in, or none of your contacts can be.")
                 }
-                false => menu_rows(t, &rows, *at, 52),
+                false => menu_rows(t, &rows, at_row(&m.invitable_keys(gi), at), 52),
             };
             let buttons = [("↵ invite", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "invite to the group", lines, &buttons, 56, false);
@@ -3631,7 +3630,11 @@ no keys, no names. They get blocked in your groups either way.
             let buttons = [("↵ add", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "add a device", lines, &buttons, 70, false);
         }
-        Popup::Link(i) if m.engine.link_waiting(*i) => {
+        Popup::Link(device)
+            if m.engine
+                .linking(device)
+                .is_some_and(|i| m.engine.link_waiting(i)) =>
+        {
             let lines = plain(
                 "Reaching the new device… Its screen shows the fingerprint in a moment\n(through Tor this takes up to half a minute). Then compare.",
             );

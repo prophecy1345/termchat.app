@@ -1557,3 +1557,106 @@ async fn an_announcement_channel_from_the_laptop_reaches_the_phone() {
     .await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Audit 2026-12-24 (before 0.95.0), finding 4: an open screen names a group by
+/// its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejoin_keeps_the_other_groups_in_place() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-rejoin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    befriend(&mut e, 0, 1).await;
+    e[1].create_group("alpha").unwrap();
+    pump(&mut e, |e| e[1].data.groups[0].reader.is_some()).await;
+    let alice = e[0].me();
+    let i = e[1].index(&alice).unwrap();
+    e[1].invite_to_group(0, i).unwrap();
+    pump(&mut e, |e| e[0].data.group_invites.len() == 1).await;
+    e[0].accept_group(0).unwrap();
+    pump(&mut e, |e| e[1].data.groups[0].members().len() == 2).await;
+    e[0].leave_group(0).unwrap();
+    pump(&mut e, |e| e[1].data.groups[0].members().len() == 1).await;
+    e[0].create_group("beta").unwrap();
+    e[0].create_group("gamma").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups.iter().skip(1).all(|g| g.reader.is_some())
+    })
+    .await;
+    let beta = e[0].data.groups[1].id;
+    settle(&mut e, 1000).await;
+    let i = e[1].index(&alice).unwrap();
+    e[1].invite_to_group(0, i).unwrap();
+    pump(&mut e, |e| e[0].data.group_invites.len() == 1).await;
+    e[0].accept_group(0).unwrap();
+    let at = e[0].data.groups.iter().position(|g| g.id == beta);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(at, Some(1), "an open screen holds index 1 for beta");
+}
+
+/// The same, finding 7.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disappearing_text_keeps_its_timer_past_the_accept() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-request-timer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+
+    // Bob asks; his chat already has the disappearing timer on.
+    let invite = e[0].invite().unwrap();
+    e[1].add(&invite, false).unwrap();
+    pump(&mut e, |e| e[0].data.contacts.iter().any(|c| !c.notes)).await;
+    e[1].data.contacts[0].expires_in = Some(3600);
+    e[1].send(0, "gone in an hour").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.contacts[0]
+            .hidden
+            .iter()
+            .any(|m| m.text == "gone in an hour")
+    })
+    .await;
+
+    e[0].accept(0);
+    pump(&mut e, |e| {
+        e[0].data.contacts[0]
+            .messages
+            .iter()
+            .any(|m| m.text == "gone in an hour")
+    })
+    .await;
+    let m = e[0].data.contacts[0]
+        .messages
+        .iter()
+        .find(|m| m.text == "gone in an hour")
+        .unwrap();
+    assert!(
+        m.expires_at.is_some(),
+        "the sender's disappearing timer survived the accept on the receiver's side"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same, finding 3: only the main device can hand the role on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_leaves_from_the_main_device() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-admin-leave-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let g = alice_admin_on_two_devices(&mut e).await;
+    let bob = e[2].me();
+    pump(&mut e, |e| e[0].data.groups[g].members().len() == 2).await;
+    e[0].make_admin(g, &bob).unwrap();
+    pump(&mut e, |e| {
+        (0..3).all(|x| e[x].data.groups[0].admin_keys().len() == 2)
+    })
+    .await;
+    let why = e[1].leave_group(0).unwrap_err();
+    assert!(why.contains("main device"), "{why}");
+    assert!(!e[1].data.groups[0].left);
+    e[0].leave_group(g).unwrap();
+    pump(&mut e, |e| e[2].data.groups[0].main_admin() == Some(bob)).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

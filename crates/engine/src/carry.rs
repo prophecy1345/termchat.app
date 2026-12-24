@@ -21,6 +21,8 @@ pub(super) struct Carry {
     pub(super) receiving: bool,
     /// A file is being written: it takes what the radio would hold back.
     pub(super) writing: bool,
+    /// Documents that came in a file, not saved yet: their `FileAck`s wait.
+    pub(super) unsaid: Vec<(Ed25519Key, u32, u16)>,
     /// A file on its way to or from a disk.
     pub(super) work: Option<carry_disk::Work>,
 }
@@ -42,6 +44,7 @@ impl Carry {
             told: BTreeMap::new(),
             receiving: false,
             writing: false,
+            unsaid: Vec::new(),
             work: None,
         }
     }
@@ -84,11 +87,14 @@ impl Engine {
         let i = (self.index(key))
             .filter(|&i| self.carry_ready(i))
             .ok_or("messages to this contact cannot go in a file")?;
+        if !self.carry_say() {
+            return Err(self.take_note());
+        }
         self.carry.writing = true;
         self.flush(i);
         self.carry.writing = false;
         self.carry_begun(i)?;
-        let (documents, left) = self.carry_documents(i)?;
+        let (documents, ids, left) = self.carry_documents(i)?;
         let slot = self.slot_for(key).ok_or(MISSING_PROFILE)?;
         let have = self.core_at(slot).progress(key);
         let news = have.iter().any(|h| h.last > 0) && self.carry.told.get(key) != Some(&have);
@@ -108,13 +114,27 @@ impl Engine {
             0 => write_carried(&all),
             n => write_carried_start(&all, n),
         };
+        let wrote = CarryWrote { contact: *key, ids };
         let name = getrandom::u32().map_err(|e| e.to_string())?;
         Ok(CarryOut {
             name: format!("{name:08x}.pack"),
             left,
             start: start.map_err(|e| e.to_string())?,
             documents,
+            wrote,
         })
+    }
+
+    /// Tells the senders of the documents that came in files, once those are
+    /// saved: `false` if they cannot be.
+    pub(super) fn carry_say(&mut self) -> bool {
+        if self.save_failed && !self.persist() {
+            return false;
+        }
+        for (key, id, parts) in std::mem::take(&mut self.carry.unsaid) {
+            self.final_ack(key, id, parts);
+        }
+        true
     }
 
     /// `carry_out` in memory: a name for the file and its bytes.
@@ -122,7 +142,8 @@ impl Engine {
     pub fn carry_write(&mut self, key: &Ed25519Key) -> Result<(String, Vec<u8>), String> {
         let out = self.carry_out(key)?;
         let (name, mut bytes) = (out.name.clone(), Vec::new());
-        out.write(&mut bytes)?;
+        let wrote = out.write(&mut bytes)?;
+        self.carry_wrote(wrote);
         Ok((name, bytes))
     }
 
@@ -162,7 +183,7 @@ impl Engine {
         self.carry_opens()?;
         let mut envelopes = file.envelopes.clone();
         // What an earlier try read is not safe yet: that is not "nothing new".
-        if self.save_failed && !self.persist() {
+        if !self.carry_say() {
             return Err(self.take_note());
         }
         envelopes.retain(|e| !self.data.read_envelopes.contains(&envelope_digest(e)));

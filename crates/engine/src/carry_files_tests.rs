@@ -4,6 +4,7 @@ use super::*;
 use crate::engine::carry::CarryRead;
 use crate::engine::carry::tests::{file, read, relay, say, two};
 use crate::engine::near::tests::{Net, befriend, chat, erase, offline, pump, settle, texts, whole};
+use termchat_core::proto::write_carried_start;
 
 const MIB: usize = 1 << 20;
 
@@ -127,12 +128,12 @@ async fn a_damaged_document_spares_the_rest() {
     e[1].sweep_spool();
     assert_eq!(spooled(&e[1]), 1);
 
-    // Its first piece: no key opens it, and it is named all the same.
+    // Its first piece: no key opens it, and the person hears of it.
     let mut bad = good.clone();
     bad[documents_at(&good) + 200] ^= 1;
     let says = read(&mut e[1], &bad);
     assert!(
-        says.contains("one could not be read from this file"),
+        says.contains("\n2 documents in this file did not open: "),
         "{says}"
     );
     // Cut short in it.
@@ -562,4 +563,221 @@ async fn turned_off_they_go_by_the_relay() {
     pump(&mut e, |e| have(&e[1], "one") && have(&e[1], "two")).await;
     e[0].sweep_spool();
     assert_eq!(spooled(&e[0]), 0);
+}
+
+// The audits of 2026-12-24, before 0.95.0.
+
+/// Security, finding 1: anyone can make a file that opens nothing.
+#[tokio::test]
+async fn a_file_without_keys_names_no_document() {
+    let mut e = two("doc-oracle");
+    e[0].send_file(0, "secret-plan", bytes(100)).unwrap();
+    let _lost = file(&mut e[0]);
+    relay(&mut e, 0);
+    assert_eq!(e[1].data.contacts[0].carry_keys.len(), 1);
+    let mut forged = write_carried_start(&[], 1).unwrap();
+    forged.extend(carried_pieces(1).unwrap());
+    forged.extend(carried_piece_len(1_000).unwrap());
+    forged.extend([7; 1_000]);
+    let says = read(&mut e[1], &forged);
+    assert!(
+        says.contains("1 document in this file did not open"),
+        "{says}"
+    );
+    assert!(!says.contains("secret-plan"), "{says}");
+    erase([&e[0], &e[1]]);
+}
+
+/// Code, finding 18: the thread of a real file goes on under the wipe.
+#[tokio::test]
+async fn a_wipe_shuts_the_spool_for_a_file_being_read() {
+    let mut e = two("doc-shut");
+    for name in ["one", "two"] {
+        e[0].send_file(0, name, bytes(MIB)).unwrap();
+    }
+    let brought = file(&mut e[0]);
+    let input = CarryIn::start(&brought[..]).unwrap();
+    let CarryStep::Read(news) = e[1].carry_messages(&input, false).unwrap() else {
+        panic!("a gap");
+    };
+    let keys = e[1].carry_keys();
+    let spool = data::spool_dir(&e[1].path);
+    e[1].finish_wipe("");
+    assert!(!spool.exists());
+    // The folder is there again, as it is to a thread the wipe has not yet
+    // got past: nothing goes in all the same.
+    std::fs::create_dir(&spool).unwrap();
+    let arrived = input.documents(keys);
+    assert_eq!(spooled(&e[1]), 0);
+    assert!(e[1].carry_take(news, arrived).is_err());
+    std::fs::remove_dir(&spool).unwrap();
+    // Nor do the keys of a file bring it back.
+    e[1].carry_keys();
+    assert!(!spool.exists());
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 19, the owner's decision: what a person declined stays away.
+#[tokio::test]
+async fn a_declined_document_does_not_come_in_a_file() {
+    for late in [false, true] {
+        let mut e = two(["doc-no", "doc-no-late"][usize::from(late)]);
+        e[0].send_file(0, "plan", bytes(MIB + 1)).unwrap();
+        let brought = file(&mut e[0]);
+        let offer = Body::FileOffer {
+            id: files(&e[0])[0].id,
+            name: "plan".into(),
+            size: (MIB + 1) as u32,
+            expires_in: None,
+        };
+        e[1].take_large(0, offer);
+        let row = e[1].unsaved_file(0).unwrap();
+        if !late {
+            e[1].discard_file(0, row);
+        }
+        let input = CarryIn::start(&brought[..]).unwrap();
+        let CarryStep::Read(news) = e[1].carry_messages(&input, false).unwrap() else {
+            panic!("a gap");
+        };
+        let arrived = input.documents(e[1].carry_keys());
+        if late {
+            e[1].discard_file(0, row);
+        }
+        let says = e[1].carry_take(news, arrived).unwrap();
+        assert!(!says.contains("1 document from"), "{says}");
+        assert!(got(&e[1], 0, "plan").is_none());
+        assert!(files(&e[1])[0].large.as_ref().unwrap().stopped);
+        e[1].sweep_spool();
+        assert_eq!(spooled(&e[1]), 0);
+        erase([&e[0], &e[1]]);
+    }
+}
+
+/// An offer that ran out by itself is not declined.
+#[tokio::test]
+async fn a_document_whose_offer_ran_out_comes_in_a_file() {
+    let mut e = two("doc-ran-out");
+    e[0].send_file(0, "plan", bytes(MIB + 1)).unwrap();
+    let brought = file(&mut e[0]);
+    let offer = Body::FileOffer {
+        id: files(&e[0])[0].id,
+        name: "plan".into(),
+        size: (MIB + 1) as u32,
+        expires_in: None,
+    };
+    e[1].take_large(0, offer);
+    let last = e[1].data.contacts[0].messages.last_mut().unwrap();
+    last.at -= 15 * 86_400;
+    assert!(e[1].expire_offers());
+    let says = read(&mut e[1], &brought);
+    assert!(says.starts_with("1 document from "), "{says}");
+    assert!(got(&e[1], 0, "plan").is_some());
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 20.
+#[tokio::test]
+async fn a_full_spool_says_what_is_full() {
+    let mut e = two("doc-full");
+    for n in 0..4 {
+        e[0].send_file(0, &format!("{n}"), bytes(25 * MIB)).unwrap();
+    }
+    let why = e[0].send_file(0, "more", bytes(1)).unwrap_err();
+    assert!(why.contains("100 MiB together"), "{why}");
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 21: the sender still hears, though the first save failed.
+#[tokio::test]
+async fn a_document_saved_at_the_second_try_is_confirmed() {
+    let mut e = two("doc-second-try");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let first = file(&mut e[0]);
+    let input = CarryIn::start(&first[..]).unwrap();
+    let CarryStep::Read(news) = e[1].carry_messages(&input, false).unwrap() else {
+        panic!("a gap");
+    };
+    let arrived = input.documents(e[1].carry_keys());
+    e[1].broken_disk = true;
+    assert!(e[1].carry_take(news, arrived).is_err());
+    e[1].broken_disk = false;
+    read(&mut e[1], &first);
+    assert!(got(&e[1], 0, "plan").is_some());
+    let reply = file(&mut e[1]);
+    read(&mut e[0], &reply);
+    assert!(!files(&e[0])[0].held());
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 22: the copy goes only once the state that names it has.
+#[tokio::test]
+async fn a_confirmation_that_is_not_saved_keeps_the_copy() {
+    let mut e = two("doc-unsaved-ack");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let first = file(&mut e[0]);
+    read(&mut e[1], &first);
+    let reply = file(&mut e[1]);
+    e[0].broken_disk = true;
+    assert!(e[0].carry_read(&reply, true).is_err());
+    assert_eq!(spooled(&e[0]), 1);
+    e[0].broken_disk = false;
+    assert!(e[0].persist());
+    e[0].sweep_spool();
+    assert_eq!(spooled(&e[0]), 0);
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 23: the relay took the key while files were off.
+#[tokio::test]
+async fn a_key_only_the_relay_has_goes_again() {
+    let mut e = two("doc-key-again");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let _lost = file(&mut e[0]);
+    let kept = e[0].data.contacts[0].near.kept.iter();
+    for id in kept.map(|k| k.client_id).collect::<Vec<_>>() {
+        e[0].near_relayed(id);
+    }
+    e[0].set_carry(false);
+    e[0].near_tick();
+    e[0].set_carry(true);
+    let second = file(&mut e[0]);
+    let envelopes = |x: &Engine| x.data.contacts[0].near.kept.len();
+    let before = envelopes(&e[0]);
+    // Not once more for each file after it.
+    let _third = file(&mut e[0]);
+    assert_eq!(envelopes(&e[0]), before);
+    let CarryRead::Done(says) = e[1].carry_read(&second, true).unwrap() else {
+        panic!("a gap");
+    };
+    assert!(got(&e[1], 0, "plan").is_some(), "{says}");
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 25: only a file that was written makes a document wait longer.
+#[tokio::test]
+async fn a_file_that_failed_does_not_prolong_the_wait() {
+    let mut e = two("doc-failed-file");
+    e[0].send_file(0, "plan", bytes(MIB + 1)).unwrap();
+    let nowhere = e[0].path.with_file_name("no-dir");
+    let b = e[1].me();
+    assert!(e[0].carry_save(&b, &nowhere).is_err());
+    let at = |x: &Engine| files(x)[0].carry.as_ref().map_or(0, |c| c.at);
+    assert_eq!(at(&e[0]), 0);
+    file(&mut e[0]);
+    assert_ne!(at(&e[0]), 0);
+    erase([&e[0], &e[1]]);
+}
+
+/// Finding 26: one that began over the relay counts too.
+#[tokio::test]
+async fn no_more_documents_wait_than_a_file_holds() {
+    let mut e = two("doc-33");
+    e[0].send_file(0, "first", bytes(MIB)).unwrap();
+    let m = e[0].data.contacts[0].messages.len() - 1;
+    e[0].leave_spool(0, m).unwrap();
+    for n in 1..MAX_CARRIED_FILES {
+        e[0].send_file(0, &format!("{n}"), bytes(1)).unwrap();
+    }
+    assert!(e[0].send_file(0, "extra", bytes(1)).is_err());
+    erase([&e[0], &e[1]]);
 }

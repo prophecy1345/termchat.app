@@ -2,11 +2,14 @@ package app.termchat
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -23,6 +26,18 @@ import kotlinx.coroutines.withContext
 
 class Main : ComponentActivity() {
     private lateinit var model: Model
+
+    // The system's dialog answers the activity, not the screen that asked: a
+    // lock meanwhile ends that screen (audit 2026-12-24, before 0.95.0, 8).
+    private val newFiles = listOf("application/octet-stream", "text/plain").associateWith { mime ->
+        registerForActivityResult(ActivityResultContracts.CreateDocument(mime)) { model.newFilePicked(it) }
+    }
+
+    /** Asks where a new file goes; [picked] gets the answer unless the app locks first. */
+    fun newFile(mime: String, name: String, picked: (Uri?) -> Unit) {
+        model.newFile = picked
+        newFiles.getValue(mime).launch(name)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,6 +104,14 @@ class Main : ComponentActivity() {
         model.account?.reconnect()
         model.seen()
     }
+}
+
+/** The system's dialog for a new file: call it with a name. */
+@Composable
+internal fun rememberNewFile(mime: String, picked: (Uri?) -> Unit): (String) -> Unit {
+    val activity = LocalActivity.current as Main
+    val now by rememberUpdatedState(picked)
+    return { name -> activity.newFile(mime, name) { now(it) } }
 }
 
 @Composable

@@ -140,6 +140,11 @@ async fn a_page_belongs_to_the_source_that_opened_it() {
     let ack = format!("ack {}", &code[..16]);
     alice.send(0, &ack).unwrap();
     pump(&mut alice, |e| count(e, "Acknowledged: page 2") == 1).await;
+    // Audit 2026-12-24 (before 0.95.0), finding 16: who waits on it hears.
+    let again = json!({ "cmd": "page", "to": ["alice"], "text": "x", "key": "k",
+                        "wait": true, "source": sources[2] });
+    let known = tokio::time::timeout(std::time::Duration::from_secs(5), call(&home, again));
+    assert_eq!(known.await.unwrap()["page"], "acknowledged");
     for (i, source) in sources.iter().enumerate().skip(1) {
         page(&home, source, "k", &format!("again {i}")).await;
     }

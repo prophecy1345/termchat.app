@@ -57,7 +57,6 @@ import app.termchat.engine.maxGroupDocumentBytes
 import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
-import app.termchat.engine.Picked
 import app.termchat.engine.Place
 import app.termchat.engine.ForwardData
 import app.termchat.engine.maxDocumentBytes
@@ -225,9 +224,9 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var aiFile by remember(index) { mutableStateOf<AiFileAsk?>(null) }
-    var reminding by remember(index) { mutableStateOf<ULong?>(null) }
+    var reminding by remember(index) { mutableStateOf<MessageKey?>(null) }
     // Messages picked to delete on this device, by id and side; `null`: not picking.
-    var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
+    var picked by remember(index) { mutableStateOf<List<MessageKey>?>(null) }
     // Search runs here, over what is already on the phone; `null` is off.
     var query by remember(index) { mutableStateOf(if (ask == "search") "" else null) }
     DisposableEffect(index) {
@@ -279,10 +278,10 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     var viewing by remember(c.fingerprint) { mutableStateOf<UInt?>(null) }
     // ADR-046 amendment 1: which notes Notes shows.
     var noteFilter by rememberSaveable { mutableStateOf("all") }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val save = rememberNewFile("application/octet-stream") { uri ->
         val msg = saving?.toUInt()
         saving = null
-        uri ?: return@rememberLauncherForActivityResult
+        uri ?: return@rememberNewFile
         m.slow({
             msg ?: error("Nothing was saved. Try again.")
             writeDocument(context, uri, a.fileBytes(index, c.fingerprint, msg) ?: error("this file is gone")).getOrThrow()
@@ -299,7 +298,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         ImageViewer(
             name,
             load = { DecoderSandbox.decode(context, a.imageBytes(index, c.fingerprint, at), m.imagePixels) },
-            onSave = { viewing = null; saving = at.toLong(); save.launch(name) },
+            onSave = { viewing = null; saving = at.toLong(); save(name) },
             onClose = { viewing = null },
         )
     }
@@ -406,7 +405,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                                 .onFailure { m.note = it.message ?: "$it" }
                             m.changed()
                         }
-                        "remind" -> reminding = msg.id
+                        "remind" -> reminding = messageKeyOf(msg)
                         "pin" -> {
                             runCatching { a.pinMessage(index, key) }.onFailure { m.note = it.message ?: "$it" }
                             m.changed()
@@ -415,11 +414,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                             runCatching { a.unpin(index) }.onFailure { m.note = it.message ?: "$it" }
                             m.changed()
                         }
-                        "pick" -> msg.id?.let { id ->
-                            val p = Picked(id, msg.mine)
-                            val now = picked.orEmpty()
-                            // The last one unpicked ends picking.
-                            picked = (if (p in now) now - p else now + p).ifEmpty { null }
+                        "pick" -> msg.id?.let {
+                            picked = togglePick(picked, key)
                         }
                         else -> {
                             // A reaction; the same one again takes it back.
@@ -435,12 +431,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                     m.changed()
                 }
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
-                val marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false)
+                val marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }
                 Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id.toLong()
-                        save.launch(msg.fileName ?: "file")
+                        save(msg.fileName ?: "file")
                     } else {
                         runCatching { a.forgetFile(index, c.fingerprint, id) }
                         m.changed()
@@ -454,12 +450,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 Text("Invites you to the group \"${inv.name}\"", style = Tc.mono.copy(color = Tc.warn))
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Flat("Join") {
-                        runCatching { a.acceptGroup(inv.index) }
+                        runCatching { a.acceptGroup(inv.id) }
                             .onSuccess { m.screen = Screen.Group(it) }
                             .onFailure { m.note = it.message ?: "$it" }
                         m.changed()
                     }
-                    Flat("Decline", color = Tc.dim) { a.declineGroup(inv.index); m.changed() }
+                    Flat("Decline", color = Tc.dim) { a.declineGroup(inv.id); m.changed() }
                 }
             }
         }
@@ -625,7 +621,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         "carry-save" -> CarrySave(m, c) { dialog = null }
         "carry-open" -> CarryOpen(m) { dialog = null }
         "delete-here" -> Confirm(m, "Delete the selected?", DELETE_HERE, "Delete", { dialog = null }) {
-            runCatching { a.deleteHere(index, picked.orEmpty().toList()) }.onFailure { m.note = it.message ?: "$it" }
+            runCatching { a.deleteHere(index, picked.orEmpty()) }.onFailure { m.note = it.message ?: "$it" }
             picked = null
         }
         else -> ContactDialog(m, c, d) { dialog = null }
@@ -644,7 +640,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         )
     }
     forwarding?.let { at -> ForwardTo(m, Place.Chat(index), at) { forwarding = null } }
-    reminding?.let { id -> RemindIn(m, Place.Chat(index), id) { reminding = null } }
+    reminding?.let { key -> RemindIn(m, Place.Chat(index), key) { reminding = null } }
     unsend?.let { at ->
         AlertDialog(
             onDismissRequest = { unsend = null },
@@ -679,6 +675,12 @@ internal fun sameMessageKey(a: MessageKey, b: MessageKey): Boolean {
         else -> x.contentEquals(y)
     }
     return a.id == b.id && a.mine == b.mine && a.at == b.at && author
+}
+
+/** [key] picked to delete here, or no more; the last one unpicked ends picking. */
+internal fun togglePick(picked: List<MessageKey>?, key: MessageKey): List<MessageKey>? {
+    val others = picked.orEmpty().filterNot { sameMessageKey(it, key) }
+    return (if (others.size == picked.orEmpty().size) others + key else others).ifEmpty { null }
 }
 
 /** Position in the reversed, perhaps filtered feed. The row is only a hint:
@@ -1248,9 +1250,9 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
     )
 }
 
-/** PLAN Q4: when to remind us of message [id]; kept only on this phone. */
+/** PLAN Q4: when to remind us of message [key]; kept only on this phone. */
 @Composable
-internal fun RemindIn(m: Model, place: Place, id: ULong, done: () -> Unit) {
+internal fun RemindIn(m: Model, place: Place, key: MessageKey, done: () -> Unit) {
     val a = m.account ?: return done()
     AlertDialog(
         onDismissRequest = done,
@@ -1261,7 +1263,7 @@ internal fun RemindIn(m: Model, place: Place, id: ULong, done: () -> Unit) {
             Column {
                 LATER.forEach { s ->
                     Text(laterSpan(s), style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable {
-                        runCatching { a.remind(place, id, (System.currentTimeMillis() / 1000 + s).toULong()) }
+                        runCatching { a.remind(place, key, (System.currentTimeMillis() / 1000 + s).toULong()) }
                             .onSuccess { m.note = if (m.notify) "reminder in ${laterSpan(s)}" else "reminder in ${laterSpan(s)}; notifications are off" }
                             .onFailure { m.note = it.message ?: "$it" }
                         m.changed()
@@ -1310,7 +1312,7 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
     val a = m.account ?: return done()
     val context = LocalContext.current
     val export = remember(place) { runCatching { a.export(place) }.getOrNull() } ?: return done()
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val save = rememberNewFile("text/plain") { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(export.text.toByteArray()) } }
                 .onSuccess { m.note = "Exported. The file is not encrypted: delete it when done." }
@@ -1325,7 +1327,7 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
         shape = corner,
         title = { Text("Export this chat", style = Tc.name) },
         text = { Text("A plain text file, with times in UTC. It is not encrypted: anyone who can open it reads the chat, disappearing messages included. Delete it when you are done.", style = Tc.mono) },
-        confirmButton = { Flat("Choose where", color = Tc.lime) { save.launch(export.name) } },
+        confirmButton = { Flat("Choose where", color = Tc.lime) { save(export.name) } },
         dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
     )
 }
@@ -1341,10 +1343,10 @@ private fun CarrySave(m: Model, c: ContactView, done: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var left by remember { mutableStateOf<String?>(null) }
     DisposableEffect(Unit) { onDispose { if (!m.busy) m.carried.delete() } }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val save = rememberNewFile("application/octet-stream") { uri ->
         if (uri == null) {
             m.carried.delete()
-            return@rememberLauncherForActivityResult
+            return@rememberNewFile
         }
         m.slow({
             try {
@@ -1384,7 +1386,11 @@ private fun CarrySave(m: Model, c: ContactView, done: () -> Unit) {
                     m.carried.delete()
                     a.carryWrite(c.index, c.fingerprint, m.carried.path)
                 }) { r ->
-                    r.onSuccess { left = it.left; save.launch(it.name) }
+                    if (m.account !== a) {
+                        m.carried.delete()
+                        return@slow
+                    }
+                    r.onSuccess { left = it.left; save(it.name) }
                         .onFailure { error = it.message ?: "$it" }
                     m.changed()
                 }
@@ -1454,7 +1460,7 @@ private fun CarryOpen(m: Model, done: () -> Unit) {
 private fun rememberBlockSaver(): (app.termchat.engine.SavedBlock) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<String?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val save = rememberNewFile("text/plain") { uri ->
         val text = pending
         pending = null
         if (uri != null && text != null) {
@@ -1467,7 +1473,7 @@ private fun rememberBlockSaver(): (app.termchat.engine.SavedBlock) -> Unit {
     }
     return { block ->
         pending = block.text
-        save.launch(block.name)
+        save(block.name)
     }
 }
 

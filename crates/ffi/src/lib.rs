@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use termchat_core::proto::{Ed25519Key, Invite};
 use termchat_engine::ai::Preset as EngineAiPreset;
-use termchat_engine::data::{Contact, Forward, Group, Msg, MsgKey, Status};
+use termchat_engine::data::{Contact, Forward, Group, GroupInvite, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
 // Audit 2026-12-14 #8: passwords and secrets from the app are wiped here once used.
 use termchat_engine::engine::{CarryIn, CarryStep};
@@ -675,18 +675,19 @@ fn views(later: &[termchat_engine::data::Later], messages: &[Msg]) -> Vec<LaterV
         .collect()
 }
 
-/// A message picked to delete: its `MessageView` id and side.
-#[derive(uniffi::Record)]
-pub struct Picked {
-    pub id: u64,
-    pub mine: bool,
+fn invite_id(inv: &GroupInvite) -> String {
+    hex(&inv.roster.group) + &hex(&inv.from)
 }
 
-/// Where the picked messages are now; in a group the id alone names one.
-fn picked_rows(msgs: &[Msg], picked: &[Picked], group: bool) -> Vec<usize> {
-    let hit = |m: &Msg, p: &Picked| m.id == Some(p.id) && (group || m.mine == p.mine);
-    (0..msgs.len())
-        .filter(|&n| !msgs[n].deleted && picked.iter().any(|p| hit(&msgs[n], p)))
+fn invite_row(e: &Engine, id: &str) -> Option<usize> {
+    e.data.group_invites.iter().position(|i| invite_id(i) == id)
+}
+
+/// Where the messages picked to delete are now; those gone are left out.
+fn picked_rows(msgs: &[Msg], picked: &[MessageKey]) -> Vec<usize> {
+    let keys = picked.iter().filter_map(|k| engine_key(k).ok());
+    keys.filter_map(|k| k.row(msgs))
+        .filter(|&n| !msgs[n].deleted)
         .collect()
 }
 
@@ -1050,7 +1051,9 @@ pub struct GroupProfileView {
 /// A group invite from contact `from`, to join or decline.
 #[derive(uniffi::Record)]
 pub struct GroupInviteView {
-    pub index: u32,
+    /// Names it in `accept_group` and `decline_group`: another device's
+    /// answer moves the rows.
+    pub id: String,
     pub from: u32,
     pub name: String,
 }
@@ -2311,7 +2314,8 @@ impl Account {
             name: out.name.clone(),
             left: out.left.take(),
         };
-        out.save_at(Path::new(&path))?;
+        let wrote = out.save_at(Path::new(&path))?;
+        self.lock().carry_wrote(wrote);
         Ok(file)
     }
 
@@ -2493,7 +2497,7 @@ impl Account {
         let _rt = runtime().enter();
         let mut e = self.lock();
         let i = device as usize;
-        if e.data.contacts.get(i).is_some_and(|c| c.own) {
+        if (e.data.contacts.get(i)).is_some_and(|c| c.own && !c.link_ok) {
             e.delete(i);
         }
     }
@@ -2808,10 +2812,9 @@ impl Account {
         e.data
             .group_invites
             .iter()
-            .enumerate()
-            .filter_map(|(n, inv)| {
+            .filter_map(|inv| {
                 Some(GroupInviteView {
-                    index: n as u32,
+                    id: invite_id(inv),
                     from: e.index(&inv.from)? as u32,
                     name: engine::clean(&inv.roster.name),
                 })
@@ -2848,13 +2851,18 @@ impl Account {
     }
 
     /// Joins with invite `invite`; the group's index.
-    pub fn accept_group(&self, invite: u32) -> Result<u32> {
+    pub fn accept_group(&self, invite: String) -> Result<u32> {
         let _rt = runtime().enter();
-        Ok(self.lock().accept_group(invite as usize)? as u32)
+        let mut e = self.lock();
+        let n = invite_row(&e, &invite).ok_or_else(|| String::from("this invite is gone"))?;
+        Ok(e.accept_group(n)? as u32)
     }
 
-    pub fn decline_group(&self, invite: u32) {
-        self.lock().decline_group(invite as usize);
+    pub fn decline_group(&self, invite: String) {
+        let mut e = self.lock();
+        if let Some(n) = invite_row(&e, &invite) {
+            e.decline_group(n);
+        }
     }
 
     pub fn send_group(&self, group: u32, text: String) -> Result<()> {
@@ -3302,18 +3310,18 @@ impl Account {
 
     /// Deletes the picked messages of chat `index` on this device; what
     /// is on its way stays. How many went.
-    pub fn delete_here(&self, index: u32, picked: Vec<Picked>) -> Result<u32> {
+    pub fn delete_here(&self, index: u32, picked: Vec<MessageKey>) -> Result<u32> {
         let n = self.with(index, |e, i| {
-            let rows = picked_rows(&e.data.contacts[i].messages, &picked, false);
+            let rows = picked_rows(&e.data.contacts[i].messages, &picked);
             e.delete_here(i, &rows)
         })??;
         Ok(n as u32)
     }
 
     /// As `delete_here`, for group `group`.
-    pub fn delete_group_here(&self, group: u32, picked: Vec<Picked>) -> Result<u32> {
+    pub fn delete_group_here(&self, group: u32, picked: Vec<MessageKey>) -> Result<u32> {
         let n = self.with_group(group, |e, g| {
-            let rows = picked_rows(&e.data.groups[g].messages, &picked, true);
+            let rows = picked_rows(&e.data.groups[g].messages, &picked);
             e.delete_group_here(g, &rows)
         })??;
         Ok(n as u32)
@@ -3391,9 +3399,9 @@ impl Account {
         })??)
     }
 
-    /// PLAN Q4: remind us of message `msg` (its `MessageView` id) there at
-    /// `at` (Unix seconds).
-    pub fn remind(&self, place: Place, msg: u64, at: u64) -> Result<()> {
+    /// PLAN Q4: remind us of message `msg` there at `at` (Unix seconds).
+    pub fn remind(&self, place: Place, msg: MessageKey, at: u64) -> Result<()> {
+        let msg = engine_key(&msg)?;
         Ok(match place {
             Place::Chat { index } => self.with(index, |e, i| e.remind(i, msg, at))?,
             Place::Group { index } => self.with_group(index, |e, g| e.remind_group(g, msg, at))?,
@@ -4296,6 +4304,64 @@ mod tests {
         ];
         assert!(answers(&theirs, &later, false).is_empty());
         assert_eq!(answers(&theirs, &later[..1], false).len(), 2);
+    }
+
+    /// Audit 2026-12-24 (before 0.95.0), finding 11: a member copied the id
+    /// of another's message.
+    #[test]
+    fn a_copied_id_is_not_picked_too() {
+        let row = |author| {
+            let mut m = Msg::default();
+            (m.id, m.author) = (Some(7), Some([author; 32]));
+            m
+        };
+        let msgs = [row(1), row(2)];
+        assert_eq!(picked_rows(&msgs, &[msg_key(&msgs[1])]), vec![1]);
+        assert!(picked_rows(&msgs[..1], &[msg_key(&msgs[1])]).is_empty());
+    }
+
+    /// The same audit, finding 12: another device answered the first invite.
+    #[test]
+    fn an_invite_is_answered_by_its_id() {
+        let dir = std::env::temp_dir().join(format!("termchat-ffi-invite-{}", std::process::id()));
+        let setup = Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let _rt = runtime().enter();
+        let mut e = Engine::setup(&dir.join("state"), &setup).unwrap();
+        for g in 1..=2 {
+            e.data.group_invites.push(GroupInvite {
+                from: [9; 32],
+                admins: Vec::new(),
+                roster: termchat_core::proto::Roster {
+                    group: [g; 16],
+                    no: 1,
+                    admin: [9; 32],
+                    name: "team".into(),
+                    members: Vec::new(),
+                    expires_in: None,
+                    signature: [0; 64],
+                },
+                relay_url: String::new(),
+                onion_url: None,
+                send_id: [0; 16],
+                reader: termchat_core::proto::ReaderGrant {
+                    recv_id: [0; 16],
+                    send_id: [0; 16],
+                    token: [0; 32],
+                },
+            });
+        }
+        let [first, second] = [0, 1].map(|n| invite_id(&e.data.group_invites[n]));
+        assert_eq!(invite_row(&e, &second), Some(1));
+        e.data.group_invites.remove(0);
+        assert_eq!(invite_row(&e, &first), None);
+        assert_eq!(invite_row(&e, &second), Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Three messages in one group thread: root, our answer, their answer.

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
-use termchat_core::proto::{GENERAL_CHANNEL, REACTIONS, Ref};
+use termchat_core::proto::{GENERAL_CHANNEL, REACTIONS};
 use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
 use termchat_engine::engine::{GroupFeed, Hit, HitChat, ThreadIndex, hit_row, search_rows};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
@@ -330,7 +330,13 @@ pub struct Chat {
     pub(crate) sound_file: Option<PathBuf>,
     /// Messages picked to delete on this device, by id: rows move as older
     /// messages expire. `None`: not picking.
-    picked: Option<Vec<Ref>>,
+    picked: Option<Vec<MsgKey>>,
+}
+
+/// Our message `id`, unless it was deleted.
+fn own_row(msgs: &[Msg], id: u64) -> Option<usize> {
+    msgs.iter()
+        .position(|m| m.mine && m.id == Some(id) && !m.deleted)
 }
 
 /// What SEND does with the typed text (ADR-025).
@@ -338,8 +344,9 @@ pub struct Chat {
 enum Compose {
     #[default]
     New,
-    /// An answer to this message; `theirs`: the contact's.
-    Reply(Ref),
+    /// An answer to this message. By key: in a group another member may copy
+    /// its id (ADR-062), and the message may go meanwhile.
+    Reply(MsgKey),
     /// New text for our message with this id.
     Edit(u64),
 }
@@ -373,7 +380,7 @@ enum Act {
     ChangeEvent(usize),
     CancelEvent(usize),
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
-    Remind(u64, u64),
+    Remind(MsgKey, u64),
     SaveBlock(termchat_engine::markdown::SavedBlock),
     /// ADR-082: the SSH keys of message `n`.
     SshKey(usize),
@@ -537,7 +544,7 @@ impl Chat {
         if matches!(self.dialog, None | Some(Dialog::LinkCode(_)))
             && let Some(i) = self.engine.pending_link()
         {
-            self.dialog = Some(Dialog::Link(i));
+            self.dialog = Some(Dialog::Link(self.engine.data.contacts[i].key));
         }
         for h in std::mem::take(&mut self.engine.happened) {
             match h {
@@ -1695,7 +1702,7 @@ impl Chat {
         self.threads_dirty = true;
         let text = std::mem::take(&mut self.thread_input);
         let done = match self.thread_edit {
-            Some(id) => match self.locate(at, Ref { id, theirs: false }) {
+            Some(id) => match own_row(self.msgs(at), id) {
                 Some(n) => self.engine.edit_group_message(g, n, &text),
                 None => Err("the message is gone; Esc to stop editing".into()),
             },
@@ -1727,10 +1734,7 @@ impl Chat {
         let msgs = self.msgs(at);
         let target = |n: usize| {
             let m: &Msg = &msgs[n];
-            m.id.map(|id| Ref {
-                id,
-                theirs: !m.mine,
-            })
+            m.id.map(|_| MsgKey::of(m))
         };
         let rich = match at {
             Open::Chat(i) => self.engine.rich(i),
@@ -1843,10 +1847,10 @@ impl Chat {
                     confirm_ai: None,
                 });
             }
-            Act::Remind(id, when) => {
+            Act::Remind(msg, when) => {
                 let done = match at {
-                    Open::Chat(i) => self.engine.remind(i, id, when),
-                    Open::Group(g) => self.engine.remind_group(g, id, when),
+                    Open::Chat(i) => self.engine.remind(i, msg, when),
+                    Open::Group(g) => self.engine.remind_group(g, msg, when),
                 };
                 if let Err(e) = done {
                     self.status = e;
@@ -1886,7 +1890,7 @@ impl Chat {
                 self.focus_input = true;
             }
             Act::Edit(n) => {
-                if let Some(Ref { id, .. }) = target(n) {
+                if let Some(id) = msgs[n].id {
                     self.input = msgs[n].text.clone();
                     self.compose = Compose::Edit(id);
                     self.focus_input = true;
@@ -2197,11 +2201,10 @@ impl Chat {
         });
     }
 
-    fn locate(&self, at: Open, r: Ref) -> Option<usize> {
-        let group = matches!(at, Open::Group(_));
-        self.msgs(at)
-            .iter()
-            .position(|m| m.id == Some(r.id) && (group || m.mine != r.theirs) && !m.deleted)
+    /// Where message `key` is now, unless it was deleted.
+    fn locate(&self, at: Open, key: MsgKey) -> Option<usize> {
+        let msgs = self.msgs(at);
+        key.row(msgs).filter(|&n| !msgs[n].deleted)
     }
 
     fn header(&mut self, ui: &mut egui::Ui, p: &Pal, i: usize, request: bool) {
@@ -2914,7 +2917,7 @@ impl Chat {
                 (Some(n), Open::Group(g)) => self.engine.reply_group(g, n, &text),
                 (None, _) => Err(gone.into()),
             },
-            (Compose::Edit(id), _) => match (self.locate(at, Ref { id, theirs: false }), at) {
+            (Compose::Edit(id), _) => match (own_row(self.msgs(at), id), at) {
                 (Some(n), Open::Chat(i)) => self.engine.edit_message(i, n, &text),
                 (Some(n), Open::Group(g)) => self.engine.edit_group_message(g, n, &text),
                 (None, _) => Err("the message is gone; Esc to stop editing".into()),
@@ -3278,7 +3281,7 @@ struct View<'a> {
     /// ADR-046 amendment 1: in Notes, the filter chosen.
     filter: Option<&'a NoteFilter>,
     /// Picking messages to delete: a click picks instead.
-    picked: Option<&'a [Ref]>,
+    picked: Option<&'a [MsgKey]>,
     threads: Option<&'a ThreadIndex>,
     /// The thread panel: only these rows, in this order, with no quote and
     /// no way into a thread (audit 2026-12-06b, finding 8).
@@ -3418,12 +3421,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             mark.push_str(" · edited");
         }
         let align = if m.mine { Align::Max } else { Align::Min };
-        let me = m.id.map(|id| Ref {
-            id,
-            theirs: !m.mine,
-        });
-        let on = me.is_some_and(|r| v.picked.is_some_and(|p| p.contains(&r)));
         let key = MsgKey::of(m);
+        let on = v.picked.is_some_and(|p| p.contains(&key));
         let jump = v.jump.filter(|(k, _)| *k == key);
         let highlighted = v.jump_highlight == Some(key);
         ui.with_layout(Layout::top_down(align), |ui| {
@@ -3563,7 +3562,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             // ADR-046: a note answers no one and takes no reactions.
             let note = v.filter.is_some();
             if v.picked.is_some() {
-                if me.is_some() && under.as_ref().is_some_and(|r| r.clicked()) {
+                if m.id.is_some() && under.as_ref().is_some_and(|r| r.clicked()) {
                     act = Some(Act::Pick(n));
                 }
             } else if let Some(r) = under.filter(|_| pointable || (m.file.is_none() && !m.deleted))
@@ -3676,13 +3675,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         act = Some(Act::AskPack(n));
                         ui.close();
                     }
-                    if m.expires_at.is_none()
-                        && let Some(id) = m.id
-                    {
+                    if m.expires_at.is_none() && m.id.is_some() {
                         ui.menu_button("Remind me", |ui| {
                             for s in LATER {
                                 if ui.button(format!("In {}", span(s))).raised().clicked() {
-                                    act = Some(Act::Remind(id, now() + s));
+                                    act = Some(Act::Remind(MsgKey::of(m), now() + s));
                                     ui.close();
                                 }
                             }
@@ -4141,6 +4138,7 @@ fn shift_enter(e: &egui::Event) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
+    use termchat_core::proto::Ref;
     use termchat_engine::engine::now;
 
     #[test]
@@ -4278,6 +4276,48 @@ mod tests {
         assert_eq!(unread(&chat), 1);
         chat.switch_feed(GroupFeed::default());
         assert_eq!(chat.input, "for dev");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-24 (before 0.95.0), findings 10 and 11: a member copied
+    /// the id of another's message.
+    #[test]
+    fn a_copied_id_takes_no_answer_and_no_pick() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-copy-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        engine.data.groups[0].messages.clear();
+        for author in [1, 2] {
+            let mut m = Msg::default();
+            (m.id, m.author, m.at) = (Some(7), Some([author; 32]), now());
+            m.status = Status::Received;
+            engine.data.groups[0].messages.push(m);
+        }
+        let mut chat = Chat::new(engine);
+        chat.select_group(0);
+        let first = MsgKey::of(&chat.engine.data.groups[0].messages[0]);
+        chat.act(Open::Group(0), Act::Pick(1));
+        assert_eq!(chat.delete_picked(), Ok(1));
+        assert_eq!(
+            MsgKey::of(&chat.engine.data.groups[0].messages[0]),
+            first,
+            "the copy was picked"
+        );
+        let mut copy = Msg::default();
+        (copy.id, copy.author, copy.at) = (Some(7), Some([2; 32]), now());
+        chat.engine.data.groups[0].messages.push(copy);
+        chat.compose = Compose::Reply(first);
+        chat.engine.data.groups[0].messages.remove(0);
+        assert_eq!(chat.locate(Open::Group(0), first), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5011,7 +5051,7 @@ mod tests {
             msg.channel = dev;
         }
         let at = termchat_engine::engine::now() + 60;
-        let answer = engine.data.groups[0].messages[1].id.unwrap();
+        let answer = MsgKey::of(&engine.data.groups[0].messages[1]);
         engine.remind_group(0, answer, at).unwrap();
         let mut chat = Chat::new(engine);
         chat.select_group(0);

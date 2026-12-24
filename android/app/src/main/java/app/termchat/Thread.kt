@@ -59,7 +59,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var unsend by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var moddelete by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
-    var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
+    var reminding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
     var changeEvent by remember(thread.root) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     val group = a.groups().firstOrNull { it.index == thread.index }
@@ -109,7 +109,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                         "mod-delete" -> moddelete = key
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
-                        "remind" -> reminding = msg.id
+                        "remind" -> reminding = messageKeyOf(msg)
                         "pin" -> {
                             runCatching { a.pinGroupMessage(thread.index, key) }.onFailure(fail)
                             m.changed()
@@ -236,7 +236,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         }
     }
     forwarding?.let { at -> ForwardTo(m, place, at) { forwarding = null } }
-    reminding?.let { id -> RemindIn(m, place, id) { reminding = null } }
+    reminding?.let { key -> RemindIn(m, place, key) { reminding = null } }
     voters?.let { (author, id) ->
         runCatching { a.groupMessages(thread.index).firstOrNull { it.id == id }?.poll }.getOrNull()?.let { poll ->
             PollVoters(poll) { voters = null }

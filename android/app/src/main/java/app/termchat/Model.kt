@@ -423,8 +423,29 @@ class Model(private val context: Context) : Listener {
 
     private fun nearbyEnd() { nearby?.stop(); nearby = null }
 
+    /** Who waits for the system's "new file" dialog; it holds an open account. */
+    var newFile: ((Uri?) -> Unit)? = null
+
+    fun newFilePicked(uri: Uri?) {
+        val picked = newFile
+        newFile = null
+        if (picked != null) return picked(uri)
+        uri ?: return
+        // The app locked, or was closed: the system has made the file already.
+        // Only an empty one goes: the person may have picked a file of theirs.
+        thread {
+            runCatching {
+                val empty = context.contentResolver.openInputStream(uri)!!.use { it.read() } == -1
+                if (empty) android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+            }
+        }
+        // After a wipe nothing here tells that the app was used.
+        if (wipes == 0) notice = "Nothing was saved: the app locked first. Unlock it and save again."
+    }
+
     /** Saves and drops every key and message from memory. */
     fun lock() {
+        newFile = null
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
         nearbyEnd()
@@ -475,6 +496,7 @@ class Model(private val context: Context) : Listener {
         leaving = false
         wipeAnyway = null
         wipedNote = note
+        newFile = null
         wipes++
         screen = Screen.Start
         context.cacheDir.deleteRecursively()

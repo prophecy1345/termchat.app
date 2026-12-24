@@ -311,8 +311,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     }
 
     // Backup: written to a private temporary file, copied to where the user picked, then erased.
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
+    val save = rememberNewFile("application/octet-stream") { uri ->
+        uri ?: return@rememberNewFile
         val pw = f2
         val duress = f4.ifEmpty { null }
         val tmp = File(context.cacheDir, "backup")
@@ -350,7 +350,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
 
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> m.notifyOn(ok) }
     var savePack by remember { mutableStateOf<ByteArray?>(null) }
-    val savePackTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val savePackTo = rememberNewFile("text/plain") { uri ->
         val bytes = savePack
         savePack = null
         if (uri != null && bytes != null) {
@@ -630,7 +630,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                 }
                 Flat("Save", enabled = pack.valid) {
                     runCatching { a.emojiPackFile(pack.hash) }
-                        .onSuccess { savePack = it.data; savePackTo.launch(it.name) }
+                        .onSuccess { savePack = it.data; savePackTo(it.name) }
                         .onFailure { result = it.message ?: "$it" }
                     packAction = null
                 }
@@ -736,7 +736,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         Field(f4, { f4 = it }, "Duress password (optional)", Modifier.fillMaxWidth(), secret = true)
                         Field(f5, { f5 = it }, "Repeat duress password", Modifier.fillMaxWidth(), secret = true)
                         Flat("Choose where to save", enabled = !m.busy) {
-                            if (f2 != f3 || f4 != f5) result = "passwords do not match" else save.launch("termchat-backup")
+                            if (f2 != f3 || f4 != f5) result = "passwords do not match" else save("termchat-backup")
                         }
                     }
                     "ai" -> {

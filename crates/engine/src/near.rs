@@ -590,6 +590,9 @@ impl Engine {
                 m.mark_sent();
             }
         }
+        for d in (c.messages.iter_mut()).filter_map(|m| m.file.as_mut()?.carry.as_mut()) {
+            d.key_there |= d.key_id.is_some_and(|k| taken.iter().any(|t| t.0 == k));
+        }
         c.near.kept.retain(|k| !got(k));
         if let Some(l) = self.near.links.get_mut(&c.key) {
             l.have = Some(have);

@@ -142,6 +142,12 @@ struct App {
 impl App {
     /// Saves and forgets the open state; the password opens it again.
     fn lock(&mut self) {
+        self.finish();
+        self.screen = Screen::Unlock(Unlock::default());
+    }
+
+    /// Gives the relay a moment to answer, and saves.
+    fn finish(&mut self) {
         if let Screen::Main(chat) = &mut self.screen {
             // What was sent just before closing must still reach the relay:
             // the ratchet has moved on, a lost frame stays lost.
@@ -154,7 +160,6 @@ impl App {
             }
             chat.persist();
         }
-        self.screen = Screen::Unlock(Unlock::default());
     }
 
     /// Everything is erased: a first run again, with `note` (empty after the
@@ -276,9 +281,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Screen::Main(chat) = &mut self.screen {
-            chat.persist();
-        }
+        self.finish();
     }
 }
 

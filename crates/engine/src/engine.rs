@@ -47,7 +47,9 @@ mod carry;
 mod carry_disk;
 #[path = "carry_files.rs"]
 mod carry_files;
-pub use carry_files::{CarryArrived, CarryIn, CarryKeys, CarryNews, CarryOut, CarryStep};
+pub use carry_files::{
+    CarryArrived, CarryIn, CarryKeys, CarryNews, CarryOut, CarryStep, CarryWrote,
+};
 #[cfg(test)]
 #[path = "audit_tests.rs"]
 mod audit;
@@ -460,7 +462,7 @@ pub struct Engine {
     path: PathBuf,
     spooling: Weak<PathBuf>,
     /// ADR-097 amendment 2: documents from a file are being written.
-    arriving: Weak<()>,
+    arriving: Weak<carry_files::Gate>,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -701,8 +703,10 @@ fn later(text: &str, at: u64) -> Result<data::Later, String> {
 /// A reminder at `at` of the message called `id` in `messages` (PLAN Q4).
 /// It keeps no copy of the text, and goes with the message: not of a
 /// disappearing one, whose timer it would outlive.
-fn reminder(messages: &[Msg], id: u64, at: u64) -> Result<data::Later, String> {
-    let m = find(messages, id).ok_or("no such message")?;
+fn reminder(messages: &[Msg], key: data::MsgKey, at: u64) -> Result<data::Later, String> {
+    let m = (key.row(messages).map(|n| &messages[n]))
+        .filter(|m| !m.deleted && m.id.is_some())
+        .ok_or("no such message")?;
     if m.expires_at.is_some() {
         return Err("a disappearing message is kept for no reminder".into());
     }
@@ -712,19 +716,13 @@ fn reminder(messages: &[Msg], id: u64, at: u64) -> Result<data::Later, String> {
     Ok(data::Later {
         at,
         remind: true,
-        of: Some(id),
+        of: m.id,
         // Audit 2026-12-13, finding 9: bound to its author, as event
         // reminders are; another author may reuse the id.
         author: m.author,
         author_mine: m.mine,
         ..Default::default()
     })
-}
-
-/// Message `id`, if it is still here. Ids are random u64s chosen by each
-/// author; two alike in one chat are not expected.
-fn find(messages: &[Msg], id: u64) -> Option<&Msg> {
-    messages.iter().find(|m| m.id == Some(id) && !m.deleted)
 }
 
 /// The message a reminder names. Event reminders also bind the author and
@@ -2922,6 +2920,10 @@ impl Engine {
         self.nearby_stop();
         self.radio_stop();
         self.delete_device_key();
+        // A file may be read just now: it makes nothing in the spool any more.
+        if let Some(gate) = self.arriving.upgrade() {
+            gate.shut();
+        }
         let happened = match data::wipe(&self.path) {
             Ok(()) => {
                 self.gone = true;
@@ -3274,14 +3276,20 @@ impl Engine {
         };
         match got.body {
             // A stranger's texts wait out of sight until the request is accepted.
-            Body::Text { text, .. } | Body::Message { text, .. } if got.request => {
+            Body::Text {
+                text, expires_in, ..
+            }
+            | Body::Message {
+                text, expires_in, ..
+            } if got.request => {
+                let at = now();
                 let c = &mut self.data.contacts[i];
                 match c.hidden.len() < MAX_HIDDEN {
                     true => c.hidden.push(Msg {
                         mine: false,
                         text,
-                        at: now(),
-                        expires_at: None,
+                        at,
+                        expires_at: expires_in.map(|s| at + u64::from(s)),
                         status: Status::Received,
                         file: None,
                         poll: None,
@@ -3941,8 +3949,10 @@ impl Engine {
                     m.expires_at.is_some_and(|e| e <= t)
                 });
             }
+            let before = before + c.hidden.len();
             c.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
-            changed |= c.messages.len() != before;
+            c.hidden.retain(|m| m.expires_at.is_none_or(|e| e > t));
+            changed |= c.messages.len() + c.hidden.len() != before;
         }
         let own = self.identity_key();
         for g in &mut self.data.groups {
@@ -4441,21 +4451,21 @@ impl Engine {
         self.plan(|d| &mut d.groups[g].later, later)
     }
 
-    /// Reminds us of message `id` of chat `i` at `at` (PLAN Q4): listed
+    /// Reminds us of message `msg` of chat `i` at `at` (PLAN Q4): listed
     /// with what waits to go later, kept only here, never sent.
-    pub fn remind(&mut self, i: usize, id: u64, at: u64) -> Result<(), String> {
+    pub fn remind(&mut self, i: usize, msg: data::MsgKey, at: u64) -> Result<(), String> {
         let c = self.data.contacts.get(i).ok_or("no such chat")?;
         if c.no_history {
             return Err("a chat without history keeps nothing for later".into());
         }
-        let l = reminder(&c.messages, id, at)?;
+        let l = reminder(&c.messages, msg, at)?;
         self.plan(|d| &mut d.contacts[i].later, l)
     }
 
     /// As `remind`, in group `g`.
-    pub fn remind_group(&mut self, g: usize, id: u64, at: u64) -> Result<(), String> {
+    pub fn remind_group(&mut self, g: usize, msg: data::MsgKey, at: u64) -> Result<(), String> {
         let group = self.data.groups.get(g).ok_or("no such group")?;
-        let l = reminder(&group.messages, id, at)?;
+        let l = reminder(&group.messages, msg, at)?;
         self.plan(|d| &mut d.groups[g].later, l)
     }
 
@@ -6691,12 +6701,12 @@ mod tests {
         let i = e.index(&NOTES_KEY).unwrap();
         e.send(i, "call the bank").unwrap();
         e.send(i, "fades").unwrap();
-        let id = |e: &Engine, n: usize| e.data.contacts[i].messages[n].id.unwrap();
         let last = e.data.contacts[i].messages.len() - 1;
         e.data.contacts[i].messages[last].expires_at = Some(now() + 60);
-        assert!(e.remind(i, id(&e, last), now() + 60).is_err());
-        assert!(e.remind(i, id(&e, last - 1), now() - 1).is_err());
-        e.remind(i, id(&e, last - 1), now() + 3_600).unwrap();
+        let key = |e: &Engine, n: usize| data::MsgKey::of(&e.data.contacts[i].messages[n]);
+        assert!(e.remind(i, key(&e, last), now() + 60).is_err());
+        assert!(e.remind(i, key(&e, last - 1), now() - 1).is_err());
+        e.remind(i, key(&e, last - 1), now() + 3_600).unwrap();
         // No copy of the text: it is read from the message.
         let l = &e.data.contacts[i].later[0];
         assert!(l.text.is_empty());
@@ -7034,7 +7044,10 @@ mod tests {
             m
         };
         let mut msgs = vec![row("first", Some([1; 32])), row("second", Some([2; 32]))];
-        let l = reminder(&msgs, 7, now() + 60).unwrap();
+        let of = |n: usize| reminder(&msgs, data::MsgKey::of(&msgs[n]), now() + 60).unwrap();
+        // The one that was picked (audit 2026-12-24, before 0.95.0, 17).
+        assert_eq!(later_text(&of(1), &msgs), "second");
+        let l = of(0);
         assert_eq!(later_text(&l, &msgs), "first");
         msgs[0].wipe();
         assert_eq!(later_text(&l, &msgs), "", "not the other author's");

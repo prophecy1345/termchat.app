@@ -306,21 +306,25 @@ impl Engine {
             .filter(|c| c.ai)
             .map(|c| c.key)
             .ok_or("no such AI contact")?;
-        self.cancel_ai_key(&key, "cancelled");
-        if let Some(at) = self.data.ai_contacts.iter().position(|c| c.contact == key) {
-            self.data.ai_contacts.remove(at);
+        // A change the disk did not take is not done.
+        let settings = (self.data.ai_contacts.iter().position(|c| c.contact == key))
+            .map(|at| (at, self.data.ai_contacts.remove(at)));
+        let contact = self.data.contacts.remove(index);
+        if !self.persist() {
+            self.data.contacts.insert(index, contact);
+            if let Some((at, settings)) = settings {
+                self.data.ai_contacts.insert(at, settings);
+            }
+            return Err(AI_SAVE_FAILED.into());
         }
+        self.cancel_ai_key(&key, "cancelled");
         self.ai_in_flight.remove(&key);
         self.ai_generations.remove(&key);
         self.ai_pending.retain(|_, (k, _)| k != &key);
-        for m in &self.data.contacts[index].messages {
+        for m in &contact.messages {
             if let Some(id) = m.id {
                 self.ai_payloads.remove(&id);
             }
-        }
-        self.data.contacts.remove(index);
-        if !self.persist() {
-            return Err(AI_SAVE_FAILED.into());
         }
         Ok(())
     }
@@ -700,6 +704,7 @@ impl Engine {
                         self.data.contacts[i].messages[row].status = Status::Sent;
                     }
                     let unread = self.open != Some(key);
+                    let timer = self.data.contacts[i].expires_in;
                     // Before any question queued meanwhile, so memory pairs
                     // the answer with its own question (Codex review
                     // 2026-12-05, 6).
@@ -716,6 +721,7 @@ impl Engine {
                         answer.mine = false;
                         answer.text = text;
                         answer.at = now();
+                        answer.expires_at = timer.map(|s| answer.at + u64::from(s));
                         answer.status = Status::Received;
                         // Its question is gone: no part of what goes next.
                         answer.ai_before_clear = row.is_none();
@@ -1179,6 +1185,39 @@ mod tests {
         e.add_ai(url, "model").unwrap();
         assert_eq!(e.data.ai_contacts.len(), 1);
         assert_eq!(e.data.contacts.iter().filter(|c| c.ai).count(), 1);
+        cleanup(dir);
+    }
+
+    /// Audit 2026-12-24 (before 0.95.0), finding 15.
+    #[tokio::test]
+    async fn a_failed_delete_keeps_the_ai_contact() {
+        let (mut e, dir) = offline("ai-delete-unsaved");
+        let i = e.add_ai("http://127.0.0.1:9/v1", "model").unwrap();
+        prior(&mut e, i, "Q", "A");
+        e.broken_disk = true;
+        assert!(e.delete_ai_at(i).is_err());
+        assert_eq!(e.data.contacts[i].messages.len(), 2);
+        assert_eq!(e.data.ai_contacts.len(), 1);
+        e.broken_disk = false;
+        e.delete_ai_at(i).unwrap();
+        assert!(e.data.ai_contacts.is_empty());
+        cleanup(dir);
+    }
+
+    /// Audit 2026-12-24 (before 0.95.0), finding 14.
+    #[tokio::test]
+    async fn an_answer_disappears_as_the_chat_says() {
+        let (mut e, dir) = offline("ai-timer");
+        let i = e.add_ai("http://127.0.0.1:9/v1", "model").unwrap();
+        e.data.contacts[i].expires_in = Some(60);
+        let key = e.data.contacts[i].key;
+        let generation = e.next_ai_generation(key);
+        e.ai_in_flight.insert(key, 99);
+        let late = Ok(vec!["A".to_string()]);
+        e.ai_results_tx.send((key, generation, late)).unwrap();
+        e.finish_ai();
+        let answer = e.data.contacts[i].messages.last().unwrap();
+        assert_eq!(answer.expires_at, Some(answer.at + 60));
         cleanup(dir);
     }
 

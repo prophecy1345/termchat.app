@@ -110,6 +110,15 @@ impl Engine {
         self.data.contacts.iter().position(|c| c.own && !c.link_ok)
     }
 
+    /// The device with `key`, while its link is still to be confirmed: rows
+    /// move under an open dialog.
+    pub fn linking(&self, key: &Ed25519Key) -> Option<usize> {
+        self.index(key).filter(|&i| {
+            let c = &self.data.contacts[i];
+            c.own && !c.link_ok
+        })
+    }
+
     /// The fingerprint both screens show while linking: the identity's.
     pub fn link_fingerprint(&self) -> String {
         let id = self.identity_key();
@@ -126,8 +135,11 @@ impl Engine {
         }
         c.link_ok = true;
         if self.is_primary() {
+            // Saved with the list, not before it: nobody asks again about a
+            // device confirmed but not on the list.
+            self.finish_link(i);
             self.persist();
-            return self.finish_link(i);
+            return;
         }
         // Our queue for the primary goes first, then that we agree, with our
         // proof that we join its identity (ADR-030).

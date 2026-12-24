@@ -287,8 +287,8 @@ pub enum Dialog {
         code: String,
         error: String,
     },
-    /// The fingerprint to compare on both screens, for own device `i`.
-    Link(usize),
+    /// The fingerprint to compare on both screens, for this own device.
+    Link([u8; 32]),
     /// Remove this device?
     RemoveDevice([u8; 32]),
     /// A device's new label, seen only by our own devices.
@@ -2498,7 +2498,7 @@ impl Chat {
                 if go {
                     match self.engine.add_device(code.trim()) {
                         Ok(i) => {
-                            self.dialog = Some(Dialog::Link(i));
+                            self.dialog = Some(Dialog::Link(self.engine.data.contacts[i].key));
                             return false;
                         }
                         Err(e) => *error = e,
@@ -2506,7 +2506,13 @@ impl Chat {
                 }
                 stay
             }
-            Dialog::Link(i) if self.engine.link_waiting(*i) => {
+            Dialog::Link(key) if self.engine.linking(key).is_none() => {
+                self.status = "this device is no longer waiting".into();
+                false
+            }
+            Dialog::Link(key)
+                if (self.engine.linking(key)).is_some_and(|i| self.engine.link_waiting(i)) =>
+            {
                 ui.set_width(560.0);
                 ui.heading("Link a device");
                 ui.add_space(6.0);
@@ -2514,13 +2520,15 @@ impl Chat {
                 ui.add_space(10.0);
                 ui.spinner();
                 if actions(ui, |ui| ui.button("Cancel").raised().clicked()) {
-                    self.engine.delete(*i);
+                    if let Some(i) = self.engine.linking(key) {
+                        self.engine.delete(i);
+                    }
                     self.status = "linking cancelled".into();
                     return false;
                 }
                 true
             }
-            Dialog::Link(i) => {
+            Dialog::Link(key) => {
                 ui.set_width(560.0);
                 ui.heading("Link a device");
                 ui.add_space(6.0);
@@ -2534,12 +2542,16 @@ impl Chat {
                 );
                 let (go, stay) = buttons(ui, p, "The same");
                 if go {
-                    self.engine.confirm_link(*i);
+                    if let Some(i) = self.engine.linking(key) {
+                        self.engine.confirm_link(i);
+                    }
                     self.status = LINK_CONFIRMED.into();
                     return false;
                 }
                 if !stay {
-                    self.engine.delete(*i);
+                    if let Some(i) = self.engine.linking(key) {
+                        self.engine.delete(i);
+                    }
                     self.status = "linking cancelled".into();
                 }
                 stay

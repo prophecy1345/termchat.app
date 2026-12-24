@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -7,6 +9,7 @@ use std::time::Duration;
 
 use tokio::{sync::watch, task::JoinHandle};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use zbus::export::futures_core::Stream;
 use zbus::zvariant::{ObjectPath, Value};
 use zbus::{Connection, Proxy, fdo, interface};
 
@@ -37,15 +40,7 @@ impl Platform {
         let ready = Arc::new(AtomicBool::new(false));
         let registered = ready.clone();
         let task = tokio::spawn(async move {
-            if let Ok(Ok(conn)) = tokio::time::timeout(
-                Duration::from_secs(2),
-                register(Arc::new(events), rx.clone()),
-            )
-            .await
-            {
-                registered.store(true, Ordering::Relaxed);
-                let _ = publish_icons(&conn, rx).await;
-            }
+            let _ = run(Arc::new(events), rx, &registered).await;
         });
         Some(Self {
             unread,
@@ -74,15 +69,55 @@ impl Drop for Platform {
     }
 }
 
-async fn register(events: Arc<Events>, unread: watch::Receiver<bool>) -> zbus::Result<Connection> {
-    let conn = Connection::session().await?;
-    if !fdo::DBusProxy::new(&conn)
-        .await?
-        .name_has_owner(WATCHER.try_into()?)
-        .await?
-    {
-        return Err(zbus::Error::Failure("no tray watcher".into()));
+/// Keeps the icon in the tray for as long as the app runs, `ready` while it
+/// is there. A panel that restarts knows nothing of us: each new owner of the
+/// watcher's name is told (audit 2026-12-24, before 0.95.0, finding 13).
+async fn run(
+    events: Arc<Events>,
+    mut unread: watch::Receiver<bool>,
+    ready: &AtomicBool,
+) -> zbus::Result<()> {
+    let conn = serve(events, unread.clone()).await?;
+    let bus = fdo::DBusProxy::new(&conn).await?;
+    // Before the first try, so no owner is missed in between.
+    let mut owners = pin!(
+        bus.receive_name_owner_changed_with_args(&[(0, WATCHER)])
+            .await?
+    );
+    ready.store(register(&conn).await, Ordering::Relaxed);
+    let item = conn.object_server().interface::<_, Item>(ITEM).await?;
+    loop {
+        tokio::select! {
+            changed = unread.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+                Item::new_icon(item.signal_emitter()).await?;
+            }
+            change = poll_fn(|cx| owners.as_mut().poll_next(cx)) => {
+                let Some(change) = change else { return Ok(()) };
+                let here = change.args()?.new_owner().is_some();
+                ready.store(here && register(&conn).await, Ordering::Relaxed);
+            }
+        }
     }
+}
+
+/// Tells the tray's watcher about our icon: `false` if there is none, or it
+/// does not answer.
+async fn register(conn: &Connection) -> bool {
+    let call = async {
+        let watcher = Proxy::new(conn, WATCHER, "/StatusNotifierWatcher", WATCHER).await?;
+        watcher
+            .call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM,))
+            .await
+    };
+    let done = tokio::time::timeout(Duration::from_secs(2), call).await;
+    matches!(done, Ok(Ok(())))
+}
+
+async fn serve(events: Arc<Events>, unread: watch::Receiver<bool>) -> zbus::Result<Connection> {
+    let conn = Connection::session().await?;
     let icons = [pixmap(false), pixmap(true)];
     conn.object_server()
         .at(
@@ -95,20 +130,7 @@ async fn register(events: Arc<Events>, unread: watch::Receiver<bool>) -> zbus::R
         )
         .await?;
     conn.object_server().at(MENU, Menu(events)).await?;
-    let watcher = Proxy::new(&conn, WATCHER, "/StatusNotifierWatcher", WATCHER).await?;
-    watcher
-        .call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM,))
-        .await?;
-    drop(watcher);
     Ok(conn)
-}
-
-async fn publish_icons(conn: &Connection, mut unread: watch::Receiver<bool>) -> zbus::Result<()> {
-    let item = conn.object_server().interface::<_, Item>(ITEM).await?;
-    while unread.changed().await.is_ok() {
-        Item::new_icon(item.signal_emitter()).await?;
-    }
-    Ok(())
 }
 
 type Pixmap = (i32, i32, Vec<u8>);

@@ -689,12 +689,10 @@ impl Engine {
         if self.data.groups.iter().any(|g| g.id == id && !g.left) {
             return Err("already in this group".into());
         }
-        // Invited back after leaving: the old read-only copy goes, one entry per group.
-        self.data.groups.retain(|g| g.id != id);
         self.core()
             .group_start(id, now())
             .map_err(|e| e.to_string())?;
-        self.data.groups.push(Group {
+        let group = Group {
             id,
             roster: Some(inv.roster),
             relay_url: inv.relay_url,
@@ -710,8 +708,20 @@ impl Engine {
                 log_before: None,
             }),
             ..Default::default()
-        });
-        let g = self.data.groups.len() - 1;
+        };
+        // Invited back after leaving: in place of the old read-only copy. An
+        // open screen names a group by its place (audit 2026-12-24, before
+        // 0.95.0, finding 4).
+        let g = match self.data.groups.iter().position(|g| g.id == id) {
+            Some(g) => {
+                self.data.groups[g] = group;
+                g
+            }
+            None => {
+                self.data.groups.push(group);
+                self.data.groups.len() - 1
+            }
+        };
         self.group_system(
             g,
             "you joined: messages from before are not shared with new members".into(),
@@ -5889,6 +5899,15 @@ impl Engine {
         let gid = group.id;
         let me = self.me();
         let admins = group.admin_keys();
+        // The role is the identity's, and only the main device hands it on
+        // (audit 2026-12-24, before 0.95.0, finding 3).
+        if !group.restore_hold
+            && !self.is_primary()
+            && admins.len() > 1
+            && admins.contains(&self.identity_key())
+        {
+            return Err("you are an admin here: leave the group on your main device".into());
+        }
         let roster_no = group.roster.as_ref().map_or(0, |r| r.no);
         // Frames still unconfirmed are dropped first, so what follows goes out.
         self.stop_group_writes(g, true);

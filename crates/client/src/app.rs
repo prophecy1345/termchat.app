@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref, SLOW_MODE_SECS};
+use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, SLOW_MODE_SECS};
 
 use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
@@ -190,7 +190,7 @@ pub enum Popup {
     SearchAll(SearchAllState),
     /// ADR-048: choose an address from a picked message to copy.
     Links {
-        message: Ref,
+        message: MsgKey,
         at: usize,
         scroll: usize,
     },
@@ -258,13 +258,13 @@ pub enum Popup {
     /// ADR-065: the open group's moderation log, scrolled to this row.
     ModLog(usize),
     /// Contacts the admin can invite, with the highlighted row.
-    InviteToGroup(usize),
+    InviteToGroup(Option<Ed25519Key>),
     /// ADR-045: the open contact is introduced to the highlighted one.
-    Introduce(usize),
+    Introduce(Option<Ed25519Key>),
     /// Message `at` of the open chat goes to the chosen chat or group.
     Forward {
         at: MsgKey,
-        to: usize,
+        to: Option<To>,
         confirm_ai: bool,
     },
     /// A locally prepared AI attachment waiting for its explicit confirmation.
@@ -299,9 +299,9 @@ pub enum Popup {
     DeleteHere,
     /// PLAN Q4: send the typed text later, or cancel one waiting.
     Later(usize),
-    /// PLAN Q4: when to remind us of message `id`, with the highlighted row.
+    /// PLAN Q4: when to remind us of this message, with the highlighted row.
     Remind {
-        id: u64,
+        msg: MsgKey,
         row: usize,
     },
     /// ADR-028: this device's link code, to paste on the main device.
@@ -322,8 +322,8 @@ pub enum Popup {
     Devices(usize),
     /// A new device's link code being pasted.
     AddDevice(Input),
-    /// The fingerprint to compare on both screens, for own device `i`.
-    Link(usize),
+    /// The fingerprint to compare on both screens, for this own device.
+    Link(Ed25519Key),
     /// Remove this device?
     RemoveDevice(Ed25519Key),
     /// A device's new label, seen only by our own devices.
@@ -374,13 +374,39 @@ impl Default for EventForm {
 pub const NEW_POLL_KEY: u8 = 99;
 pub const NEW_EVENT_KEY: u8 = 98;
 
+/// Where a forwarded message goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum To {
+    Chat(Ed25519Key),
+    Group([u8; 16]),
+}
+
+/// The row above or below `at` in a picker. The rows are kept by key: the
+/// list is sorted again under it (audit 2026-12-24, before 0.95.0, finding 1).
+fn step<T: Copy + PartialEq>(rows: &[T], at: Option<T>, key: KeyCode) -> Option<T> {
+    let n = rows.iter().position(|r| Some(*r) == at);
+    let to = match (n, key) {
+        (None, _) => 0,
+        (Some(n), KeyCode::Up) => n.saturating_sub(1),
+        (Some(n), _) => (n + 1).min(rows.len() - 1),
+    };
+    rows.get(to).copied()
+}
+
+/// Our message `id`, unless it was deleted.
+fn own_row(msgs: &[data::Msg], id: u64) -> Option<usize> {
+    msgs.iter()
+        .position(|m| m.mine && m.id == Some(id) && !m.deleted)
+}
+
 /// What Enter does with the typed text (ADR-025).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Compose {
     #[default]
     New,
-    /// An answer to this message; `theirs`: the contact's.
-    Reply(Ref),
+    /// An answer to this message. By key: in a group another member may copy
+    /// its id (ADR-062), and the message may go meanwhile.
+    Reply(MsgKey),
     /// An answer to the root of the open thread, by key.
     Thread(MsgKey),
     /// New text for our message with this id.
@@ -480,9 +506,9 @@ pub struct Main {
     /// `picked` and its message's key when last seen: rows move as older
     /// messages expire (audit 2026-12-12, finding 4).
     picked_key: Option<(usize, MsgKey)>,
-    /// Messages marked with Space to delete on this device, by id: rows
+    /// Messages marked with Space to delete on this device, by key: rows
     /// move as older messages expire.
-    pub marked: Vec<Ref>,
+    pub marked: Vec<MsgKey>,
     /// ADR-046 amendment 1: which notes Notes shows.
     pub note_filter: NoteFilter,
     pub compose: Compose,
@@ -1300,7 +1326,7 @@ impl Main {
         if matches!(self.popup, None | Some(Popup::LinkCode(_)))
             && let Some(i) = self.engine.pending_link()
         {
-            self.popup = Some(Popup::Link(i));
+            self.popup = Some(Popup::Link(self.engine.data.contacts[i].key));
         }
         for h in std::mem::take(&mut self.engine.happened) {
             match h {
@@ -2154,16 +2180,13 @@ impl Main {
             .collect()
     }
 
-    /// Where the message `r` points at is now, in the open chat. In a group
-    /// the id alone names it.
-    fn locate(&self, r: Ref) -> Option<usize> {
-        let group = self.group_index().is_some();
-        self.messages()
-            .iter()
-            .position(|m| m.id == Some(r.id) && (group || m.mine != r.theirs) && !m.deleted)
+    /// Where message `key` of the open chat is now, unless it was deleted.
+    fn locate(&self, key: MsgKey) -> Option<usize> {
+        let msgs = self.messages();
+        key.row(msgs).filter(|&n| !msgs[n].deleted)
     }
 
-    pub(crate) fn links(&self, message: Ref) -> Vec<String> {
+    pub(crate) fn links(&self, message: MsgKey) -> Vec<String> {
         self.locate(message)
             .and_then(|at| self.messages().get(at))
             .filter(|m| m.file.is_none() && m.poll.is_none())
@@ -2193,7 +2216,7 @@ impl Main {
         };
         // Every member of a group reads answers and reactions (ADR-027).
         let rich = group.is_some() || self.engine.rich(i);
-        let target = id.map(|id| Ref { id, theirs: !mine });
+        let target = id.map(|_| MsgKey::of(msg));
         let not_ours = "only your own messages can be changed";
         // ADR-046: a note answers no one and takes a star, not a reaction.
         let note = group.is_none() && self.current().is_some_and(|c| c.notes);
@@ -2237,7 +2260,10 @@ impl Main {
                 Some(_) if msg.expires_at.is_some() => {
                     self.status = "a disappearing message is kept for no reminder".into();
                 }
-                Some(id) => self.popup = Some(Popup::Remind { id, row: 0 }),
+                Some(_) => {
+                    let msg = MsgKey::of(msg);
+                    self.popup = Some(Popup::Remind { msg, row: 0 });
+                }
                 None => self.status = "this message is too old to remind of".into(),
             },
             KeyCode::Esc => {
@@ -2304,7 +2330,7 @@ impl Main {
                     let at = MsgKey::of(msg);
                     self.popup = Some(Popup::Forward {
                         at,
-                        to: 0,
+                        to: self.forward_rows().first().copied(),
                         confirm_ai: false,
                     });
                 }
@@ -3271,11 +3297,33 @@ impl Main {
             .collect()
     }
 
+    pub fn introducible_keys(&self) -> Vec<Ed25519Key> {
+        self.keys(self.introducible())
+    }
+
+    pub fn invitable_keys(&self, g: usize) -> Vec<Ed25519Key> {
+        self.keys(self.engine.invitable(g))
+    }
+
+    fn keys(&self, rows: Vec<usize>) -> Vec<Ed25519Key> {
+        let c = &self.engine.data.contacts;
+        rows.into_iter().map(|i| c[i].key).collect()
+    }
+
+    /// Where a message can be forwarded, as shown.
+    pub fn forward_rows(&self) -> Vec<To> {
+        let d = &self.engine.data;
+        let people = d.contacts[..d.people()].iter().map(|c| To::Chat(c.key));
+        people
+            .chain(d.groups.iter().map(|g| To::Group(g.id)))
+            .collect()
+    }
+
     /// ADR-045: a menu key about introductions in the open chat.
     fn intro_key(&mut self, key: char) -> Option<Popup> {
         let i = self.selected;
         if key == 'o' {
-            return Some(Popup::Introduce(0));
+            return Some(Popup::Introduce(self.introducible_keys().first().copied()));
         }
         let done = match (self.engine.pending_intro(i), key) {
             (Some(PendingIntro::Ask { id, .. }), 'a') => self
@@ -3346,7 +3394,7 @@ impl Main {
                 (Some(at), Some(g)) => self.engine.reply_group_in_thread(g, at, text),
                 _ => Err(gone.into()),
             },
-            (Compose::Edit(id), g) => match (self.locate(Ref { id, theirs: false }), g) {
+            (Compose::Edit(id), g) => match (own_row(self.messages(), id), g) {
                 (Some(at), Some(g)) => self.engine.edit_group_message(g, at, text),
                 (Some(at), None) => self.engine.edit_message(i, at, text),
                 (None, _) => Err("the message is gone; Esc to stop editing".into()),
@@ -4302,7 +4350,9 @@ impl Main {
                         Some(Popup::Members(at))
                     }
                     KeyCode::Down => Some(Popup::Members((at + 1).min(n.saturating_sub(1)))),
-                    KeyCode::Char('a') if admin => Some(Popup::InviteToGroup(0)),
+                    KeyCode::Char('a') if admin => Some(Popup::InviteToGroup(
+                        self.invitable_keys(g).first().copied(),
+                    )),
                     KeyCode::Char('l') => Some(Popup::ModLog(0)),
                     KeyCode::Char('c')
                         if self.engine.can_edit_channels(g) || self.engine.channels_offered(g) =>
@@ -4389,15 +4439,15 @@ impl Main {
                 _ => Some(Popup::ModLog(scroll)),
             },
             Popup::Introduce(to) => {
-                let others = self.introducible();
+                let others = self.introducible_keys();
                 match k.code {
-                    KeyCode::Up => Some(Popup::Introduce(to.saturating_sub(1))),
-                    KeyCode::Down => Some(Popup::Introduce(
-                        (to + 1).min(others.len().saturating_sub(1)),
-                    )),
+                    KeyCode::Up | KeyCode::Down => {
+                        Some(Popup::Introduce(step(&others, to, k.code)))
+                    }
                     KeyCode::Enter => {
-                        let sent = match others.get(to) {
-                            Some(&k) => self.engine.introduce_contacts(self.selected, k),
+                        let to = to.filter(|k| others.contains(k));
+                        let sent = match to.and_then(|k| self.engine.index(&k)) {
+                            Some(k) => self.engine.introduce_contacts(self.selected, k),
                             None => Err("nobody to introduce them to".into()),
                         };
                         self.status = match sent {
@@ -4449,34 +4499,33 @@ impl Main {
                 }),
             },
             Popup::Forward { at, to, confirm_ai } => {
-                let n = self.engine.data.people();
-                let last = (n + self.engine.data.groups.len()).saturating_sub(1);
+                let person = match to {
+                    Some(To::Chat(key)) => self.engine.index(&key),
+                    _ => None,
+                };
                 match k.code {
-                    KeyCode::Up => Some(Popup::Forward {
+                    KeyCode::Up | KeyCode::Down => Some(Popup::Forward {
                         at,
-                        to: to.saturating_sub(1),
-                        confirm_ai: false,
-                    }),
-                    KeyCode::Down => Some(Popup::Forward {
-                        at,
-                        to: (to + 1).min(last),
+                        to: step(&self.forward_rows(), to, k.code),
                         confirm_ai: false,
                     }),
                     KeyCode::Enter => {
-                        let ai = to < n && self.engine.data.contacts[to].ai;
+                        let ai = person.is_some_and(|i| self.engine.data.contacts[i].ai);
                         let msgs = self.messages();
                         let what = at.row(msgs).and_then(|n| msgs[n].forwardable());
-                        if ai && matches!(what, Some(data::Forward::File(..))) {
+                        if let Some(contact) = person.filter(|_| ai)
+                            && matches!(what, Some(data::Forward::File(..)))
+                        {
                             let prepared = match what {
                                 Some(data::Forward::File(name, bytes)) => {
-                                    self.engine.prepare_ai_file(to, &name, bytes)
+                                    self.engine.prepare_ai_file(contact, &name, bytes)
                                 }
                                 _ => Err("the message is gone".into()),
                             };
                             match prepared {
                                 Ok(preview) => Some(Popup::AiFile {
                                     preview,
-                                    contact: to,
+                                    contact,
                                     instruction: String::new(),
                                     uses_composer: false,
                                 }),
@@ -4492,10 +4541,13 @@ impl Main {
                                 confirm_ai: true,
                             })
                         } else {
-                            let sent = match (what, to.checked_sub(n)) {
-                                (None, _) => Err("the message is gone".to_string()),
-                                (Some(w), Some(g)) => self.engine.forward_group(g, w),
-                                (Some(w), None) => self.engine.forward(to, w),
+                            let groups = &self.engine.data.groups;
+                            let group = groups.iter().position(|g| to == Some(To::Group(g.id)));
+                            let sent = match (what, person, group) {
+                                (None, ..) => Err("the message is gone".to_string()),
+                                (Some(w), Some(i), _) => self.engine.forward(i, w),
+                                (Some(w), None, Some(g)) => self.engine.forward_group(g, w),
+                                _ => Err("this chat is gone: choose another".into()),
                             };
                             self.status = match sent {
                                 Ok(()) => "forwarded".into(),
@@ -4511,19 +4563,22 @@ impl Main {
             }
             Popup::InviteToGroup(at) => {
                 let Some(g) = self.group_index() else { return };
-                let rows = self.engine.invitable(g);
+                let rows = self.invitable_keys(g);
                 match k.code {
-                    KeyCode::Up => Some(Popup::InviteToGroup(at.saturating_sub(1))),
-                    KeyCode::Down => Some(Popup::InviteToGroup(
-                        (at + 1).min(rows.len().saturating_sub(1)),
-                    )),
+                    KeyCode::Up | KeyCode::Down => {
+                        Some(Popup::InviteToGroup(step(&rows, at, k.code)))
+                    }
                     KeyCode::Enter => {
-                        if let Some(&i) = rows.get(at)
-                            && let Err(e) = self.engine.invite_to_group(g, i)
-                        {
-                            self.status = e;
-                        } else if !rows.is_empty() {
-                            self.status = "invited: they join from their chat with you".into();
+                        let who = at.filter(|k| rows.contains(k));
+                        match who.and_then(|k| self.engine.index(&k)) {
+                            Some(i) => {
+                                self.status = match self.engine.invite_to_group(g, i) {
+                                    Ok(()) => "invited: they join from their chat with you".into(),
+                                    Err(e) => e,
+                                }
+                            }
+                            None if rows.is_empty() => {}
+                            None => self.status = "this contact is gone: choose another".into(),
                         }
                         None
                     }
@@ -4631,7 +4686,7 @@ impl Main {
             }
             Popup::AddDevice(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
                 true => match self.engine.add_device(&s) {
-                    Ok(i) => Some(Popup::Link(i)),
+                    Ok(i) => Some(Popup::Link(self.engine.data.contacts[i].key)),
                     Err(e) => {
                         self.status = e;
                         None
@@ -4648,19 +4703,22 @@ impl Main {
                 }
                 false => Some(Popup::RenameDevice(key, s)),
             },
-            Popup::Link(i) => match k.code {
-                KeyCode::Char('y') if self.engine.link_waiting(i) => Some(Popup::Link(i)),
-                KeyCode::Char('y') => {
+            Popup::Link(key) => match (k.code, self.engine.linking(&key)) {
+                (_, None) => {
+                    self.status = "this device is no longer waiting".into();
+                    None
+                }
+                (KeyCode::Char('y'), Some(i)) if !self.engine.link_waiting(i) => {
                     self.engine.confirm_link(i);
                     self.status = LINK_CONFIRMED.into();
                     None
                 }
-                KeyCode::Char('n') => {
+                (KeyCode::Char('n'), Some(i)) => {
                     self.engine.delete(i);
                     self.status = "linking cancelled".into();
                     None
                 }
-                _ => Some(Popup::Link(i)),
+                _ => Some(Popup::Link(key)),
             },
             Popup::RemoveDevice(key) => {
                 if k.code == KeyCode::Char('y') {
@@ -5000,14 +5058,14 @@ impl Main {
                     (!self.later_rows().is_empty()).then_some(Popup::Later(0))
                 }
             },
-            Popup::Remind { id, row } => match pick(&remind_rows(), row, k) {
-                Err(row) => Some(Popup::Remind { id, row }),
+            Popup::Remind { msg, row } => match pick(&remind_rows(), row, k) {
+                Err(row) => Some(Popup::Remind { msg, row }),
                 Ok(None) => None,
                 Ok(Some(c)) => {
                     let s = engine::LATER[c as usize - '1' as usize];
                     let done = match self.group_index() {
-                        Some(g) => self.engine.remind_group(g, id, engine::now() + s),
-                        None => self.engine.remind(self.selected, id, engine::now() + s),
+                        Some(g) => self.engine.remind_group(g, msg, engine::now() + s),
+                        None => self.engine.remind(self.selected, msg, engine::now() + s),
                     };
                     self.status = match done {
                         Ok(()) => format!("reminder in {}", engine::span(s)),
@@ -6768,6 +6826,139 @@ mod tests {
         main.on_key(vim_key(KeyCode::Enter), false, &mut settings);
         assert!(main.input.is_empty(), "{}", main.status);
         assert!(engine::muted(main.engine.data.groups[g].muted_until));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-24, before 0.95.0: a screen with contacts 1, 2 and 3,
+    /// the newest first.
+    fn audited(name: &str) -> (std::path::PathBuf, Box<Main>) {
+        let dir = std::env::temp_dir().join(format!("termchat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        let mut m = Main::new(engine, &dir);
+        for k in 1..=3 {
+            m.engine.data.push_person(data::Contact {
+                key: [k; 32],
+                added_at: engine::now() - 10 * u64::from(k),
+                request_pending: true,
+                theirs: Some(data::Addr {
+                    relay_url: "ws://127.0.0.1:9/".into(),
+                    onion_url: None,
+                    send_id: Default::default(),
+                }),
+                ..Default::default()
+            });
+        }
+        m.resort();
+        (dir, m)
+    }
+
+    fn press(m: &mut Main, code: KeyCode) {
+        let key = KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        m.on_key(key, false, &mut Settings::default());
+    }
+
+    fn row(id: u64, text: &str, author: Option<Ed25519Key>) -> data::Msg {
+        let mut m = data::Msg::default();
+        (m.id, m.text, m.at, m.author) = (Some(id), text.into(), engine::now() + 1, author);
+        m.status = data::Status::Received;
+        m
+    }
+
+    /// Finding 1.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forward_goes_to_the_one_chosen() {
+        let (dir, mut m) = audited("forward-to");
+        m.selected = m.engine.index(&[1; 32]).unwrap();
+        let i = m.selected;
+        m.engine.data.contacts[i]
+            .messages
+            .push(row(5, "for two", None));
+        m.popup = Some(Popup::Forward {
+            at: MsgKey::of(&m.engine.data.contacts[i].messages[0]),
+            to: Some(To::Chat([1; 32])),
+            confirm_ai: false,
+        });
+        press(&mut m, KeyCode::Down);
+        // Three writes meanwhile and goes to the top.
+        let three = m.engine.index(&[3; 32]).unwrap();
+        let mut hi = row(6, "hi", None);
+        hi.at += 5;
+        m.engine.data.contacts[three].messages.push(hi);
+        m.resort();
+        press(&mut m, KeyCode::Enter);
+        let sent = |c: &data::Contact| {
+            c.messages
+                .iter()
+                .any(|x| x.mine && x.text.contains("for two"))
+        };
+        let got: Vec<u8> = (m.engine.data.contacts.iter())
+            .filter(|c| sent(c))
+            .map(|c| c.key[0])
+            .collect();
+        assert_eq!(got, vec![2], "{}", m.status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 2.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_link_spares_the_linked_device() {
+        let (dir, mut m) = audited("cancel-link");
+        let own = |k: u8, at: u64, ok: bool| data::Contact {
+            key: [k; 32],
+            own: true,
+            link_ok: ok,
+            link_theirs: ok,
+            added_at: at,
+            ..Default::default()
+        };
+        m.engine
+            .data
+            .contacts
+            .push(own(11, engine::now() - 1000, true));
+        m.engine.data.contacts.push(own(12, engine::now(), false));
+        m.popup = Some(Popup::Link([12; 32]));
+        m.resort();
+        press(&mut m, KeyCode::Char('n'));
+        let own = m.engine.data.contacts.iter().filter(|c| c.own);
+        assert_eq!(own.map(|c| c.key[0]).collect::<Vec<_>>(), vec![11]);
+        // Linked meanwhile: nothing is cancelled, or said to be confirmed.
+        m.popup = Some(Popup::Link([11; 32]));
+        press(&mut m, KeyCode::Char('n'));
+        assert!(m.engine.index(&[11; 32]).is_some() && m.popup.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Findings 10 and 11: a member copied the id of another's message.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copied_id_takes_no_answer_and_no_delete() {
+        let (dir, mut m) = audited("copied-id");
+        m.engine.create_group("team").unwrap();
+        let rows = [row(7, "plan", Some([1; 32])), row(7, "plan", Some([2; 32]))];
+        let first = MsgKey::of(&rows[0]);
+        m.engine.data.groups[0].messages = rows.to_vec();
+        m.select(m.engine.data.people());
+        assert!(m.group_index().is_some());
+        m.picked = Some(1);
+        press(&mut m, KeyCode::Char(' '));
+        press(&mut m, KeyCode::Char('x'));
+        press(&mut m, KeyCode::Char('y'));
+        let left = &m.engine.data.groups[0].messages;
+        assert_eq!(left.iter().map(MsgKey::of).collect::<Vec<_>>(), vec![first]);
+        // The answered one runs out, its copy stays.
+        m.engine.data.groups[0].messages = rows[1..].to_vec();
+        m.compose = Compose::Reply(first);
+        m.input.insert("answer");
+        press(&mut m, KeyCode::Enter);
+        assert_eq!(&*m.input, "answer");
+        assert!(m.status.contains("is gone"), "{}", m.status);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

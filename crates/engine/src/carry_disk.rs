@@ -6,26 +6,28 @@ use std::fs::File;
 use std::path::Path;
 use std::thread::JoinHandle;
 
-use super::carry_files::{CarryArrived, CarryIn, CarryNews, CarryOut, CarryStep};
+use super::carry_files::{CarryArrived, CarryIn, CarryNews, CarryOut, CarryStep, CarryWrote};
 use super::*;
 
 pub(super) enum Work {
     /// What to say at the end.
-    Saving(JoinHandle<Result<String, String>>),
+    Saving(JoinHandle<Result<(String, CarryWrote), String>>),
     Reading(CarryNews, JoinHandle<CarryArrived>),
 }
 
 impl CarryOut {
     /// Writes a new file at `path`, for its owner alone; none stays there if
     /// that fails.
-    pub fn save_at(self, path: &Path) -> Result<(), String> {
+    pub fn save_at(self, path: &Path) -> Result<CarryWrote, String> {
         let file = data::open_new(path).map_err(|e| format!("cannot save: {e}"))?;
         self.save(path, file)
     }
 
-    fn save(self, path: &Path, mut file: File) -> Result<(), String> {
-        let written = (self.write(&mut file))
-            .and_then(|()| file.sync_all().map_err(|e| format!("cannot save: {e}")));
+    fn save(self, path: &Path, mut file: File) -> Result<CarryWrote, String> {
+        let written = (self.write(&mut file)).and_then(|wrote| match file.sync_all() {
+            Ok(()) => Ok(wrote),
+            Err(e) => Err(format!("cannot save: {e}")),
+        });
         if written.is_err() {
             let _ = std::fs::remove_file(path);
         }
@@ -62,12 +64,13 @@ impl Engine {
             data::create_new(dir, &out.name).map_err(|e| format!("cannot save: {e}"))?;
         let left = out.left.as_ref().map(|l| format!("{l}\n"));
         let work = move || {
-            out.save(&path, file)?;
-            Ok(format!(
+            let wrote = out.save(&path, file)?;
+            let says = format!(
                 "Saved to {}.\n{}What is in it counts as waiting until the contact confirms it.",
                 path.display(),
                 left.unwrap_or_default()
-            ))
+            );
+            Ok((says, wrote))
         };
         self.carry.work = Some(Work::Saving(std::thread::spawn(work)));
         self.note("Saving the file…");
@@ -103,7 +106,11 @@ impl Engine {
         };
         let broken = |_| "the file could not be finished: try again".to_string();
         let says = match work {
-            Work::Saving(work) => work.join().map_err(broken).and_then(|saved| saved),
+            Work::Saving(work) => work.join().map_err(broken).and_then(|saved| {
+                let (says, wrote) = saved?;
+                self.carry_wrote(wrote);
+                Ok(says)
+            }),
             Work::Reading(news, work) => {
                 (work.join().map_err(broken)).and_then(|arrived| self.carry_take(news, arrived))
             }

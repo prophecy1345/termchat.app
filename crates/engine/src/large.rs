@@ -217,24 +217,30 @@ impl Engine {
     /// Whether the spool takes one more document of ours, to contact `i`.
     pub(super) fn spool_target(&self, i: usize, size: u32) -> Result<Ed25519Key, String> {
         let carried = self.carry_files_ready(i);
+        // One that started over the relay left the spool, and still waits.
+        let ours = self.data.contacts[i].messages.iter();
+        let waiting = ours.filter(|m| super::carry_files::waits(m)).count();
         let (mut count, mut spooled) = (0, 0);
         for (n, c) in self.data.contacts.iter().enumerate() {
             let files = c.messages.iter().filter(|m| m.mine);
             for f in files.filter_map(|m| m.file.as_ref().filter(|f| f.spool().is_some())) {
                 spooled += f.size as usize;
-                // ADR-097 amendment 2: those for files count by contact.
-                count += usize::from(match carried {
-                    true => n == i,
-                    false => !self.carry_files_ready(n),
-                });
+                count += usize::from(!self.carry_files_ready(n));
             }
         }
-        let most = match carried {
-            true => proto::MAX_CARRIED_FILES,
-            false => MAX_OFFERS,
+        // ADR-097 amendment 2: those for files count by contact.
+        let full = match carried {
+            true => waiting >= proto::MAX_CARRIED_FILES,
+            false => count >= MAX_OFFERS,
         };
-        if count >= most || spooled + size as usize > MAX_SPOOLED_MINE {
+        if full {
             return Err("too many documents waiting to be taken".into());
+        }
+        if spooled + size as usize > MAX_SPOOLED_MINE {
+            return Err(format!(
+                "documents on their way to all contacts may take {} MiB together: wait until some have arrived",
+                MAX_SPOOLED_MINE >> 20
+            ));
         }
         Ok(self.data.contacts[i].key)
     }
@@ -559,6 +565,8 @@ impl Engine {
                     if usize::from(l.acked) == whole {
                         l.held = false;
                         f.carry = None;
+                        // Saved first: the state on the disk still names it.
+                        self.persist();
                         self.sweep_spool();
                     }
                 }
@@ -841,7 +849,13 @@ impl Engine {
                 self.persist();
                 self.sweep_spool();
             }
-            false => self.stop_large(i, m, true, None),
+            false => {
+                // Not from a file either (ADR-097 amendment 2, section 4).
+                let id = f.id;
+                f.large.iter_mut().for_each(|l| l.declined = true);
+                self.data.contacts[i].carry_keys.retain(|k| k.id != id);
+                self.stop_large(i, m, true, None);
+            }
         }
     }
 

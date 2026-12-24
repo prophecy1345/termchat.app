@@ -28,11 +28,18 @@ pub struct CarryOut {
     pub left: Option<String>,
     pub(super) start: Vec<u8>,
     pub(super) documents: Vec<(DocumentSealer, DocumentRead)>,
+    pub(super) wrote: CarryWrote,
+}
+
+/// Whose documents a finished file holds, for `Engine::carry_wrote`.
+pub struct CarryWrote {
+    pub(super) contact: Ed25519Key,
+    pub(super) ids: Vec<u32>,
 }
 
 impl CarryOut {
     /// Holds one document in memory at a time.
-    pub fn write(self, out: &mut dyn Write) -> Result<(), String> {
+    pub fn write(self, out: &mut dyn Write) -> Result<CarryWrote, String> {
         let failed = |e: std::io::Error| format!("cannot save: {e}");
         out.write_all(&self.start).map_err(failed)?;
         for (mut sealer, mut read) in self.documents {
@@ -47,7 +54,7 @@ impl CarryOut {
                 out.write_all(&piece).map_err(failed)?;
             }
         }
-        Ok(())
+        Ok(self.wrote)
     }
 }
 
@@ -110,7 +117,7 @@ impl<R: Read> CarryIn<R> {
     /// them from there (`carry_take`), or they are gone again.
     pub fn documents(mut self, mut keys: CarryKeys) -> CarryArrived {
         let mut out = CarryArrived::default();
-        let mut unread = Vec::new();
+        let mut unread = 0;
         while let Some(pieces) = self.pieces.take() {
             let next = (self.document(pieces, &mut keys, &mut out, &mut unread))
                 .and_then(|()| self.next());
@@ -123,12 +130,16 @@ impl<R: Read> CarryIn<R> {
                 }
             }
         }
-        // One we wait for may be among those no key opened.
-        for (_, k) in &keys.keys {
-            if unread.contains(&large_chunks(k.size)) {
-                out.notes
-                    .push(format!("{} could not be read from this file.", shown(k)));
-            }
+        // One we wait for may be among them. Never which: anyone can make a
+        // file that opens nothing (security audit 2026-12-24, finding 1).
+        if unread > 0 && !keys.keys.is_empty() {
+            let (what, them) = match unread {
+                1 => ("1 document".into(), "it"),
+                n => (format!("{n} documents"), "them"),
+            };
+            out.notes.push(format!(
+                "{what} in this file did not open: you may have {them} already, or the file is damaged."
+            ));
         }
         out.guard = Some(keys.guard);
         out
@@ -140,10 +151,11 @@ impl<R: Read> CarryIn<R> {
         pieces: u16,
         keys: &mut CarryKeys,
         out: &mut CarryArrived,
-        unread: &mut Vec<usize>,
+        unread: &mut usize,
     ) -> Result<(), String> {
         let mut coming: Option<Coming> = None;
         for n in 0..pieces {
+            drop(keys.guard.enter()?);
             let Some((Carried::Piece, piece)) = self.next()? else {
                 return Err(DAMAGED.into());
             };
@@ -161,7 +173,7 @@ impl<R: Read> CarryIn<R> {
                 let found = (keys.keys.iter().enumerate())
                     .find_map(|(at, k)| opens(k).map(|(opener, first)| (at, opener, first)));
                 let Some((at, opener, first)) = found else {
-                    unread.push(pieces.into());
+                    *unread += 1;
                     continue;
                 };
                 let (contact, key) = keys.keys.remove(at);
@@ -228,7 +240,26 @@ pub struct CarryKeys {
     spool: PathBuf,
     seal: FileKey,
     room: usize,
-    guard: Arc<()>,
+    guard: Arc<Gate>,
+}
+
+/// While it lives the spool is not swept: documents are just coming. A wipe
+/// shuts it, and no file is made in the spool after that.
+#[derive(Default)]
+pub(super) struct Gate(std::sync::Mutex<bool>);
+
+impl Gate {
+    fn enter(&self) -> Result<std::sync::MutexGuard<'_, bool>, String> {
+        let shut = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match *shut {
+            true => Err("this account is closing".into()),
+            false => Ok(shut),
+        }
+    }
+
+    pub(super) fn shut(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
 }
 
 /// A document on its way from a file into the spool.
@@ -250,6 +281,8 @@ impl Coming {
         getrandom::fill(&mut name).map_err(|e| cannot_keep(&key, &e))?;
         let spool: String = name.iter().map(|b| format!("{b:02x}")).collect();
         let path = keys.spool.join(&spool);
+        // Held until the file is there for the wipe to find.
+        let _open = keys.guard.enter()?;
         // Not `create_private`: after a wipe it would bring the folder back.
         let file = data::open_new(&path).map_err(|e| cannot_keep(&key, &e))?;
         Ok(Self {
@@ -298,8 +331,7 @@ pub struct CarryArrived {
     documents: Vec<Arrived>,
     /// For the person: what did not arrive, and why.
     notes: Vec<String>,
-    /// While it lives the spool is not swept.
-    guard: Option<Arc<()>>,
+    guard: Option<Arc<Gate>>,
 }
 
 /// The messages of a file that were read: from whom, and how many.
@@ -320,7 +352,7 @@ pub enum CarryStep {
 
 /// A document of ours the contact may still lack, also one that is partly
 /// over the relay: a file has all of it again.
-fn waits(m: &Msg) -> bool {
+pub(super) fn waits(m: &Msg) -> bool {
     m.mine
         && m.file.as_ref().is_some_and(|f| {
             let going = match &f.large {
@@ -375,7 +407,14 @@ impl Engine {
     pub(super) fn carry_documents(
         &mut self,
         i: usize,
-    ) -> Result<(Vec<(DocumentSealer, DocumentRead)>, Option<String>), String> {
+    ) -> Result<
+        (
+            Vec<(DocumentSealer, DocumentRead)>,
+            Vec<u32>,
+            Option<String>,
+        ),
+        String,
+    > {
         let key = self.data.contacts[i].key;
         let rows = self.data.contacts[i].messages.iter().enumerate();
         let mut rows: Vec<usize> = rows.filter(|(_, m)| waits(m)).map(|(n, _)| n).collect();
@@ -386,7 +425,7 @@ impl Engine {
         };
         if !self.carry_files_ready(i) {
             let why = || format!("{} for the relay: their app is older.", some(all));
-            return Ok((Vec::new(), (all > 0).then(why)));
+            return Ok((Vec::new(), Vec::new(), (all > 0).then(why)));
         }
         let mut room = MAX_CARRIED_FILE_BYTES;
         rows.retain(|&m| {
@@ -397,16 +436,22 @@ impl Engine {
             fits
         });
         rows.truncate(MAX_CARRIED_FILES);
-        let mut out = Vec::new();
+        let kept: Vec<u64> = (self.data.contacts[i].near.kept.iter())
+            .map(|k| k.client_id)
+            .collect();
+        let (mut out, mut ids) = (Vec::new(), Vec::new());
         for &m in &rows {
             let msg = &mut self.data.contacts[i].messages[m];
             let expires_in = msg.timer();
             let Some(f) = msg.file.as_mut() else { continue };
             let carry = f.carry.get_or_insert_with(CarryDoc::default);
-            carry.at = now();
-            if carry.session.is_none() {
+            // The relay may have taken the key while files were off: they
+            // have it or not, and the same one twice changes nothing.
+            let going = |id| kept.contains(&id);
+            if !carry.key_there && !carry.key_id.is_some_and(going) {
                 // Before the key goes: it is saved with it.
-                let session = carry.session.insert(DocumentSession::new());
+                let new = carry.session.is_none();
+                let session = carry.session.get_or_insert_with(DocumentSession::new);
                 let body = Body::CarryFile {
                     id: f.id,
                     name: f.name.clone(),
@@ -414,13 +459,16 @@ impl Engine {
                     expires_in,
                     key: proto::SecretBytes(std::mem::take(&mut *session.key())),
                 };
-                if let Err(e) = self.transmit(&key, body) {
-                    let file = self.data.contacts[i].messages[m].file.as_mut();
-                    if let Some(c) = file.and_then(|f| f.carry.as_mut()) {
-                        c.session = None;
+                let sent = self.transmit(&key, body);
+                let file = self.data.contacts[i].messages[m].file.as_mut();
+                if let Some(c) = file.and_then(|f| f.carry.as_mut()) {
+                    match &sent {
+                        Ok(id) => c.key_id = Some(*id),
+                        Err(_) if new => c.session = None,
+                        Err(_) => {}
                     }
-                    return Err(e);
                 }
+                sent?;
             }
             let Some(f) = self.data.contacts[i].messages[m].file.as_ref() else {
                 continue;
@@ -428,15 +476,31 @@ impl Engine {
             let session = f.carry.as_ref().and_then(|c| c.session.as_ref());
             if let (Some(session), Some(read)) = (session, self.ours(f)) {
                 out.push((session.sealer(), read));
+                ids.push(f.id);
             }
         }
-        // How long they wait counts from this file.
         if !out.is_empty() && !self.persist() {
             return Err(self.take_note());
         }
         let left = all - out.len();
         let why = || format!("{} for the next file.", some(left));
-        Ok((out, (left > 0).then(why)))
+        Ok((out, ids, (left > 0).then(why)))
+    }
+
+    /// The file is finished: how long its documents wait counts from now.
+    pub fn carry_wrote(&mut self, wrote: CarryWrote) {
+        let Some(i) = self.index(&wrote.contact) else {
+            return;
+        };
+        let files = (self.data.contacts[i].messages.iter_mut())
+            .filter(|m| m.mine)
+            .filter_map(|m| m.file.as_mut());
+        for f in files.filter(|f| wrote.ids.contains(&f.id)) {
+            f.carry.iter_mut().for_each(|c| c.at = now());
+        }
+        if !wrote.ids.is_empty() {
+            self.persist();
+        }
     }
 
     /// The contact has all of our document `id`, from a file.
@@ -457,6 +521,8 @@ impl Engine {
             }
         }
         m.mark_sent();
+        // Saved first: the state on the disk still names the copy.
+        self.persist();
         self.sweep_spool();
         true
     }
@@ -475,7 +541,8 @@ impl Engine {
         };
         let key = Zeroizing::new(key.0);
         let c = &mut self.data.contacts[i];
-        let here = |m: &Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id && f.complete());
+        let done = |f: &FileMsg| f.complete() || f.large.as_ref().is_some_and(|l| l.declined);
+        let here = |m: &Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id && done(f));
         if c.carry_keys.iter().any(|k| k.id == id) || c.messages.iter().any(here) {
             return;
         }
@@ -515,7 +582,9 @@ impl Engine {
         }
         let spool = data::spool_dir(&self.path);
         // If that fails, so does every document, and says why.
-        let _ = data::private_dir(&spool);
+        if !self.gone {
+            let _ = data::private_dir(&spool);
+        }
         CarryKeys {
             keys,
             spool,
@@ -537,7 +606,7 @@ impl Engine {
             return Err("this account is closing".into());
         }
         let mut from = news.from;
-        let mut acks = Vec::new();
+        let mut documents = 0;
         for doc in &mut arrived.documents {
             // Things may have changed since the keys were given out.
             let Some(i) = self.index(&doc.contact).filter(|&i| self.near_person(i)) else {
@@ -591,14 +660,12 @@ impl Engine {
             self.ack_due(i, id, parts);
             self.got(i, Seen::File(id));
             from = from.or(Some(doc.contact));
-            acks.push((doc.contact, id, parts));
+            self.carry.unsaid.push((doc.contact, id, parts));
+            documents += 1;
         }
         // Saved first: the sender drops their copy at our word.
-        if !acks.is_empty() && !self.persist() {
+        if (documents > 0 && !self.persist()) || !self.carry_say() {
             return Err(self.take_note());
-        }
-        for &(key, id, parts) in &acks {
-            self.final_ack(key, id, parts);
         }
         let some = |n: usize, what: &str| match n {
             0 => None,
@@ -607,7 +674,7 @@ impl Engine {
         };
         let what = [
             some(news.messages, "new message"),
-            some(acks.len(), "document"),
+            some(documents, "document"),
         ];
         let what: Vec<String> = what.into_iter().flatten().collect();
         let name = from.and_then(|k| self.index(&k));

@@ -2255,6 +2255,11 @@ pub struct CarryDoc {
     /// Made when it first goes into a file; the contact has its key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<termchat_core::DocumentSession>,
+    /// The envelope its key last went in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<u64>,
+    /// The contact said they have that envelope.
+    pub key_there: bool,
     /// When it last went into a file.
     pub at: u64,
 }
@@ -2288,6 +2293,9 @@ pub struct Large {
     pub wanted: bool,
     /// Declined, cancelled, expired or broken; nothing more moves.
     pub stopped: bool,
+    /// Receiver: stopped by the person, so no file brings it back either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
     /// Sender: parts the receiver confirmed.
     pub acked: u16,
     /// Sender: parts the relay took; a restart or a dropped link sends again
@@ -2760,11 +2768,20 @@ fn take_into(
         once: None,
         ..Default::default()
     };
+    let too_many =
+        |name: &str| format!("{name} was dropped: too many unsaved files, save or discard some");
     if let Some(m) = msgs.iter().rposition(open) {
         if let Some(f) = msgs[m].file.as_mut()
             && (f.id, &f.name, f.size, f.done) == (id, &name, size, index)
             && let Some(bytes) = f.data.as_mut()
         {
+            // Checked when it began, but others came since.
+            if unsaved + data.len() > MAX_UNSAVED {
+                let channel = msgs[m].channel;
+                msgs.remove(m);
+                msgs.push(note(too_many(&name), channel));
+                return false;
+            }
             bytes.extend_from_slice(&data);
             f.done += 1;
             return f.complete();
@@ -2792,10 +2809,7 @@ fn take_into(
         return false;
     }
     if unsaved + size as usize > MAX_UNSAVED {
-        msgs.push(note(
-            format!("{name} was dropped: too many unsaved files, save or discard some"),
-            channel,
-        ));
+        msgs.push(note(too_many(&name), channel));
         return false;
     }
     let file = FileMsg {
@@ -3828,8 +3842,8 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     }
     done = done.and(shred(&list));
     sweep_spool(path, &BTreeSet::new());
-    let _ = fs::remove_dir(spool_dir(path));
-    done.and(remove_tor_dir(path))
+    done.and(remove_all(&spool_dir(path)))
+        .and(remove_tor_dir(path))
 }
 
 /// One line of the list: the backup's id and where it was written.
@@ -4015,7 +4029,11 @@ pub fn remember_backup(state: &Path, backup: &Path, bytes: &[u8]) -> io::Result<
 /// Also run on a first-run screen: Arti may still have been flushing its state
 /// while the wipe ran, and a fresh install has nothing to keep there anyway.
 pub fn remove_tor_dir(state: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(tor_dir(state)) {
+    remove_all(&tor_dir(state))
+}
+
+fn remove_all(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
@@ -4792,6 +4810,43 @@ mod tests {
             data.contacts[0].messages.last().unwrap().status,
             Status::Received
         );
+    }
+
+    /// Audit 2026-12-24 (before 0.95.0), finding 5.
+    #[test]
+    fn files_that_come_side_by_side_are_capped() {
+        let mut data = Data::default();
+        for key in 0..9 {
+            data.contacts.push(Contact {
+                key: [key; 32],
+                ..Contact::default()
+            });
+        }
+        let big = chunks(outgoing(vec![0; termchat_proto::MAX_FILE_BYTES as usize]));
+        let mut whole = 0;
+        for c in &big {
+            for i in 0..9 {
+                whole += usize::from(data.take_chunk(i, c.clone(), 0));
+            }
+        }
+        assert!(data.unsaved() <= MAX_UNSAVED, "{}", data.unsaved());
+        assert!(whole > 0);
+        let dropped = |m: &Msg| m.text.contains("too many unsaved files");
+        assert!(data.contacts.iter().any(|c| c.messages.iter().any(dropped)));
+    }
+
+    /// Security audit 2026-12-24, finding 2.
+    #[test]
+    fn a_wipe_takes_the_whole_spool() {
+        let dir = std::env::temp_dir().join(format!("termchat-wipe-spool-{}", std::process::id()));
+        let state = dir.join("state");
+        let nested = spool_dir(&state).join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(&state, b"state").unwrap();
+        fs::write(nested.join("left"), b"sealed").unwrap();
+        wipe(&state).unwrap();
+        assert!(!spool_dir(&state).exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

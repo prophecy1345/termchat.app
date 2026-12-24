@@ -143,8 +143,11 @@ pub(super) fn register(
                     tell(e, who, &note);
                 }
             }
-            if wait {
-                p.waiters.push(reply.clone());
+            match wait {
+                // Its outcome is known: nothing more comes for a waiter.
+                true if p.acked_by.is_some() => Outcome::Acknowledged.send(&reply),
+                true => p.waiters.push(reply.clone()),
+                false => {}
             }
             return Ok(None);
         }

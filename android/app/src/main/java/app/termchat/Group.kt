@@ -33,7 +33,6 @@ import app.termchat.engine.GroupView
 import app.termchat.engine.slowLabel
 import app.termchat.engine.slowModes
 import app.termchat.engine.MessageKey
-import app.termchat.engine.Picked
 
 /** One small private group (ADR-027): like a chat, with members and an admin. */
 @Composable
@@ -75,11 +74,11 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
     var moddelete by remember(index) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
-    var reminding by remember(index) { mutableStateOf<ULong?>(null) }
+    var reminding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var voters by remember(g.id) { mutableStateOf<Pair<String, ULong>?>(null) }
     var changeEvent by remember(g.id) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
-    var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
+    var picked by remember(index) { mutableStateOf<List<MessageKey>?>(null) }
     // The LaunchedEffect below opens the channel itself: opening the group
     // first would read #general's unread (audit 2026-12-12, finding 11).
     DisposableEffect(index) {
@@ -119,10 +118,10 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     var saving by rememberSaveable(g.id) { mutableStateOf<Long?>(null) }
     // ADR-044: the received image open in the viewer.
     var viewing by remember { mutableStateOf<UInt?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val save = rememberNewFile("application/octet-stream") { uri ->
         val msg = saving?.toUInt()
         saving = null
-        uri ?: return@rememberLauncherForActivityResult
+        uri ?: return@rememberNewFile
         m.slow({
             msg ?: error("Nothing was saved. Try again.")
             writeDocument(context, uri, a.groupFileBytes(index, msg) ?: error("this file is gone")).getOrThrow()
@@ -139,7 +138,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         ImageViewer(
             name,
             load = { DecoderSandbox.decode(context, a.groupImageBytes(index, at), m.imagePixels) },
-            onSave = { viewing = null; saving = at.toLong(); save.launch(name) },
+            onSave = { viewing = null; saving = at.toLong(); save(name) },
             onClose = { viewing = null },
         )
     }
@@ -229,7 +228,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                                 .onSuccess { m.note = if (it.added) "emoji pack installed" else "emoji pack is already installed" }.onFailure(fail)
                             m.changed()
                         }
-                        "remind" -> reminding = msg.id
+                        "remind" -> reminding = messageKeyOf(msg)
                         "pin" -> {
                             runCatching { a.pinGroupMessage(index, key) }.onFailure(fail)
                             m.changed()
@@ -264,11 +263,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                                 m.changed()
                             }
                         }
-                        "pick" -> msg.id?.let { id ->
-                            val p = Picked(id, msg.mine)
-                            val now = picked.orEmpty()
-                            // The last one unpicked ends picking.
-                            picked = (if (p in now) now - p else now + p).ifEmpty { null }
+                        "pick" -> msg.id?.let {
+                            picked = togglePick(picked, key)
                         }
                         else -> {
                             val choice = what.removePrefix("vote:").toUByteOrNull()
@@ -289,11 +285,11 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false), formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id.toLong()
-                        save.launch(msg.fileName ?: "file")
+                        save(msg.fileName ?: "file")
                     } else {
                         runCatching { a.forgetGroupFile(index, id) }
                         m.changed()
@@ -416,7 +412,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             runCatching { a.clearGroupHistory(index) }.onFailure(fail)
         }
         "delete-here" -> Confirm(m, "Delete the selected?", DELETE_HERE, "Delete", { dialog = null }) {
-            runCatching { a.deleteGroupHere(index, picked.orEmpty().toList()) }.onFailure(fail)
+            runCatching { a.deleteGroupHere(index, picked.orEmpty()) }.onFailure(fail)
             picked = null
         }
         "leave" -> Confirm(m, "Leave the group?", g.leaveNote, "Leave", { dialog = null }) {
@@ -479,7 +475,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         }
     }
     forwarding?.let { at -> ForwardTo(m, app.termchat.engine.Place.Group(index), at) { forwarding = null } }
-    reminding?.let { id -> RemindIn(m, app.termchat.engine.Place.Group(index), id) { reminding = null } }
+    reminding?.let { key -> RemindIn(m, app.termchat.engine.Place.Group(index), key) { reminding = null } }
     unsend?.let { at ->
         Confirm(m, "Delete the message?", "It goes for everyone in the group. A copy or screenshot someone made stays.", "Delete", { unsend = null }) {
             runCatching { a.deleteGroupMessage(index, at) }.onFailure(fail)
