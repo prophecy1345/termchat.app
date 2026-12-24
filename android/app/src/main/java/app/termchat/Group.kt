@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -86,6 +87,13 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(m.version, channel) {
+        // Audit 2026-12-24, finding 10: #general alone is left, and the header
+        // offers no way to it. Not opened here: it would count as read.
+        if (channel == FORMER_CHANNELS && channels.size == 1) {
+            m.groupChannel.remove(g.id)
+            m.screen = Screen.Chats
+            return@LaunchedEffect
+        }
         runCatching {
             if (channel == FORMER_CHANNELS) a.openFormerGroupChannels(index) else a.openGroupChannel(index, channel)
         }.onFailure {
@@ -107,14 +115,16 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             m.changed()
         }
     }
-    var saving by remember { mutableStateOf<UInt?>(null) }
+    // Its id outlives a rotation under the system's dialog (audit 2026-12-24, 11).
+    var saving by rememberSaveable(g.id) { mutableStateOf<Long?>(null) }
     // ADR-044: the received image open in the viewer.
     var viewing by remember { mutableStateOf<UInt?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val msg = saving ?: return@rememberLauncherForActivityResult
+        val msg = saving?.toUInt()
         saving = null
         uri ?: return@rememberLauncherForActivityResult
         m.slow({
+            msg ?: error("Nothing was saved. Try again.")
             writeDocument(context, uri, a.groupFileBytes(index, msg) ?: error("this file is gone")).getOrThrow()
             a.forgetGroupFile(index, msg)
         }) { r ->
@@ -129,7 +139,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         ImageViewer(
             name,
             load = { DecoderSandbox.decode(context, a.groupImageBytes(index, at), m.imagePixels) },
-            onSave = { viewing = null; saving = at; save.launch(name) },
+            onSave = { viewing = null; saving = at.toLong(); save.launch(name) },
             onClose = { viewing = null },
         )
     }
@@ -282,7 +292,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                 }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false), formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
-                        saving = id
+                        saving = id.toLong()
                         save.launch(msg.fileName ?: "file")
                     } else {
                         runCatching { a.forgetGroupFile(index, id) }

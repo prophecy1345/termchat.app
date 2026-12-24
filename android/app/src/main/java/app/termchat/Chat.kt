@@ -273,16 +273,18 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     }
     // The received document being saved, by its id (rows move as messages expire):
     // its bytes go where the user picked, then are forgotten.
-    var saving by remember(c.fingerprint) { mutableStateOf<UInt?>(null) }
+    // The id outlives a rotation under the system's dialog (audit 2026-12-24, 11).
+    var saving by rememberSaveable(c.fingerprint) { mutableStateOf<Long?>(null) }
     // ADR-044: the received image open in the viewer, by its id.
     var viewing by remember(c.fingerprint) { mutableStateOf<UInt?>(null) }
     // ADR-046 amendment 1: which notes Notes shows.
     var noteFilter by rememberSaveable { mutableStateOf("all") }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val msg = saving ?: return@rememberLauncherForActivityResult
+        val msg = saving?.toUInt()
         saving = null
         uri ?: return@rememberLauncherForActivityResult
         m.slow({
+            msg ?: error("Nothing was saved. Try again.")
             writeDocument(context, uri, a.fileBytes(index, c.fingerprint, msg) ?: error("this file is gone")).getOrThrow()
             a.forgetFile(index, c.fingerprint, msg)
         }) { r ->
@@ -297,7 +299,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         ImageViewer(
             name,
             load = { DecoderSandbox.decode(context, a.imageBytes(index, c.fingerprint, at), m.imagePixels) },
-            onSave = { viewing = null; saving = at; save.launch(name) },
+            onSave = { viewing = null; saving = at.toLong(); save.launch(name) },
             onClose = { viewing = null },
         )
     }
@@ -437,7 +439,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
-                        saving = id
+                        saving = id.toLong()
                         save.launch(msg.fileName ?: "file")
                     } else {
                         runCatching { a.forgetFile(index, c.fingerprint, id) }
@@ -848,7 +850,10 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
         }
         return
     }
-    var menu by remember { mutableStateOf(false) }
+    // Rows are kept by position: a new message moves the others by one. An open
+    // menu must not pass to the neighbour (audit 2026-12-24, finding 2).
+    val row = listOf(msg.id, msg.mine, msg.at, msg.authorKey?.toList())
+    var menu by remember(row) { mutableStateOf(false) }
     val saveBlock = if (msg.saveBlocks.isNotEmpty()) rememberBlockSaver() else null
     // ADR-064: asked from the pin bar's long press.
     LaunchedEffect(openMenu) { if (openMenu) { menu = true; menuShown() } }
@@ -864,7 +869,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     .then(if (marked) Modifier.border(2.dp, Tc.lime, corner) else Modifier)
                     // ADR-025: a long press for answers, reactions, edits and deletes;
                     // while picking, a tap picks.
-                    .pointerInput(msg.pointable, picking) {
+                    .pointerInput(row, msg.pointable, picking) {
                         detectTapGestures(
                             onTap = { if (picking && msg.id != null) act("pick") },
                             onLongPress = { if (!picking && !msg.deleted && msg.fileName == null) menu = true },

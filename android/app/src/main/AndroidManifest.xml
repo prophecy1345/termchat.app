@@ -19,8 +19,11 @@
         android:icon="@mipmap/ic_launcher"
         android:label="termchat.app"
         android:theme="@style/Theme.Termchat">
+        <!-- A rotation under the system's file dialog must not lose what is being
+             saved (audit 2026-12-24, finding 11); Compose lays out again by itself. -->
         <activity
             android:name=".Main"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <!-- ADR-079: the launcher icon, one alias per disguise; exactly one is enabled.
