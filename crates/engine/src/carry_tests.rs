@@ -350,3 +350,14 @@ async fn off_keeps_nothing_and_a_full_store_fits_a_file() {
     assert!(e[0].carry_read(&bytes, false).is_err());
     erase([&e[0], &e[1]]);
 }
+
+/// Audit 2026-12-24, finding 14: a connection that comes up writes no profile
+/// for a chat with nothing to go on with.
+#[tokio::test]
+async fn a_quiet_chat_resumes_without_a_save() {
+    let mut e = two("quiet-resume");
+    let before = e[0].saves;
+    e[0].resume_large(0);
+    assert_eq!(e[0].saves, before);
+    erase([&e[0], &e[1]]);
+}

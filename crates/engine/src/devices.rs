@@ -1056,6 +1056,21 @@ impl Engine {
         self.flush_devices(i);
     }
 
+    /// Audit 2026-12-24, finding 5: a claim whose answer was lost with the
+    /// connection to `relay` (`None`: any) goes out again if something waits.
+    pub(super) fn reclaim_devices(&mut self, i: usize, relay: Option<&str>) {
+        let c = &self.data.contacts[i];
+        if c.device_outbox.is_empty() {
+            return;
+        }
+        for (d, a) in &c.device_addrs {
+            if relay.is_none_or(|r| same_url(&a.relay_url, r)) {
+                self.claiming.remove(d);
+            }
+        }
+        self.flush_devices(i);
+    }
+
     /// What waits for single devices of contact `i` and can go now.
     pub(super) fn flush_devices(&mut self, i: usize) {
         let key = self.data.contacts[i].key;

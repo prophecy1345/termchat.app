@@ -2671,7 +2671,7 @@ impl Data {
 fn take_into(
     msgs: &mut Vec<Msg>,
     author: Option<Ed25519Key>,
-    unsaved: usize,
+    mut unsaved: usize,
     channel: [u8; 16],
     chunk: Body,
     at: u64,
@@ -2718,7 +2718,11 @@ fn take_into(
             return f.complete();
         }
         let broken_channel = msgs[m].channel;
-        let broken = std::mem::take(&mut msgs.remove(m).text);
+        let broken = msgs.remove(m);
+        // Its bytes are free again: the same file may be starting over.
+        let freed = broken.file.as_ref().and_then(|f| f.data.as_ref());
+        unsaved -= freed.map_or(0, Vec::len);
+        let broken = &broken.text;
         msgs.push(note(
             format!("{broken} did not arrive whole"),
             broken_channel,
@@ -3037,6 +3041,13 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Temp file, fsync, rename: a crash leaves either the old or the new state.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_landed(path, bytes)?
+}
+
+/// As [`write_atomic`], telling the two failures apart (audit 2026-12-24,
+/// finding 1). Outer error: `path` is as it was. Inner: the new bytes are in
+/// place, but may not outlive a power cut.
+pub(crate) fn write_landed(path: &Path, bytes: &[u8]) -> io::Result<io::Result<()>> {
     // A backup may go to a folder others can write to: the temp file is new
     // and ours (`create_new`, so a planted link is never written through),
     // and nothing else there is touched (audit 2026-11-30 G1).
@@ -3060,12 +3071,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    #[cfg(test)]
+    if DIR_SYNC_FAILS.get() {
+        return Ok(Err(io::Error::other("test: directory sync")));
+    }
     // The rename itself lives in the directory entry; flush that too.
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::File::open(dir)?.sync_all()?;
+        return Ok(fs::File::open(dir).and_then(|d| d.sync_all()));
     }
-    Ok(())
+    Ok(Ok(()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Writes of this thread land, and then the directory does not sync.
+    pub(crate) static DIR_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// `.tc-<16 hex>.tmp` beside `path`: never a name the user's own files
@@ -4634,6 +4655,31 @@ mod tests {
         assert_eq!(key.row(&msgs), Some(1));
         msgs.remove(1);
         assert_eq!(key.row(&msgs), None);
+    }
+
+    /// Audit 2026-12-24, finding 3.
+    #[test]
+    fn a_file_that_starts_over_does_not_count_twice() {
+        let max = termchat_proto::MAX_FILE_BYTES as usize;
+        let file = |id| {
+            let mut f = outgoing(vec![id as u8; max]);
+            f.id = id;
+            chunks(f)
+        };
+        let mut d = one_contact();
+        let last = (MAX_UNSAVED / max) as u32 - 1;
+        for id in 0..=last {
+            if id == last {
+                d.take_chunk(0, file(id)[0].clone(), 0);
+            }
+            let whole = file(id).into_iter().map(|c| d.take_chunk(0, c, 0)).last();
+            assert_eq!(whole, Some(true), "file {id}");
+        }
+        let kept = d.contacts[0].messages.last().unwrap().file.as_ref();
+        assert_eq!(kept.unwrap().data, Some(vec![last as u8; max]));
+        assert!(!d.take_chunk(0, file(last + 1)[0].clone(), 0));
+        let note = &d.contacts[0].messages.last().unwrap().text;
+        assert!(note.contains("too many unsaved files"), "{note}");
     }
 
     #[test]

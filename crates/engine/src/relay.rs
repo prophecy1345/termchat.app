@@ -23,6 +23,9 @@ const MIN_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(60);
 /// The relay pings every 30 s; silence this long means the link is dead.
 const IDLE: Duration = Duration::from_secs(90);
+/// How long a connection may take to come up. A proxy that takes it and never
+/// answers must not hold the link for good (audit 2026-12-24, finding 9).
+const DIAL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 45 });
 /// First wait before a refused `Send` goes again; doubles up to `MAX_DELAY` (ADR-020).
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// ADR-054: `Send` frames on the wire to one queue, on a relay that keeps
@@ -455,23 +458,21 @@ impl Link {
     async fn connect(&mut self) -> Option<Ws> {
         match self.dial.clone() {
             Dial::Direct => {
-                let (ws, response) =
-                    connect_async_with_config(self.url.as_str(), Some(ws_config()), false)
-                        .await
-                        .ok()?;
+                let dial = connect_async_with_config(self.url.as_str(), Some(ws_config()), false);
+                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
                 self.relay_version = version(&response);
                 Some(Ws::Direct(Box::new(ws)))
             }
             #[cfg(feature = "tor")]
             Dial::Tor(dir, bridges) => {
                 let stream = self.tor_stream(&dir, &bridges).await?;
-                let (ws, response) = tokio_tungstenite::client_async_with_config(
+                // Only from here: Tor's own start may take minutes.
+                let dial = tokio_tungstenite::client_async_with_config(
                     self.url.as_str(),
                     stream,
                     Some(ws_config()),
-                )
-                .await
-                .ok()?;
+                );
+                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
                 self.relay_version = version(&response);
                 Some(Ws::Tor(Box::new(ws)))
             }
@@ -1087,6 +1088,20 @@ mod tests {
         let all = async { while write(&mut ours, &frame).await.is_some() {} };
         let ended = tokio::time::timeout(Duration::from_secs(20), all).await;
         assert!(ended.is_ok(), "still writing");
+    }
+
+    /// Audit 2026-12-24, finding 9.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_proxy_that_never_answers_is_dialled_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (_relay, _events) = Relay::connect(&url, Dial::Direct).unwrap();
+        // Taken and held open, without a word.
+        let (_silent, _) = listener.accept().await.unwrap();
+        let again = tokio::time::timeout(Duration::from_secs(20), listener.accept());
+        let (stream, _) = again.await.expect("no second try").unwrap();
+        tokio_tungstenite::accept_async(stream).await.unwrap();
     }
 
     /// Audit 2026-12-22, finding 16: a read cut short by our own sends does

@@ -550,7 +550,10 @@ impl Engine {
         let mut again = Vec::new();
         let t = crate::engine::now();
         let due = &mut self.data.contacts[i].acks_due;
+        let before = due.len();
         due.retain(|&(.., at)| t < at.saturating_add(OFFER_TTL));
+        // Most chats have nothing here: no save for them (audit 2026-12-24, 14).
+        let mut changed = due.len() != before;
         let finals = due.clone();
         for m in &mut self.data.contacts[i].messages {
             let mine = m.mine;
@@ -564,7 +567,11 @@ impl Engine {
                 continue;
             };
             match mine {
-                true => f.done = f.done.min(acked.max(accepted)),
+                true => {
+                    let done = f.done.min(acked.max(accepted));
+                    changed |= done != f.done;
+                    f.done = done;
+                }
                 false if f.done == 0 => again.push(Body::FileWant { id: f.id }),
                 false if !f.complete() => again.push(Body::FileAck {
                     id: f.id,
@@ -576,7 +583,9 @@ impl Engine {
         // Answers to frames lost with the link never come.
         self.parts_out.retain(|_, (k, ..)| *k != key);
         self.acks_out.retain(|_, (k, _)| *k != key);
-        self.persist();
+        if changed {
+            self.persist();
+        }
         for body in again {
             let _ = self.transmit(&key, body);
         }

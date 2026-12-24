@@ -1647,20 +1647,27 @@ impl Engine {
         Ok(())
     }
 
+    /// The name of the link `who`'s traffic to `relay` goes on. Our own relay
+    /// has one spelling here, whatever a peer's invite says (`same_url`).
+    fn link_name(&self, who: &Ed25519Key, relay: &str) -> Link {
+        let home = self.home();
+        Link {
+            who: self.link_who(who),
+            relay: match same_url(relay, &home) {
+                true => home,
+                false => relay.to_owned(),
+            },
+        }
+    }
+
     /// The link `who`'s traffic to `relay` goes on.
     fn live(&self, who: &Ed25519Key, relay: &str) -> Option<&Live> {
-        self.links.get(&Link {
-            who: self.link_who(who),
-            relay: relay.to_owned(),
-        })
+        self.links.get(&self.link_name(who, relay))
     }
 
     fn live_mut(&mut self, who: &Ed25519Key, relay: &str) -> Option<&mut Live> {
-        let who = self.link_who(who);
-        self.links.get_mut(&Link {
-            who,
-            relay: relay.to_owned(),
-        })
+        let link = self.link_name(who, relay);
+        self.links.get_mut(&link)
     }
 
     /// Sends on the link of `who` to our relay.
@@ -1936,10 +1943,7 @@ impl Engine {
             }
             return;
         }
-        let link = Link {
-            who: *who,
-            relay: q.relay_url.clone(),
-        };
+        let link = self.link_name(who, &q.relay_url);
         if let Some(live) = self.links.remove(&link) {
             let _ = live.relay.send(frame.clone());
             self.retiring
@@ -2045,15 +2049,23 @@ impl Engine {
             && store::key_version(&self.key) != 1
             && self.reseal(self.key.clone()).is_ok();
         let saved = match resealed {
-            true => Ok(()),
+            true => Ok(Ok(())),
             false => self.sealed(&self.key).and_then(|bytes| {
-                data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())
+                data::write_landed(&self.path, &bytes).map_err(|e| e.to_string())
             }),
         };
-        self.save_failed = saved.is_err();
+        self.save_failed = !matches!(saved, Ok(Ok(())));
         match &saved {
             Err(e) => self.note(format!("SAVE FAILED: {e}")),
-            Ok(()) => {
+            // Audit 2026-12-24, finding 1: the file has the change, so callers
+            // must not take it back. The relay keeps its copies until a save
+            // is known to last.
+            Ok(Err(e)) => {
+                self.saves += 1;
+                self.saved_at = Instant::now();
+                self.note(format!("saved, but the disk did not confirm it: {e}"));
+            }
+            Ok(Ok(())) => {
                 self.saves += 1;
                 self.saved_at = Instant::now();
                 self.release_acks();
@@ -2437,12 +2449,15 @@ impl Engine {
                 // ADR-030 amendment 1: down longer than the relay keeps messages.
                 let now = now();
                 let ttl = proto::QUEUE_TTL_DAYS * 86_400;
-                if let Some(&last) = self.data.synced_at.get(&link.relay)
-                    && now.saturating_sub(last) > ttl
-                {
+                let last = self.data.synced_at.insert(link.relay.clone(), now);
+                if let Some(last) = last.filter(|&l| now.saturating_sub(l) > ttl) {
                     self.data.away = Some((last, now));
                 }
-                self.data.synced_at.insert(link.relay.clone(), now);
+                // Short visits with nothing to save must not add up to a time
+                // away: `tick` saves this daily only while the app stays open.
+                if last.is_none_or(|l| now.saturating_sub(l) > 86_400) {
+                    self.persist();
+                }
                 let Some(live) = self.links.get_mut(&link) else {
                     return;
                 };
@@ -2485,6 +2500,7 @@ impl Engine {
                     // ADR-091: a linked device's copy may go here, too.
                     if let Some(i) = contact {
                         self.near_relay(i);
+                        self.reclaim_devices(i, Some(&link.relay));
                     }
                 }
                 if let Some(g) = self.group_of_link(&link) {
@@ -3865,6 +3881,7 @@ impl Engine {
                 if owed && !self.has_session(&c.key) {
                     self.claim(c.key);
                 }
+                self.reclaim_devices(i, None);
             }
         }
         self.receipts_due();
@@ -5236,10 +5253,7 @@ impl Engine {
             let c = &self.data.contacts[i];
             let devices = c.device_addrs.iter().chain(&c.siblings).map(|(_, a)| a);
             let addr = (self.out_addr(i).into_iter().chain(devices)).find(|a| a.send_id == *to)?;
-            Some(Link {
-                who: self.link_who(&c.key),
-                relay: addr.relay_url.clone(),
-            })
+            Some(self.link_name(&c.key, &addr.relay_url))
         })
     }
 

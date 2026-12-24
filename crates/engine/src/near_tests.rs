@@ -1376,3 +1376,128 @@ async fn keys_go_again_to_a_contact_who_started_over() {
     assert!(a.near.telling.keys().any(|k| *k != id));
     erase([&a, &b]);
 }
+
+/// Audit 2026-12-24, finding 1: the file is replaced, only the directory does
+/// not sync. The message is on disk, so it is sent, once; the relay keeps what
+/// it delivered until a save is known to last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_landed_is_not_taken_back() {
+    let net = Net::new("landed").await;
+    let mut e = vec![net.engine("alice"), net.engine("bob")];
+    befriend(&mut e, 0, 1).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    settle(&mut e).await;
+    crate::data::DIR_SYNC_FAILS.set(true);
+    e[0].send(0, "landed").unwrap();
+    assert_eq!(texts(&e[0], b), ["landed"]);
+    assert!(e[0].save_failed);
+    pump(&mut e, |e| texts(&e[1], a) == ["landed"]).await;
+    e[1].persist();
+    assert!(e[1].held_acks() > 0, "acked before the save was sure");
+    crate::data::DIR_SYNC_FAILS.set(false);
+    e[1].persist();
+    assert_eq!(e[1].held_acks(), 0);
+    drop(e.remove(0));
+    e.insert(0, net.restart("alice"));
+    pump(&mut e, linked).await;
+    settle(&mut e).await;
+    assert_eq!(texts(&e[1], a), ["landed"]);
+}
+
+/// Audit 2026-12-24, finding 4: one relay, written with and without the
+/// closing slash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closing_slash_makes_no_other_relay() {
+    for inviter in [0, 1] {
+        let mut net = Net::new(&format!("slash-{inviter}")).await;
+        let a = net.engine("alice");
+        assert_eq!(net.url.pop(), Some('/'));
+        let mut e = vec![a, net.engine("bob")];
+        befriend(&mut e, inviter, 1 - inviter).await;
+        let (a, b) = (e[0].me(), e[1].me());
+        e[0].send(0, "from alice").unwrap();
+        e[1].send(0, "from bob").unwrap();
+        pump(&mut e, |e| {
+            texts(&e[1], a).contains(&"from alice") && texts(&e[0], b).contains(&"from bob")
+        })
+        .await;
+    }
+}
+
+/// Alice, bob's phone and bob's laptop, which alice knows and has no session
+/// with; her claim's answer is lost. The laptop's key and address come back.
+async fn lost_claim(net: &Net) -> (Vec<Box<Engine>>, Ed25519Key) {
+    let mut e = friends(net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    e.push(net.engine("laptop"));
+    pump(&mut e, |e| e[2].data.invite_queue.is_some()).await;
+    let code = e[2].link_code().unwrap();
+    let at_phone = e[1].add_device(&code).unwrap();
+    pump(&mut e, |e| e[2].pending_link().is_some()).await;
+    let at_laptop = e[2].pending_link().unwrap();
+    e[2].confirm_link(at_laptop);
+    e[1].confirm_link(at_phone);
+    pump(&mut e, |e| {
+        e[2].index(&a).is_some() && !chat(&e[0], b).device_addrs.is_empty()
+    })
+    .await;
+    settle(&mut e).await;
+    let laptop = e[2].me();
+    let addr = chat(&e[0], b).device_addrs[0].1.send_id;
+    e[0].core().forget_sessions(&laptop);
+    e[0].send(0, "one").unwrap();
+    assert!(e[0].claiming.contains(&laptop));
+    let lost = async {
+        while let Some(ev) = e[0].events.recv().await {
+            if matches!(&ev.1, crate::relay::Event::Frame(ServerFrame::ClaimedKey { send_id, .. }) if *send_id == addr)
+            {
+                return;
+            }
+            e[0].on_relay(ev);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(6), lost)
+        .await
+        .expect("no answer to the claim");
+    assert_eq!(chat(&e[0], b).device_outbox.len(), 1);
+    (e, a)
+}
+
+/// Audit 2026-12-24, finding 5: without another message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_lost_with_the_connection_goes_again() {
+    let net = Net::new("lost-claim").await;
+    let (mut e, a) = lost_claim(&net).await;
+    net.off();
+    pump(&mut e, offline).await;
+    net.on(&e);
+    pump(&mut e, |e| texts(&e[2], a) == ["one"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_claim_for_a_device_goes_again() {
+    let net = Net::new("refused-claim").await;
+    let (mut e, a) = lost_claim(&net).await;
+    e[0].reclaim = Some(Instant::now());
+    pump(&mut e, |e| texts(&e[2], a) == ["one"]).await;
+}
+
+/// Short visits without a message are remembered, or two weeks of them would
+/// read as two weeks away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_quiet_visit_is_saved() {
+    let net = Net::new("quiet-visit").await;
+    let mut e = vec![net.engine("alice")];
+    pump(&mut e, |e| e[0].data.invite_queue.is_some()).await;
+    let relay = e[0].home();
+    let old = now() - 3 * 86_400;
+    settle(&mut e).await;
+    e[0].data.synced_at.insert(relay.clone(), old);
+    e[0].persist();
+    drop(e.remove(0));
+    e.push(net.restart("alice"));
+    assert_eq!(e[0].data.synced_at[&relay], old);
+    pump(&mut e, linked).await;
+    drop(e.remove(0));
+    assert!(net.restart("alice").data.synced_at[&relay] > old);
+}
