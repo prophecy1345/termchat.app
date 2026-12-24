@@ -510,9 +510,10 @@ impl Engine {
         }
     }
 
-    /// Enough messages wait for the radio to carry them.
+    /// Enough messages wait for the radio to carry them. A file takes them all
+    /// (ADR-097, amendment 1); `radio_room` still limits what goes on the air.
     pub(super) fn radio_full(&self, i: usize, waiting: usize) -> bool {
-        waiting >= QUEUE && self.lora_ready(i) && !self.radio_other_way(i)
+        waiting >= QUEUE && self.radio_only(i)
     }
 
     fn radio_other_way(&self, i: usize) -> bool {

@@ -130,3 +130,17 @@ Live check: a stick between a Mac and an Android phone.
 3. **On a gap, ask, with `Wait` as the default** (section 5)? I propose yes. The other way is to refuse always, but then a file would be useless to someone whose relay is blocked for good.
 4. **Texts first, documents as the second slice**? I propose yes.
 5. **On Android only "save to a file", without "share"** through other apps? I propose yes: with "share" another messenger or mail service would learn who sends to whom. The price: no sending over Bluetooth in one step.
+
+## Amendment 1 (2026-12-24): a file takes everything, also with LoRa on
+
+Status: **accepted** 2026-12-24 (owner). Closes finding 8 of the [review of 2026-12-24](../security/review-2026-12-24.md).
+
+With LoRa agreed and no other way to the contact, the app encrypts at most 16 unconfirmed messages ahead and leaves the rest queued ([ADR-095](095-lora-through-meshtastic.md)). Writing a file lifted the other limits of the radio, but not this one, so of 17 messages the file held 16, and nothing said so.
+
+**Decision.** While a file is written, the limit of 16 does not apply. The file holds up to the 200 messages the store keeps (section 2).
+
+- What goes on the air does not change. The radio decides that for each envelope: how many chains it may be ahead, and how many messages the contact may lack. An encrypted envelope that was not sent pushes nothing out.
+- After the file, 16 or more may wait. New messages then stay queued until enough of them are confirmed, by radio, by a file or by the relay.
+- As already accepted for ADR-095: a text too long for the radio, once encrypted for a file, can stop the radio after a few turns until it arrives by a file or by the relay.
+
+Tests: 15, 16, 17 and 230 messages go by file and the radio carries on after it; a file that got lost leaves all 40 messages to the radio, in order.

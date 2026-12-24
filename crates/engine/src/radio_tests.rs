@@ -519,6 +519,61 @@ async fn a_long_text_waits_and_a_short_one_goes() {
     whole(&e[1], a);
 }
 
+/// ADR-097, amendment 1: a file takes everything that waits, not only as much
+/// as is prepared for the radio, and the radio goes on after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_takes_more_than_the_radio_prepares() {
+    for count in [QUEUE - 1, QUEUE, QUEUE + 1, 230] {
+        let net = Net::new(&format!("lora-file-{count}")).await;
+        let mut e = far(&net).await;
+        let who = [e[0].me(), e[1].me()];
+        e.iter_mut().for_each(|x| x.set_carry(true));
+        net.off();
+        pump(&mut e, offline).await;
+        for n in 0..count {
+            say(&mut e[0], &format!("{n}"));
+        }
+        let carry = |e: &mut [Box<Engine>], from: usize| {
+            let (_, file) = e[from].carry_write(&who[1 - from]).unwrap();
+            e[1 - from].carry_read(&file, false).unwrap();
+        };
+        carry(&mut e, 0);
+        let came = texts(&e[1], who[0]).len() - 2;
+        assert!(came == count || (count > 200 && came > 150), "{came}");
+        // The rest of a full store goes once this is confirmed.
+        carry(&mut e, 1);
+        carry(&mut e, 0);
+        assert_eq!(texts(&e[1], who[0]).len(), 2 + count);
+        carry(&mut e, 1);
+        talk(&mut Air::new(7, 0), &mut e, 4);
+        net.on(&e);
+        pump(&mut e, |e| all_sent(&e[0], who[1])).await;
+        settle(&mut e).await;
+        assert_eq!(texts(&e[1], who[0]).len(), 2 + count + 8);
+        whole(&e[0], who[1]);
+        whole(&e[1], who[0]);
+    }
+}
+
+/// The same with a file that never got there: the radio carries it all, in
+/// order, within its own limits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_file_leaves_everything_to_the_radio() {
+    let net = Net::new("lora-file-lost").await;
+    let mut e = far(&net).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    e.iter_mut().for_each(|x| x.set_carry(true));
+    net.off();
+    pump(&mut e, offline).await;
+    let said: Vec<String> = (0..40).map(|n| format!("{n}")).collect();
+    said.iter().for_each(|t| say(&mut e[0], t));
+    e[0].carry_write(&b).unwrap();
+    let mut air = Air::new(8, 10);
+    air.run(&mut e, 8 * 3600, |e| texts(&e[1], a).len() == 2 + 40);
+    assert_eq!(texts(&e[1], a)[2..], said);
+    whole(&e[1], a);
+}
+
 /// Closed in the middle and opened again without a relay: nothing lost,
 /// nothing twice.
 #[tokio::test(flavor = "multi_thread")]
