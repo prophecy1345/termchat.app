@@ -198,6 +198,11 @@ First the messages, with the question about the gap as now. `Wait` leaves the do
 - One that does not fit, or is damaged, is named. Its key stays, so the file can be opened again after making room. At most 64 such keys per contact.
 - The result: "12 new messages and 3 documents from Anna".
 
+Clarified 2026-12-24, after the [audits before 0.95.0](../security/review-2026-12-24c.md):
+
+- **A document the person declined or discarded does not come back from a file** (owner), also when that happens while the file is read. Its key is erased, and one that comes later is not kept. A document whose offer ran out still comes: nobody refused it.
+- **A document that no key opened is not named, only counted.** Anyone can make a file that opens nothing, and the names of what the person waits for would then show on the screen. One is still named if it opened and then broke, or did not fit.
+
 #### 5. Confirming
 
 When a document is whole and saved, the contact's app sends the `FileAck` of ADR-043 for all of it, by any path, also in the next file. Only then does the sender drop its copy. That the key arrived proves nothing about the document.

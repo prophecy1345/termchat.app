@@ -18,6 +18,29 @@ the desktop app.
   large each is, and can tell two files with the same document. Names, types and
   contents stay hidden. https://termchat.app/docs/settings/#messages-carried-by-hand
 
+Two audits before this release; the report is in
+`docs/security/review-2026-12-24c.md`. Fixed:
+
+- **Terminal:** a forwarded message goes to the chat you chose, also if the list
+  moves while you choose. The same for introducing contacts and inviting to a
+  group.
+- **Linked devices:** cancelling a link no longer removes another device. A main
+  admin leaves a group on the main device, so the role goes on to a helper.
+- **Groups:** joining a group again keeps its place in the list. On Android,
+  what you wrote could go to the group next to it. Answers, reminders and Delete
+  here take the message you picked, also if someone copied its id.
+- **Android:** if the app locks while you choose where to save, it says that
+  nothing was saved, and does not crash. Join and Decline answer the invite you
+  tapped.
+- **Desktop:** closing the app gives your last message up to 5 seconds to reach
+  the relay. On Linux the tray icon comes back after the panel restarts.
+- **Disappearing messages:** a text that came with a contact request, and the
+  answers of an AI contact, now disappear in time.
+- **Documents:** many at once can no longer pass the limit of 8 MiB unsaved.
+- **AI contacts:** one that could not be removed stays in the list.
+- **`termchat page`** answers at once if someone has already confirmed
+  the alert.
+
 ## 0.94.1
 
 Fixes from an audit of 0.94.0; the report is in

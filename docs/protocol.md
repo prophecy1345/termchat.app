@@ -301,8 +301,10 @@ version 2 goes on: files: u8, then files × (pieces: u16, pieces × (length: u32
 Documents (amendment 2) go one to one between primary devices, up to 25 MiB each:
 
 - Each has a Megolm session of its own (version 1, as for groups), used for
-  nothing else. Its key goes over Olm in `CarryFile` (level 28, section 7),
-  once. So a document costs the Olm session one message, whatever its size.
+  nothing else. Its key goes over Olm in `CarryFile` (level 28, section 7), and
+  the same key again only if the relay took that message and the contact has not
+  confirmed it. So a document costs the Olm session one message, whatever its
+  size.
 - A piece holds 64,000 bytes, the last one the rest, padded like a part of a
   large document (section 7). Its number is its Megolm index, from 0. The reader
   refuses a piece that is out of place or whose length does not fit `size`, and
@@ -311,7 +313,10 @@ Documents (amendment 2) go one to one between primary devices, up to 25 MiB each
   key never covers two contents, and two files with one document hold the same
   bytes for it.
 - The reader tries the keys it has whose number of pieces fits, at most 64 a
-  contact. A document no key opens is skipped.
+  contact. A document no key opens is skipped, and only counted for
+  the person: a file proves nothing about which one it was.
+- One the person declined or discarded is not brought back: its key is dropped,
+  also when it comes later. One whose offer ran out still comes.
 - Whole and saved, it is confirmed with `FileAck`, `next` being the number of
   pieces, by any path. Then the sender drops its copy and the session. A key
   that arrived confirms nothing. (A document of up to 1 MiB is also dropped once
