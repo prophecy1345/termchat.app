@@ -106,7 +106,7 @@ async fn every_window_works_on_a_small_screen() {
         (bob, Popup::Nearby),
         (bob, Popup::Lora(input(), "no such place".into())),
         (bob, Popup::Carry),
-        (bob, Popup::CarryGap(long.clone(), Vec::new())),
+        (bob, Popup::CarryGap(long.clone(), "/tmp/x".into())),
         (bob, Popup::Form(Form::new(Kind::CarrySave))),
         (bob, Popup::Form(Form::new(Kind::CarryOpen))),
         (bob, Popup::Verify),
@@ -353,8 +353,18 @@ async fn messages_go_and_come_in_files() {
         f.fields[0] = path.to_str().unwrap().into();
         press(app, KeyCode::Enter);
     };
+    // The file has a thread of its own; a tick tells how it went.
+    let done = |app: &mut App| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while main(app).popup.is_none() {
+            assert!(std::time::Instant::now() < until, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.on_tick();
+        }
+    };
     main(&mut app).engine.send(at, "over").unwrap();
     form(&mut app, 'r', &folder);
+    done(&mut app);
     assert!(
         matches!(&main(&mut app).popup, Some(Popup::Notice(s)) if s.starts_with("Saved to")),
         "{}",
@@ -393,6 +403,7 @@ async fn messages_go_and_come_in_files() {
     }
     form(&mut app, 'j', &brought);
     press(&mut app, KeyCode::Char('y'));
+    done(&mut app);
     let Some(Popup::Notice(says)) = &main(&mut app).popup else {
         panic!("no word of it");
     };
@@ -400,6 +411,7 @@ async fn messages_go_and_come_in_files() {
     assert_eq!(last(&mut app), "late");
     std::fs::write(&brought, write_carried(&[early]).unwrap()).unwrap();
     form(&mut app, 'j', &brought);
+    done(&mut app);
     assert_eq!(last(&mut app), "early");
     // Not such a file: said in the form, which stays.
     std::fs::write(&brought, "a letter").unwrap();

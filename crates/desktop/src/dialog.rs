@@ -9,7 +9,7 @@ use termchat_engine::engine::{
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
-use termchat_engine::{CarryRead, data, themes};
+use termchat_engine::{data, themes};
 use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
@@ -54,7 +54,7 @@ pub enum Dialog {
     /// ADR-097: earlier messages have not come; the file, to open anyway.
     CarryGap {
         why: String,
-        file: Vec<u8>,
+        file: std::path::PathBuf,
     },
     /// ADR-077: a secret for the open contact to open once, typed masked.
     SendOnce {
@@ -425,10 +425,9 @@ impl Chat {
     }
 
     /// ADR-097: reads a file someone brought, or asks first.
-    fn carry_open(&mut self, file: Vec<u8>, anyway: bool) -> Result<(), String> {
-        match self.engine.carry_read(&file, anyway)? {
-            CarryRead::Done(says) => self.status = says,
-            CarryRead::Gap(why) => self.dialog = Some(Dialog::CarryGap { why, file }),
+    fn carry_open(&mut self, file: std::path::PathBuf, anyway: bool) -> Result<(), String> {
+        if let Some(why) = self.engine.carry_open(&file, anyway)? {
+            self.dialog = Some(Dialog::CarryGap { why, file });
         }
         Ok(())
     }
@@ -3928,22 +3927,15 @@ impl Chat {
                 let key = self.engine.data.contacts[i].key;
                 ui.heading("Save messages to a file");
                 ui.label(
-                    "Everything this contact has not confirmed, end-to-end encrypted. Carry the \
-                     file to them: only they can open it. If it is lost, save a new one: it has \
-                     everything again.",
+                    "Messages and documents this contact has not confirmed, end-to-end encrypted. \
+                     Carry the file to them: only they can open it. If it is lost, save a new one: \
+                     it has everything again.",
                 );
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Choose where");
                 if go && let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    let saved = self.engine.carry_write(&key).and_then(|(name, bytes)| {
-                        termchat_engine::data::save_new(&dir, &name, &bytes)
-                            .map_err(|e| format!("cannot save: {e}"))
-                    });
-                    match saved {
-                        Ok(path) => {
-                            self.status = format!("Saved to {}", path.display());
-                            return false;
-                        }
+                    match self.engine.carry_save(&key, &dir) {
+                        Ok(()) => return false,
                         Err(e) => *error = e,
                     }
                 }
@@ -3952,15 +3944,14 @@ impl Chat {
             Dialog::CarryOpen { error } => {
                 ui.heading("Open a file with messages");
                 ui.label(
-                    "A file a contact saved for you, from the stick they gave you. Opening it \
-                     twice does no harm. The file stays where it is.",
+                    "A file a contact saved for you, from the stick they gave you. Documents in \
+                     it wait in the chat for you to save them. Opening it twice does no harm. The \
+                     file stays where it is.",
                 );
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Choose file");
                 if go && let Some(path) = rfd::FileDialog::new().pick_file() {
-                    match data::read_document(&path)
-                        .and_then(|(_, file)| self.carry_open(file, false))
-                    {
+                    match self.carry_open(path, false) {
                         Ok(()) => return false,
                         Err(e) => *error = e,
                     }

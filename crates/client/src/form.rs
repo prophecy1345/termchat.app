@@ -137,10 +137,10 @@ impl Kind {
                 "The open chat as a plain text file, with times in UTC.\nTHE FILE IS NOT ENCRYPTED: anyone who reads the folder reads the\nchat, disappearing messages included. Delete it when done."
             }
             Self::CarrySave => {
-                "Everything this contact has not confirmed, end-to-end encrypted.\nCarry the file to them: only they can open it. If it is lost, save\na new one: it has everything again."
+                "Messages and documents this contact has not confirmed, end-to-end\nencrypted. Carry the file to them: only they can open it. If it is\nlost, save a new one: it has everything again."
             }
             Self::CarryOpen => {
-                "A file a contact saved for you, from the stick they gave you.\nOpening it twice does no harm. The file stays where it is."
+                "A file a contact saved for you, from the stick they gave you.\nDocuments in it wait in the chat for you to save them. Opening it\ntwice does no harm. The file stays where it is."
             }
             Self::Wipe => {
                 "Erases keys, contacts and history from this device. No undo.\nWIPE deletes the account: contacts are told you left and the\nrelay deletes your queues. MOVED (restored on another device):\nerases only this device and tells nobody."

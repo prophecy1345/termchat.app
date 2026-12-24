@@ -21,6 +21,8 @@ pub(super) struct Carry {
     pub(super) receiving: bool,
     /// A file is being written: it takes what the radio would hold back.
     pub(super) writing: bool,
+    /// A file on its way to or from a disk.
+    pub(super) work: Option<carry_disk::Work>,
 }
 
 /// What came of opening a file; the text is for the person.
@@ -39,6 +41,7 @@ impl Carry {
             told: BTreeMap::new(),
             receiving: false,
             writing: false,
+            work: None,
         }
     }
 }

@@ -86,7 +86,7 @@ impl<R: Read> CarryIn<R> {
     fn next(&mut self) -> Result<Option<(Carried, Vec<u8>)>, String> {
         let short = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::UnexpectedEof => DAMAGED.to_string(),
-            _ => format!("cannot read the file: {e}"),
+            _ => data::unreadable(e),
         };
         while self.reader.need() > 0 {
             let mut bytes = vec![0; self.reader.need()];

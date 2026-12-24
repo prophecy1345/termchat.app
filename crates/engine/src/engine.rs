@@ -44,6 +44,8 @@ pub use radio::{LORA_TEXT, RadioView};
 #[path = "carry.rs"]
 mod carry;
 pub use carry::CarryRead;
+#[path = "carry_disk.rs"]
+mod carry_disk;
 #[path = "carry_files.rs"]
 mod carry_files;
 pub use carry_files::{CarryArrived, CarryIn, CarryKeys, CarryNews, CarryOut, CarryStep};
@@ -3868,6 +3870,7 @@ impl Engine {
         if self.saved_at.elapsed() >= Duration::from_secs(1) {
             self.ack_saved();
         }
+        self.carry_work_done();
         self.retry_group_moves();
         self.sweep_group_codes();
         self.sweep_joining();

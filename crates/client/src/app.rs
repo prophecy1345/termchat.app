@@ -22,9 +22,9 @@ use crate::notify;
 use crate::settings::{self, Idle, Settings};
 use crate::ui::Hits;
 use crate::{RelayEvent, theme};
+use termchat_engine::NEW_DEVICE_NICKNAME;
 use termchat_engine::engine::AiFilePreview;
 use termchat_engine::notify::SOUND_GAP;
-use termchat_engine::{CarryRead, NEW_DEVICE_NICKNAME};
 
 const RELEASES: &str = "https://github.com/prophecy1345/termchat.app/releases";
 
@@ -161,7 +161,7 @@ pub enum Popup {
     /// ADR-097: what turning files carried by hand on means.
     Carry,
     /// ADR-097: earlier messages have not come; the file, to open anyway.
-    CarryGap(String, Vec<u8>),
+    CarryGap(String, PathBuf),
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -3555,10 +3555,10 @@ impl Main {
                 _ => Some(Popup::Carry),
             },
             Popup::CarryGap(why, file) => match k.code {
-                KeyCode::Char('y') => Some(Popup::Notice(match self.carry_open(&file, true) {
-                    Ok(popup) => return self.popup = Some(popup),
-                    Err(e) => e,
-                })),
+                KeyCode::Char('y') => match self.engine.carry_open(&file, true) {
+                    Ok(gap) => gap.map(|why| Popup::CarryGap(why, file)),
+                    Err(e) => Some(Popup::Notice(e)),
+                },
                 KeyCode::Esc | KeyCode::Enter => None,
                 _ => Some(Popup::CarryGap(why, file)),
             },
@@ -4061,9 +4061,23 @@ impl Main {
                     }
                 }
                 Action::Submit if f.kind == Kind::CarryOpen => {
-                    let file = data::read_document(&form::expand(&f.fields[0]));
-                    match file.and_then(|(_, file)| self.carry_open(&file, false)) {
-                        Ok(popup) => Some(popup),
+                    let file = form::expand(&f.fields[0]);
+                    match self.engine.carry_open(&file, false) {
+                        Ok(gap) => gap.map(|why| Popup::CarryGap(why, file)),
+                        Err(e) => {
+                            f.error = e;
+                            Some(Popup::Form(f))
+                        }
+                    }
+                }
+                Action::Submit if f.kind == Kind::CarrySave => {
+                    let key = self.current().map(|c| c.key).ok_or("open a chat first");
+                    let dir = form::expand(&f.fields[0]);
+                    match key
+                        .map_err(String::from)
+                        .and_then(|k| self.engine.carry_save(&k, &dir))
+                    {
+                        Ok(()) => None,
                         Err(e) => {
                             f.error = e;
                             Some(Popup::Form(f))
@@ -5146,14 +5160,6 @@ impl Main {
         )))
     }
 
-    /// ADR-097: what came of a file, or the question before it is read.
-    fn carry_open(&mut self, file: &[u8], anyway: bool) -> Result<Popup, String> {
-        Ok(match self.engine.carry_read(file, anyway)? {
-            CarryRead::Done(says) => Popup::Notice(says),
-            CarryRead::Gap(why) => Popup::CarryGap(why, file.to_vec()),
-        })
-    }
-
     /// Settings forms. `Ok` carries what to tell the user.
     fn submit(&mut self, f: &Form) -> Result<String, String> {
         match f.kind {
@@ -5199,16 +5205,6 @@ impl Main {
                     .map_err(|e| format!("cannot save: {e}"))?;
                 Ok(format!(
                     "Exported to {}. It is not encrypted: delete it when done.",
-                    path.display()
-                ))
-            }
-            Kind::CarrySave => {
-                let key = self.current().ok_or("open a chat first")?.key;
-                let (name, bytes) = self.engine.carry_write(&key)?;
-                let path = crate::data::save_new(&form::expand(&f.fields[0]), &name, &bytes)
-                    .map_err(|e| format!("cannot save: {e}"))?;
-                Ok(format!(
-                    "Saved to {}.\nThe messages count as waiting until the contact confirms them.",
                     path.display()
                 ))
             }
@@ -5287,9 +5283,12 @@ impl Main {
                     .replace_ai_key_at(index, f.fields[0].to_string())?;
                 Ok("API key replaced.".into())
             }
-            Kind::Setup | Kind::Restore | Kind::Wipe | Kind::SendFile | Kind::CarryOpen => {
-                Ok(String::new())
-            }
+            Kind::Setup
+            | Kind::Restore
+            | Kind::Wipe
+            | Kind::SendFile
+            | Kind::CarrySave
+            | Kind::CarryOpen => Ok(String::new()),
         }
     }
 }

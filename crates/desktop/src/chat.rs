@@ -4632,7 +4632,7 @@ mod tests {
             (
                 Dialog::CarryGap {
                     why: "3 earlier messages".into(),
-                    file: Vec::new(),
+                    file: "x".into(),
                 },
                 "Open anyway",
             ),

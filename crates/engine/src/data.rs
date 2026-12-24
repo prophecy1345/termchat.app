@@ -2830,6 +2830,13 @@ fn take_into(
 /// Creates `name` in `dir`, or `name (1)`, `name (2)`... if taken, mode 0600,
 /// and writes `bytes` (ADR-017). Never overwrites anything.
 pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let (path, file) = create_new(dir, name)?;
+    write_new(&path, file, bytes)?;
+    Ok(path)
+}
+
+/// The same, still empty.
+pub(crate) fn create_new(dir: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
         _ => (name, String::new()),
@@ -2839,8 +2846,8 @@ pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
             0 => name.to_string(),
             n => format!("{stem} ({n}){ext}"),
         });
-        match save_new_at(&path, bytes) {
-            Ok(()) => return Ok(path),
+        match open_new(&path) {
+            Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -2853,11 +2860,18 @@ pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
 
 /// The same exclusive write for a full path from a native save dialog.
 pub fn save_new_at(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_new(path, open_new(path)?, bytes)
+}
+
+fn open_new(path: &Path) -> io::Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut file = opts.open(path)?;
+    opts.open(path)
+}
+
+fn write_new(path: &Path, mut file: fs::File, bytes: &[u8]) -> io::Result<()> {
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(path);
         return Err(e);
@@ -3055,6 +3069,17 @@ pub fn expand(path: &str) -> PathBuf {
     }
 }
 
+/// Why a file a person picked cannot be read.
+pub(crate) fn unreadable(e: io::Error) -> String {
+    match e.raw_os_error() {
+        // macOS: a file kept only in iCloud ("dataless") is not on this Mac.
+        Some(11) if cfg!(target_os = "macos") => {
+            "this file is in iCloud, not on this Mac: download it in Finder first".into()
+        }
+        _ => format!("cannot read: {e}"),
+    }
+}
+
 /// A document to send (ADR-017): its name and bytes, at most 1 MiB. The
 /// size is checked before reading, so a huge file is never loaded.
 pub fn read_document(path: &Path) -> Result<(String, Vec<u8>), String> {
@@ -3062,13 +3087,7 @@ pub fn read_document(path: &Path) -> Result<(String, Vec<u8>), String> {
     if !meta.is_file() || meta.len() > u64::from(termchat_proto::MAX_LARGE_FILE_BYTES) {
         return Err("pick a file of at most 25 MiB".into());
     }
-    let bytes = fs::read(path).map_err(|e| match e.raw_os_error() {
-        // macOS: a file kept only in iCloud ("dataless") is not on this Mac.
-        Some(11) if cfg!(target_os = "macos") => {
-            "this file is in iCloud, not on this Mac: download it in Finder first".to_string()
-        }
-        _ => format!("cannot read: {e}"),
-    })?;
+    let bytes = fs::read(path).map_err(unreadable)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     Ok((name.ok_or("pick a file, not a folder")?, bytes))
 }
