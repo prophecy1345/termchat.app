@@ -250,7 +250,8 @@ impl Coming {
         getrandom::fill(&mut name).map_err(|e| cannot_keep(&key, &e))?;
         let spool: String = name.iter().map(|b| format!("{b:02x}")).collect();
         let path = keys.spool.join(&spool);
-        let file = data::create_private(&path, true).map_err(|e| cannot_keep(&key, &e))?;
+        // Not `create_private`: after a wipe it would bring the folder back.
+        let file = data::open_new(&path).map_err(|e| cannot_keep(&key, &e))?;
         Ok(Self {
             file,
             opener,
@@ -512,9 +513,12 @@ impl Engine {
                 keys.push((c.key, k.clone()));
             }
         }
+        let spool = data::spool_dir(&self.path);
+        // If that fails, so does every document, and says why.
+        let _ = data::private_dir(&spool);
         CarryKeys {
             keys,
-            spool: data::spool_dir(&self.path),
+            spool,
             seal: self.key.clone(),
             // `carry_take` counts again, by what really came.
             room: (MAX_SPOOLED_THEIRS + begun).saturating_sub(self.data.spooled_theirs()),

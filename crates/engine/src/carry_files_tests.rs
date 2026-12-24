@@ -212,6 +212,22 @@ async fn what_changed_meanwhile_counts() {
     erase([&e[0], &e[1]]);
 }
 
+/// Wiped while a file is read: nothing of the account comes back.
+#[tokio::test]
+async fn a_wipe_meanwhile_leaves_nothing() {
+    let mut e = two("doc-wipe");
+    e[0].send_file(0, "plan", bytes(100)).unwrap();
+    let brought = file(&mut e[0]);
+    let input = CarryIn::start(&brought[..]).unwrap();
+    e[1].carry_messages(&input, false).unwrap();
+    let keys = e[1].carry_keys();
+    e[1].finish_wipe("");
+    let arrived = input.documents(keys);
+    assert!(!data::spool_dir(&e[1].path).exists());
+    assert!(e[1].carry_take(CarryNews::default(), arrived).is_err());
+    erase([&e[0], &e[1]]);
+}
+
 /// Not saved: an error, and the sender hears nothing yet.
 #[tokio::test]
 async fn an_unsaved_document_is_not_confirmed() {

@@ -27,7 +27,7 @@ fn names(dir: &Path) -> Vec<PathBuf> {
 
 #[tokio::test]
 async fn a_file_goes_over_a_stick() {
-    let mut e = two("disk");
+    let mut e = two("disk-stick");
     let b = e[1].me();
     let stick = e[0].path.with_file_name("stick");
     std::fs::create_dir_all(&stick).unwrap();

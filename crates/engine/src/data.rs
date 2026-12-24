@@ -3195,7 +3195,7 @@ fn tmps_of(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Creates `dir` and its parents with mode 0700.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
