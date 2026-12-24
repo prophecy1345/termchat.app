@@ -49,6 +49,6 @@ There is no password on the file. The content is encrypted already, and a passwo
 
 It is off until you turn on **Carry messages by hand** in the settings, both of you. Do it while you still have a network: from then on the app keeps a copy of what it sends until it is confirmed, and what the relay took earlier is not in the file. You also need to have written to each other before, so a stick cannot introduce two strangers.
 
-It works in the terminal, the desktop app and on Android, in any combination, and carries texts between two people. Documents are the obvious next thing, a stick suits them well.
+It works in the terminal, the desktop app and on Android, in any combination, and carries texts between two people. Documents are the obvious next thing, a stick suits them well. (Added on 24 December: from 0.95.0 they go along, up to 25 MiB each.)
 
 The steps are in the [guide](/docs/settings/#messages-carried-by-hand), and the design with the options I turned down is in [ADR-097](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/097-messages-carried-by-hand.md).
