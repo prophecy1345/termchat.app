@@ -144,3 +144,103 @@ With LoRa agreed and no other way to the contact, the app encrypts at most 16 un
 - As already accepted for ADR-095: a text too long for the radio, once encrypted for a file, can stop the radio after a few turns until it arrives by a file or by the relay.
 
 Tests: 15, 16, 17 and 230 messages go by file and the radio carries on after it; a file that got lost leaves all 40 messages to the radio, in order.
+
+## Amendment 2 (2026-12-24): documents in the file
+
+Status: **accepted** 2026-12-24 (owner: all four questions as proposed). The second slice named in "What changes".
+
+### Context
+
+A document waits for the relay today, also with this setting on. Three things keep it out of the file:
+
+- **Keys.** Documents travel as pieces inside the Olm session: up to 66 for 1 MiB, up to 410 for 25 MiB. Olm keeps 40 skipped keys. One lost stick with a document on it, and texts written before it could no longer be read.
+- **Size.** What is sent has to be kept until it is confirmed. The state file is rewritten whole on every change, so it cannot hold documents.
+- **One at a time.** While a small document waits, the app takes no other for that contact.
+
+### Decision
+
+#### 1. A key inside Olm, the pieces outside it
+
+Each document gets a Megolm session of its own from vodozemac, used for nothing else. Its key goes to the contact in an ordinary Olm message, level 28:
+
+```
+CarryFile { id: u32, name, size: u32, expires_in: Option<u32>, key: SecretBytes }
+```
+
+The document is cut into pieces of 64,000 bytes, padded as now and encrypted with that session. This is how groups work already (ADR-027): the key over Olm, the content over Megolm. No new primitive and no new dependency.
+
+- The Olm session spends one message per document, whatever its size. A lost stick costs the texts nothing.
+- The number of a piece is its Megolm index. A piece that is missing, moved or foreign is refused, and the document with it.
+- The session is made once per document. Each file encrypts the same bytes from its start again, so one key never covers two different contents.
+- Both sides erase the key when the document has arrived or is cancelled.
+
+#### 2. The file, version 2
+
+After the envelopes: `count: u8`, then for each document `pieces: u16` and `pieces × (length: u32, Megolm message)`.
+
+- At most 32 documents and 64 MiB of them in one file. The envelopes keep their own limits (section 3).
+- Without documents the app still writes version 1, so a contact on 0.94 can open it. Version 2 goes only to a contact at level 28. For an older one the file has the texts, and the app says that the documents wait for the relay.
+- With documents, the list of envelopes may be empty: the key may have come before.
+- The file is read and written piece by piece, outside the engine's lock. Android goes through a private temporary file, which holds only ciphertext and is deleted afterwards.
+
+#### 3. Which documents go
+
+Those to this contact that have not started over the relay, oldest first, up to 25 MiB each. One that has started stays with the relay; the person can delete it and send it again. What does not fit waits for the next file, and the app says how many.
+
+While the setting is on, waiting documents for such a contact lie in the encrypted store next to the state file (ADR-043, section 7), small ones too, and a waiting one does not block the next. At most 32 per contact; the limit of 100 MiB for everything stays. A large document is dropped 14 days after it was last saved to a file, not 7 days after it was sent.
+
+#### 4. Opening
+
+First the messages, with the question about the gap as now. `Wait` leaves the documents unread too. Then the documents: the app tries the keys it holds.
+
+- Opening the file is the consent: a large document in it is not offered first, as it is over the relay. The bytes are already here and cost no traffic.
+- They go into the encrypted store and wait there for Save or Discard, as now. Nothing is opened, and nothing is written elsewhere, without a press (rule 9). The limit of 64 MiB unsaved stays.
+- One that does not fit, or is damaged, is named. Its key stays, so the file can be opened again after making room. At most 64 such keys per contact.
+- The result: "12 new messages and 3 documents from Anna".
+
+#### 5. Confirming
+
+When a document is whole and saved, the contact's app sends the `FileAck` of ADR-043 for all of it, by any path, also in the next file. Only then does the sender drop its copy. That the key arrived proves nothing about the document.
+
+If the relay comes back first, the document goes over it as usual. The reader recognises it by its id and drops the second copy.
+
+### What it does not do
+
+- Groups, linked devices and incognito contacts: as before. A document confirmed by a file does not reach linked devices, neither ours nor theirs.
+- Nearby and the radio do not carry documents.
+
+### Metadata
+
+Whoever has the file also learns how many documents are in it and about how large each is: to within 64 KB, more closely for small ones. Two files with the same document contain the same bytes, so they can be tied together. Names, types and contents stay hidden. The setting, the guide and the threat model will say this.
+
+### Rejected
+
+- **Pieces in the Olm session**, as over the relay: see Context.
+- **One key for all documents of a contact:** whoever got it would read all of them, and a lost file would leave gaps to keep track of.
+- **A key of our own with XChaCha20, or `age`:** a new format next to Olm (rule 1); Megolm does the same and is already here.
+- **Asking which documents to take:** the oldest first is enough, and what does not fit is named.
+
+### Order and tests
+
+(1) `proto` with negative tests and fuzzing; (2) `core`: the session of one document; (3) the engine: store, writing, opening, confirming; (4) terminal and desktop; (5) `ffi` and Android; (6) documents, security review, release.
+
+Each test fails without its safeguard:
+
+- documents of 1 byte, 1 MiB and 25 MiB go by file with the relay off, and the bytes are the same;
+- five files with documents are lost, then 45 texts come over the relay: all of them open;
+- a piece missing, swapped, cut short or from another document: that document is refused, the messages and the other documents stay;
+- the same file twice, and the relay coming back before the confirmation: one copy;
+- no room at the reader: it is named, and opening again after a Discard brings it;
+- the key without the document: the sender keeps its copy;
+- a wrong count or length, or more than the limits: refused before memory is taken;
+- the contact is at level 27: version 1, texts only, and the app says so;
+- no name, exact size or key of a document stands open in the file; WIPE erases the store.
+
+Live check: a 25 MiB document on a stick between a Mac and an Android phone.
+
+### Questions for the owner
+
+1. **A Megolm session per document, its key over Olm** (section 1)? I propose yes. It is the one new use of cryptography here.
+2. **No question before a large document is taken from a file** (section 4)? I propose yes.
+3. **At most 32 documents and 64 MiB per file** (section 2)? I propose yes: the reader cannot hold more than 64 MiB unsaved anyway.
+4. **A document that has started over the relay stays there** (section 3)? I propose yes. Taking it over as well would need rules for two halves on two paths.
