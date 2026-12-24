@@ -601,6 +601,22 @@ pub fn carried_piece_len(len: usize) -> Result<[u8; 4], Error> {
     }
 }
 
+/// ADR-097, amendment 2: a piece of a document as it is encrypted.
+pub fn pad_piece(data: &[u8]) -> Result<Vec<u8>, Error> {
+    if data.is_empty() || data.len() > LARGE_CHUNK {
+        return Err(Error::Malformed);
+    }
+    // Room for the padding: growing would leave a copy that is not wiped.
+    let mut buf = Vec::with_capacity(LARGE_BUCKET);
+    buf.extend_from_slice(data);
+    pad(buf, LARGE_BUCKET)
+}
+
+/// What [`pad_piece`] was given.
+pub fn unpad_piece(bytes: &[u8]) -> Result<&[u8], Error> {
+    unpad(bytes)
+}
+
 /// Reads a file without documents: whole, or not at all.
 pub fn read_carried(bytes: &[u8]) -> Result<Vec<Envelope>, Error> {
     if bytes.len() > MAX_CARRIED_BYTES {

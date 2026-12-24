@@ -4,6 +4,7 @@
 //! After every call that takes `&mut self`, the caller must persist [`Client::save`]:
 //! the Olm ratchet has moved and an old state breaks sessions.
 
+mod document;
 mod fingerprint;
 mod group;
 pub mod signature;
@@ -16,6 +17,7 @@ use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig,
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
+pub use document::{DocumentOpener, DocumentSealer, DocumentSession};
 pub use fingerprint::{fingerprint, safety_number, sha256, sha512};
 pub use store::{
     FileKey, KdfParams, RECORD_OVERHEAD, create as create_file_key, open_record, opens_duress,
