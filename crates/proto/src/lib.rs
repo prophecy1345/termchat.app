@@ -531,19 +531,47 @@ impl LoraFrame {
 /// ADR-097: envelopes in one file carried by hand, and its size.
 pub const MAX_CARRIED: usize = 256;
 pub const MAX_CARRIED_BYTES: usize = 1 << 20;
-/// The first bytes of such a file; the last one is its version.
-const CARRIED_MAGIC: &[u8; 14] = b"termchat-pack\x01";
+/// ADR-097, amendment 2: documents in one file, and their bytes together.
+pub const MAX_CARRIED_FILES: usize = 32;
+pub const MAX_CARRIED_FILE_BYTES: usize = 64 << 20;
+/// The pieces that many bytes can take: each document may end in a short one.
+const MAX_CARRIED_PIECES: usize = MAX_CARRIED_FILE_BYTES / LARGE_CHUNK + MAX_CARRIED_FILES;
+/// One encrypted piece: the largest bucket and what Megolm adds to it.
+const MAX_PIECE_BYTES: usize = LARGE_BUCKET + 256;
+/// The first bytes of such a file; its version follows: 1, or 2 with documents.
+const CARRIED_MAGIC: &[u8; 13] = b"termchat-pack";
+/// The magic, the version and the number of envelopes.
+const CARRIED_HEAD: usize = CARRIED_MAGIC.len() + 3;
 
 /// ADR-097: a file with the envelopes for one contact, in order. It names
 /// nobody, so it takes no pre-key messages: those carry the sender's key.
 pub fn write_carried(envelopes: &[Envelope]) -> Result<Vec<u8>, Error> {
-    if envelopes.is_empty() {
+    match envelopes.is_empty() {
+        true => Err(Error::Malformed),
+        false => carried_envelopes(1, envelopes),
+    }
+}
+
+/// ADR-097, amendment 2: the start of a file with `files` documents. For each
+/// follow [`carried_pieces`], then every piece after its [`carried_piece_len`].
+pub fn write_carried_start(envelopes: &[Envelope], files: usize) -> Result<Vec<u8>, Error> {
+    if files > MAX_CARRIED_FILES {
+        return Err(Error::TooLarge);
+    }
+    if files == 0 {
         return Err(Error::Malformed);
     }
+    let mut out = carried_envelopes(2, envelopes)?;
+    out.push(files as u8);
+    Ok(out)
+}
+
+fn carried_envelopes(version: u8, envelopes: &[Envelope]) -> Result<Vec<u8>, Error> {
     if envelopes.len() > MAX_CARRIED {
         return Err(Error::TooLarge);
     }
     let mut out = CARRIED_MAGIC.to_vec();
+    out.push(version);
     out.extend((envelopes.len() as u16).to_le_bytes());
     for e in envelopes {
         check_carried(e)?;
@@ -557,37 +585,184 @@ pub fn write_carried(envelopes: &[Envelope]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// Reads what [`write_carried`] wrote: whole, or not at all.
+/// What goes before a document of `pieces` pieces.
+pub fn carried_pieces(pieces: usize) -> Result<[u8; 2], Error> {
+    match (1..=large_chunks(MAX_LARGE_FILE_BYTES)).contains(&pieces) {
+        true => Ok((pieces as u16).to_le_bytes()),
+        false => Err(Error::Malformed),
+    }
+}
+
+/// What goes before an encrypted piece of `len` bytes.
+pub fn carried_piece_len(len: usize) -> Result<[u8; 4], Error> {
+    match (1..=MAX_PIECE_BYTES).contains(&len) {
+        true => Ok((len as u32).to_le_bytes()),
+        false => Err(Error::Malformed),
+    }
+}
+
+/// Reads a file without documents: whole, or not at all.
 pub fn read_carried(bytes: &[u8]) -> Result<Vec<Envelope>, Error> {
     if bytes.len() > MAX_CARRIED_BYTES {
         return Err(Error::TooLarge);
     }
-    let (magic, rest) = bytes.split_first_chunk().ok_or(Error::Malformed)?;
-    if magic != CARRIED_MAGIC {
-        let ours = magic[..13] == CARRIED_MAGIC[..13];
-        return Err(match ours {
-            true => Error::UnsupportedVersion,
-            false => Error::Malformed,
-        });
-    }
-    let (count, mut rest) = rest.split_first_chunk().ok_or(Error::Malformed)?;
-    let count = usize::from(u16::from_le_bytes(*count));
-    if !(1..=MAX_CARRIED).contains(&count) {
-        return Err(Error::Malformed);
-    }
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (len, tail) = rest.split_first_chunk().ok_or(Error::Malformed)?;
-        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Error::Malformed)?;
-        let (envelope, tail) = tail.split_at_checked(len).ok_or(Error::Malformed)?;
-        let envelope = Envelope::decode(envelope)?;
-        check_carried(&envelope)?;
-        out.push(envelope);
+    let mut reader = CarriedReader::default();
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    while reader.need() > 0 {
+        let (next, tail) = (rest.split_at_checked(reader.need())).ok_or(Error::Malformed)?;
+        match reader.feed(next)? {
+            Some(Carried::Envelope(e)) => out.push(e),
+            Some(_) => return Err(Error::UnsupportedVersion),
+            None => {}
+        }
         rest = tail;
     }
     match rest.is_empty() {
         true => Ok(out),
         false => Err(Error::Malformed),
+    }
+}
+
+/// What [`CarriedReader::feed`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Carried {
+    Envelope(Envelope),
+    /// The next document begins and has this many pieces.
+    File(u16),
+    /// The bytes just fed are its next encrypted piece.
+    Piece,
+}
+
+/// Reads a carried file without holding it: the caller brings the next
+/// [`need`](Self::need) bytes until none are needed. The file must end there.
+/// Every length is checked before the caller makes room for it.
+#[derive(Default)]
+pub struct CarriedReader {
+    at: At,
+    /// Whether documents follow the envelopes.
+    files: bool,
+    /// Bytes of the envelopes so far.
+    bytes: usize,
+    /// Pieces of all documents so far.
+    pieces: usize,
+}
+
+/// What comes next, with how many of its kind are left, this one included.
+#[derive(Default, Clone, Copy)]
+enum At {
+    #[default]
+    Head,
+    EnvelopeLen(usize),
+    Envelope(usize, usize),
+    Files,
+    Pieces(usize),
+    PieceLen(usize, usize),
+    Piece(usize, usize, usize),
+    End,
+}
+
+impl CarriedReader {
+    /// How many bytes the next `feed` takes; 0 at the end.
+    pub fn need(&self) -> usize {
+        match self.at {
+            At::Head => CARRIED_HEAD,
+            At::EnvelopeLen(_) | At::PieceLen(..) => 4,
+            At::Envelope(_, len) | At::Piece(.., len) => len,
+            At::Files => 1,
+            At::Pieces(_) => 2,
+            At::End => 0,
+        }
+    }
+
+    /// Takes exactly `need` bytes. After an error the file is of no use.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<Option<Carried>, Error> {
+        if bytes.len() != self.need() {
+            return Err(Error::Malformed);
+        }
+        let mut found = None;
+        self.at = match self.at {
+            At::Head => {
+                let (magic, rest) = bytes.split_first_chunk().ok_or(Error::Malformed)?;
+                let &[version, low, high] = rest else {
+                    return Err(Error::Malformed);
+                };
+                if magic != CARRIED_MAGIC {
+                    return Err(Error::Malformed);
+                }
+                self.files = match version {
+                    1 => false,
+                    2 => true,
+                    _ => return Err(Error::UnsupportedVersion),
+                };
+                self.bytes = bytes.len();
+                let count = usize::from(u16::from_le_bytes([low, high]));
+                if count > MAX_CARRIED || (count == 0 && !self.files) {
+                    return Err(Error::Malformed);
+                }
+                self.after_envelopes(count)
+            }
+            At::EnvelopeLen(left) => {
+                let len = length(bytes)?;
+                self.bytes = self.bytes.saturating_add(len).saturating_add(4);
+                if self.bytes > MAX_CARRIED_BYTES {
+                    return Err(Error::TooLarge);
+                }
+                At::Envelope(left, len)
+            }
+            At::Envelope(left, _) => {
+                let envelope = Envelope::decode(bytes)?;
+                check_carried(&envelope)?;
+                found = Some(Carried::Envelope(envelope));
+                self.after_envelopes(left - 1)
+            }
+            At::Files => match bytes {
+                &[n] if (1..=MAX_CARRIED_FILES).contains(&n.into()) => At::Pieces(n.into()),
+                _ => return Err(Error::Malformed),
+            },
+            At::Pieces(files) => {
+                let n = u16::from_le_bytes(bytes.try_into().map_err(|_| Error::Malformed)?);
+                carried_pieces(n.into())?;
+                self.pieces += usize::from(n);
+                if self.pieces > MAX_CARRIED_PIECES {
+                    return Err(Error::TooLarge);
+                }
+                found = Some(Carried::File(n));
+                At::PieceLen(files, n.into())
+            }
+            At::PieceLen(files, left) => {
+                let len = length(bytes)?;
+                carried_piece_len(len)?;
+                At::Piece(files, left, len)
+            }
+            At::Piece(files, left, _) => {
+                found = Some(Carried::Piece);
+                match (files, left) {
+                    (1, 1) => At::End,
+                    (_, 1) => At::Pieces(files - 1),
+                    _ => At::PieceLen(files, left - 1),
+                }
+            }
+            At::End => At::End,
+        };
+        Ok(found)
+    }
+
+    fn after_envelopes(&self, left: usize) -> At {
+        match left {
+            0 if self.files => At::Files,
+            0 => At::End,
+            _ => At::EnvelopeLen(left),
+        }
+    }
+}
+
+/// A length of at least one byte: `need` is 0 only at the end.
+fn length(bytes: &[u8]) -> Result<usize, Error> {
+    let len = u32::from_le_bytes(bytes.try_into().map_err(|_| Error::Malformed)?);
+    match usize::try_from(len) {
+        Ok(len) if len > 0 => Ok(len),
+        _ => Err(Error::Malformed),
     }
 }
 
@@ -1245,6 +1420,16 @@ pub enum Body {
         #[serde(deserialize_with = "haves_bounded")]
         have: Vec<NearHave>,
     },
+    /// ADR-097, amendment 2: a document that comes in a file carried by hand,
+    /// and the key of the Megolm session its pieces are encrypted with. From
+    /// one contact's primary device to the other's.
+    CarryFile {
+        id: u32,
+        name: String,
+        size: u32,
+        expires_in: Option<u32>,
+        key: SecretBytes,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1277,7 +1462,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 70;
+const KNOWN_KINDS: u32 = 71;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1307,6 +1492,9 @@ pub const NEAR_LEVEL: u16 = 25;
 pub const LORA_LEVEL: u16 = 26;
 /// ADR-097: the level from which a contact takes `Carry`.
 pub const CARRY_LEVEL: u16 = 27;
+/// ADR-097, amendment 2: the level from which a contact takes `CarryFile`.
+// `UNDERSTANDS` stays below it until the engine reads documents from a file.
+pub const CARRY_FILES_LEVEL: u16 = 28;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -2134,6 +2322,7 @@ fn direct_only(body: &Body) -> bool {
             | Body::Lora { .. }
             // ADR-097: the same.
             | Body::Carry { .. }
+            | Body::CarryFile { .. }
     )
 }
 
@@ -2551,6 +2740,15 @@ fn check_body(body: &Body) -> Result<(), Error> {
                 false => Ok(()),
             }
         }
+        Body::CarryFile {
+            name, size, key, ..
+        } => {
+            check_file_name(name)?;
+            if *size == 0 || *size > MAX_LARGE_FILE_BYTES || key.0.len() > MAX_GROUP_KEY_BYTES {
+                return Err(Error::TooLarge);
+            }
+            Ok(())
+        }
         Body::Lora { have, .. } | Body::Carry { have } => match have.len() > MAX_NEAR_SESSIONS {
             true => Err(Error::Malformed),
             false => check_haves(have),
@@ -2923,6 +3121,8 @@ mod tests {
         assert_eq!(raw[head.len()], 68);
         let raw = postcard::to_allocvec(&with(Body::Carry { have: Vec::new() })).unwrap();
         assert_eq!(raw[head.len()], 69);
+        let raw = postcard::to_allocvec(&with(carry_file("a", 1, 229))).unwrap();
+        assert_eq!(raw[head.len()], 70);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3863,6 +4063,147 @@ mod tests {
         assert!(group_with(carry(vec![])).to_padded().is_err());
     }
 
+    fn carry_file(name: &str, size: u32, key: usize) -> Body {
+        Body::CarryFile {
+            id: 5,
+            name: name.into(),
+            size,
+            expires_in: Some(60),
+            key: SecretBytes(vec![9; key]),
+        }
+    }
+
+    /// ADR-097, amendment 2.
+    #[test]
+    fn carry_file_roundtrips_and_is_direct_only() {
+        for size in [1, MAX_LARGE_FILE_BYTES] {
+            let inner = with(carry_file("plan.pdf", size, 229));
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        }
+        for bad in [
+            carry_file("a/b", 1, 229),
+            carry_file("a", 0, 229),
+            carry_file("a", MAX_LARGE_FILE_BYTES + 1, 229),
+            carry_file("a", 1, MAX_GROUP_KEY_BYTES + 1),
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(carry_file("a", 1, 229)),
+            },
+        ] {
+            assert!(with(bad).to_padded().is_err());
+        }
+        assert!(group_with(carry_file("a", 1, 229)).to_padded().is_err());
+        assert!(!format!("{:?}", carry_file("a", 1, 3)).contains("[9, 9"));
+    }
+
+    /// The pieces of each document.
+    type Files = Vec<Vec<Vec<u8>>>;
+
+    fn read_all(mut rest: &[u8]) -> Result<(usize, Files), Error> {
+        let mut reader = CarriedReader::default();
+        let (mut envelopes, mut files) = (0, Files::new());
+        while reader.need() > 0 {
+            let next = rest.split_at_checked(reader.need());
+            let (next, tail) = next.ok_or(Error::Malformed)?;
+            match reader.feed(next)? {
+                Some(Carried::Envelope(_)) => envelopes += 1,
+                Some(Carried::File(_)) => files.push(Vec::new()),
+                Some(Carried::Piece) => files.last_mut().unwrap().push(next.to_vec()),
+                None => {}
+            }
+            rest = tail;
+        }
+        match rest.is_empty() {
+            true => Ok((envelopes, files)),
+            false => Err(Error::Malformed),
+        }
+    }
+
+    fn write_all(envelopes: &[Envelope], files: &[Vec<Vec<u8>>]) -> Vec<u8> {
+        let mut out = write_carried_start(envelopes, files.len()).unwrap();
+        for pieces in files {
+            out.extend(carried_pieces(pieces.len()).unwrap());
+            for piece in pieces {
+                out.extend(carried_piece_len(piece.len()).unwrap());
+                out.extend(piece);
+            }
+        }
+        out
+    }
+
+    /// ADR-097, amendment 2: documents after the envelopes.
+    #[test]
+    fn carried_documents_roundtrip_and_refuse_the_rest() {
+        let envelope = Envelope {
+            version: VERSION,
+            olm_type: 1,
+            body: vec![7; 40],
+        };
+        let files = vec![vec![vec![1; 30], vec![2; 5]], vec![vec![3; 9]]];
+        for envelopes in [vec![], vec![envelope.clone(); 2]] {
+            let file = write_all(&envelopes, &files);
+            assert_eq!(read_all(&file), Ok((envelopes.len(), files.clone())));
+            for end in 0..file.len() {
+                assert_eq!(read_all(&file[..end]), Err(Error::Malformed), "{end}");
+            }
+            assert!(read_all(&[&file[..], &[0]].concat()).is_err());
+            // A reader of envelopes alone does not pass over documents.
+            assert_eq!(read_carried(&file), Err(Error::UnsupportedVersion));
+        }
+
+        let file = write_all(&[], &files);
+        let with_byte = |at: usize, to: u8| {
+            let mut f = file.clone();
+            f[at] = to;
+            read_all(&f)
+        };
+        assert_eq!(with_byte(13, 3), Err(Error::UnsupportedVersion));
+        // Version 1 has no documents, and is never empty.
+        assert_eq!(with_byte(13, 1), Err(Error::Malformed));
+        // Documents: none, one less, one more, too many.
+        for to in [0, 1, 3, MAX_CARRIED_FILES as u8 + 1] {
+            assert_eq!(with_byte(16, to), Err(Error::Malformed));
+        }
+        // Pieces: none, one less, one more, more than a document has.
+        for (at, to) in [(17, 0), (17, 1), (17, 3), (18, 2)] {
+            assert!(with_byte(at, to).is_err(), "{at} {to}");
+        }
+        // A piece of no bytes, and one longer than any can be.
+        assert_eq!(with_byte(19, 0), Err(Error::Malformed));
+        assert_eq!(with_byte(21, 2), Err(Error::Malformed));
+
+        assert_eq!(write_carried_start(&[], 0), Err(Error::Malformed));
+        let over = write_carried_start(&[], MAX_CARRIED_FILES + 1);
+        assert_eq!(over, Err(Error::TooLarge));
+        assert!(carried_pieces(0).is_err() && carried_pieces(411).is_err());
+        assert!(carried_piece_len(0).is_err());
+        assert!(carried_piece_len(MAX_PIECE_BYTES + 1).is_err());
+
+        // 32 documents that end in a short piece fit; one piece more does not.
+        let mut fit = vec![vec![vec![1]; 410], vec![vec![1]; 410]];
+        fit.extend(vec![vec![vec![1]; 8]; 30]);
+        assert_eq!(fit.iter().map(Vec::len).sum::<usize>(), 1060);
+        fit[2].extend(vec![vec![1]; MAX_CARRIED_PIECES - 1060]);
+        assert!(read_all(&write_all(&[], &fit)).is_ok());
+        fit[3].push(vec![1]);
+        assert_eq!(read_all(&write_all(&[], &fit)), Err(Error::TooLarge));
+    }
+
+    /// The reader asks for no more than the limits, whatever a length says.
+    #[test]
+    fn a_carried_length_is_checked_before_it_is_needed() {
+        let mut reader = CarriedReader::default();
+        reader.feed(b"termchat-pack\x02\x01\x00").unwrap();
+        assert_eq!(reader.feed(&u32::MAX.to_le_bytes()), Err(Error::TooLarge));
+        let mut reader = CarriedReader::default();
+        reader.feed(b"termchat-pack\x02\x00\x00").unwrap();
+        reader.feed(&[1]).unwrap();
+        reader.feed(&[1, 0]).unwrap();
+        let far = (MAX_PIECE_BYTES as u32 + 1).to_le_bytes();
+        assert_eq!(reader.feed(&far), Err(Error::Malformed));
+        assert!(reader.feed(&[1]).is_err(), "not what it needs");
+    }
+
     #[test]
     fn carried_files_roundtrip_and_refuse_the_rest() {
         let envelope = |olm_type, len| Envelope {
@@ -3888,13 +4229,13 @@ mod tests {
             read_carried(&f)
         };
         assert_eq!(with_byte(0, b'T'), Err(Error::Malformed));
-        assert_eq!(with_byte(13, 2), Err(Error::UnsupportedVersion));
+        assert_eq!(with_byte(13, 3), Err(Error::UnsupportedVersion));
         // The count: none, one less, one more, too many.
         for (at, to) in [(14, 0), (14, 2), (14, 4), (15, 2)] {
             assert_eq!(with_byte(at, to), Err(Error::Malformed));
         }
         // A length far past the end.
-        assert_eq!(with_byte(19, 0xff), Err(Error::Malformed));
+        assert_eq!(with_byte(19, 0xff), Err(Error::TooLarge));
 
         // A pre-key message names its sender: neither written nor read.
         assert!(write_carried(&[envelope(1, 9), envelope(0, 9)]).is_err());

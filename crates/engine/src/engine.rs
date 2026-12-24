@@ -3168,6 +3168,7 @@ impl Engine {
                     | Body::Near { .. }
                     | Body::Lora { .. }
                     | Body::Carry { .. }
+                    | Body::CarryFile { .. }
             ) {
                 return self.persist();
             }
@@ -3457,8 +3458,9 @@ impl Engine {
                 }
                 return self.persist();
             }
-            // ADR-025: a kind from a newer client; its `seq` counted.
-            Body::Unknown => return self.persist(),
+            // ADR-025: a kind from a newer client; its `seq` counted. ADR-097
+            // amendment 2: nobody sends `CarryFile` before we say level 28.
+            Body::Unknown | Body::CarryFile { .. } => return self.persist(),
             Body::Heartbeat { sent_at } => {
                 let saved = self.persist();
                 if saved
