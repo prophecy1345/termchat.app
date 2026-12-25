@@ -1,0 +1,1 @@
+A fix in the relay: messages keep their order when they come faster than your connection can take them, so a large document no longer stops with "did not arrive whole". The app itself works as in 0.95.0.

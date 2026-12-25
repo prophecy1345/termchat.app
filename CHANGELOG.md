@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.95.1
+
+- **Relay:** when messages came faster than your connection could take them, a
+  later one could arrive ahead of an earlier one. A document over 1 MiB then
+  stopped with "did not arrive whole". The order is kept now. The fix is in the
+  relay: if you run your own, update it. The apps work as in 0.95.0.
+
 ## 0.95.0
 
 - **Documents carried by hand** (ADR-097). The file you carry to a contact on a
