@@ -3,6 +3,34 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.96.0
+
+- **Voice calls**, experimental and off by default (ADR-098). Two contacts who
+  both turn them on can talk in the desktop app and on Android. The terminal
+  shows who calls and can decline. No group calls, no video, no voice messages.
+- The voice is end-to-end encrypted with keys made for that one call, kept only
+  in memory. Nothing is recorded. A call always goes through the relay, so your
+  contact does not learn your IP address; the relay sees that two addresses have
+  a call and for how long.
+- Turn them on: desktop, settings → Contacts and devices → Voice calls; Android,
+  Settings → Security → Voice calls. It rings only while the app is open,
+  unlocked and connected. https://termchat.app/docs/calls/
+- Tested with recorded speech and on an Android emulator. Not tried yet: a real
+  phone, Bluetooth headsets, echo in a room. If a call goes wrong, please tell
+  us.
+- **Linux:** the desktop app now needs `libasound.so.2` to start, with calls off
+  too. Nearly every desktop has it (package `libasound2`, `libasound2t64` or
+  `alsa-lib`).
+- **Android:** the app now lists the microphone among its permissions. Android
+  asks for it only when you turn calls on.
+- **Your own relay** needs 0.96.0 to carry calls. `--calls 50` changes the limit
+  of 200 at once, `--calls 0` turns them off.
+- **Keys in memory:** the plaintext of messages, and the keys of groups and
+  documents that travel in them, are wiped from memory after use.
+
+Three reviews of calls came before this release; what they found and what was
+fixed is in `docs/security/review-2026-12-25.md`.
+
 ## 0.95.1
 
 - **Relay:** when messages came faster than your connection could take them, a
