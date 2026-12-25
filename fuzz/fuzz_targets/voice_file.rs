@@ -9,7 +9,7 @@ use termchat_voice::Decoder;
 // and where, since the checksums stop nearly everything made up.
 fuzz_target!(|data: &[u8]| {
     if let Some(voice) = open(data) {
-        assert_eq!(pack(&voice).as_deref(), Some(data));
+        assert_eq!(pack(&voice).as_deref().map(Vec::as_slice), Some(data));
     }
     let [a, b, c, cut, rest @ ..] = data else {
         return;
@@ -29,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
     file[at] ^= c;
     assert_eq!(open(&file).is_some(), *c == 0);
     file[at] ^= c;
-    file.truncate(file.len() - usize::from(*cut).min(file.len()));
+    let left = file.len() - usize::from(*cut).min(file.len());
+    file.truncate(left);
     assert_eq!(open(&file).is_some(), *cut == 0);
 });

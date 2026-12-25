@@ -53,7 +53,7 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
         audio.requestAudioFocus(focus)
         headset()
         ear?.acquire()
-        part("microphone") { microphone(size, { over }, { turns }, voice::say) }
+        part("microphone") { microphone(size, { over }, { turns }, say = voice::say) }
         part("speaker") { speaker(attributes, size, { over }, voice::hear) }
     }
 
@@ -101,9 +101,10 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
 /**
  * The microphone in pieces of [size] bytes, until [over] or [say] is `false`.
  * [turns]: how often it was muted and back; odd is muted, and nothing is said.
+ * [opened] gets the recorder: whoever stops it from outside need not wait for a read.
  */
 @SuppressLint("MissingPermission") // asked for before; without it the recorder does not start
-internal fun microphone(size: Int, over: () -> Boolean, turns: () -> Int = { 0 }, say: (ByteArray) -> Boolean) {
+internal fun microphone(size: Int, over: () -> Boolean, turns: () -> Int = { 0 }, opened: (AudioRecord) -> Unit = {}, say: (ByteArray) -> Boolean) {
     val rate = 48_000
     val least = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     val mic = AudioRecord(
@@ -115,11 +116,13 @@ internal fun microphone(size: Int, over: () -> Boolean, turns: () -> Int = { 0 }
         if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(mic.audioSessionId) else null,
         if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(mic.audioSessionId) else null,
     )
+    val pcm = ByteArray(size)
     try {
         check(mic.state == AudioRecord.STATE_INITIALIZED) { "Android did not open it" }
         effects.forEach { it.enabled = true }
+        opened(mic)
+        if (over()) return
         mic.startRecording()
-        val pcm = ByteArray(size)
         // After a turn the recorder still holds what was said before it.
         val held = mic.bufferSizeInFrames * 2 / size + 1
         var turn = turns()
@@ -142,6 +145,7 @@ internal fun microphone(size: Int, over: () -> Boolean, turns: () -> Int = { 0 }
     } finally {
         effects.forEach { it.release() }
         mic.release()
+        pcm.fill(0)
     }
 }
 

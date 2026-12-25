@@ -66,14 +66,15 @@ pub fn seconds(packets: usize) -> u64 {
     (PACKET_TIME.as_millis() as u64 * packets as u64).div_ceil(1000)
 }
 
-/// The file; `None` for nothing said, or more than five minutes.
-pub fn pack(voice: &[[u8; CALL_VOICE]]) -> Option<Vec<u8>> {
+/// The file, wiped when dropped; `None` for nothing said, or more than five minutes.
+pub fn pack(voice: &[[u8; CALL_VOICE]]) -> Option<Zeroizing<Vec<u8>>> {
     if !(1..=MAX_PACKETS).contains(&voice.len()) {
         return None;
     }
     // All of it at once: growing would leave copies of the voice behind.
     let pages = voice.len().div_ceil(PAGE);
-    let mut out = Vec::with_capacity(START + pages * PAGE_HEAD + voice.len() * STORED);
+    let size = START + pages * PAGE_HEAD + voice.len() * STORED;
+    let mut out = Zeroizing::new(Vec::with_capacity(size));
     out.extend(start());
     let mut samples = 0;
     for (i, part) in voice.chunks(PAGE).enumerate() {
@@ -102,7 +103,7 @@ pub fn open(file: &[u8]) -> Option<VoicePackets> {
         let sound = &page[PAGE_HEAD + count * FRAMES..];
         voice.extend_from_slice(sound.as_chunks().0);
     }
-    let again = Zeroizing::new(pack(&voice)?);
+    let again = pack(&voice)?;
     (*again == file).then_some(voice)
 }
 

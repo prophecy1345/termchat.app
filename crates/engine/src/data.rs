@@ -2381,6 +2381,12 @@ impl FileMsg {
         })
     }
 
+    /// Lets its bytes go, wiped: `data = None` alone would leave them in memory.
+    pub fn forget(&mut self) {
+        self.data.zeroize();
+        self.data = None;
+    }
+
     pub fn complete(&self) -> bool {
         usize::from(self.done) == self.parts()
     }
@@ -2788,8 +2794,8 @@ impl Data {
             // As for a discarded one: nothing is left to write.
             (m.unfetched, m.kept) = (false, false);
             if let Some(f) = &mut m.file {
-                f.data.zeroize();
-                (f.data, f.voice) = (None, VoiceMark::Gone);
+                f.forget();
+                f.voice = VoiceMark::Gone;
             }
         }
         unsaved
@@ -2886,7 +2892,7 @@ fn take_into(
         size,
         index,
         expires_in,
-        data,
+        mut data,
     } = chunk
     else {
         return false;
@@ -2919,7 +2925,16 @@ fn take_into(
                 msgs.push(note(too_many(&name), channel));
                 return false;
             }
+            // Room for all of it, once: growing would leave copies behind.
+            let whole = size as usize;
+            if bytes.capacity() < whole {
+                let mut all = Vec::with_capacity(whole);
+                all.extend_from_slice(bytes);
+                bytes.zeroize();
+                *bytes = all;
+            }
             bytes.extend_from_slice(&data);
+            data.zeroize();
             f.done += 1;
             return f.complete();
         }
@@ -4972,6 +4987,29 @@ mod tests {
         assert_eq!((need(&data, &a[0]), need(&data, &b[0])), (0, 40_000));
         // The same id in a group is another document.
         assert_eq!(takes(&[], Some([9; 32]), &a[0]), 40_000);
+    }
+
+    /// Audit 2026-12-25: put together in one buffer, also after a restart,
+    /// so that no half of a document stays behind in memory.
+    #[test]
+    fn a_document_comes_together_in_one_place() {
+        let mut data = one_contact();
+        let pieces = chunks(outgoing(vec![7; 100_000]));
+        let mut at = None;
+        for piece in pieces {
+            data.take_chunk(0, piece, 1);
+            let bytes = data.contacts[0].messages[0].file.as_mut().unwrap();
+            let bytes = bytes.data.as_mut().unwrap();
+            // The first one keeps its own size, as one from the state file.
+            if bytes.len() > termchat_proto::FILE_CHUNK {
+                assert_eq!(*at.get_or_insert(bytes.as_ptr()), bytes.as_ptr());
+                assert_eq!(bytes.capacity(), 100_000);
+            }
+        }
+        let file = data.contacts[0].messages[0].file.as_mut().unwrap();
+        assert!(file.complete() && at.is_some());
+        file.forget();
+        assert!(file.data.is_none());
     }
 
     /// ADR-099, section 4.

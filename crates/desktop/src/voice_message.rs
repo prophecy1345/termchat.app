@@ -121,8 +121,8 @@ impl Chat {
         }
     }
 
-    /// `away`: the window is not on the screen.
-    pub(crate) fn voice_step(&mut self, away: bool) {
+    /// `away`: the window is not on the screen. `perhaps`: it may be covered.
+    pub(crate) fn voice_step(&mut self, away: bool, perhaps: bool) {
         let there = |(place, _): &(Place, Said)| match *place {
             (_, Some((id, feed))) => (self.engine.data.groups.iter())
                 .find(|g| g.id == id)
@@ -136,7 +136,7 @@ impl Chat {
         self.mark_heard();
         let call = self.engine.call().is_some();
         let full = matches!(&self.voices.draft, Some((_, Said::Going(r))) if r.over());
-        if away || call || full {
+        if away || perhaps || call || full {
             self.stop_recording();
         }
         let Some((of, playing)) = &self.voices.playing else {
@@ -279,10 +279,14 @@ impl Chat {
             return;
         };
         let file = voice_file::pack(said).ok_or_else(|| "nothing was recorded".to_string());
-        let sent = file.and_then(|file| match at {
-            Open::Chat(i) => self.engine.send_file(i, voice_file::NAME, file),
+        let sent = file.and_then(|mut file| match at {
+            Open::Chat(i) => {
+                let file = std::mem::take(&mut *file);
+                self.engine.send_file(i, voice_file::NAME, file)
+            }
             Open::Group(g) => {
                 let channel = self.write_channel(g)?;
+                let file = std::mem::take(&mut *file);
                 (self.engine).send_group_file_in_channel(g, channel, voice_file::NAME, file)
             }
         });
@@ -375,7 +379,7 @@ mod tests {
             };
             if n == 1 {
                 let size = bytes.len() as u32;
-                let mut file = FileMsg::new("x.ogg", size, Some(bytes.clone()), None).unwrap();
+                let mut file = FileMsg::new("x.ogg", size, Some(bytes.to_vec()), None).unwrap();
                 file.done = file.parts() as u16;
                 let mut m = Msg::default();
                 (m.file, m.status) = (Some(file), Status::Received);
@@ -441,7 +445,7 @@ mod tests {
         assert!(!shown(&mut chat).contains("Voice message"));
         chat.select_group(0);
         assert!(!shown(&mut chat).contains("Voice message"));
-        chat.voice_step(false);
+        chat.voice_step(false, false);
         assert_eq!(held(&chat), Some(20), "it waits");
 
         // It does not go while a document is on its way, and is not lost.
@@ -465,12 +469,12 @@ mod tests {
         // The switch off, or the chat gone: so is the recording.
         chat.voices.draft = Some((chat.place(), Said::Done(voice(3))));
         chat.voices.on = false;
-        chat.voice_step(false);
+        chat.voice_step(false, false);
         assert_eq!(held(&chat), None);
         chat.voices.on = true;
         let gone = (Some([9; 32]), None);
         chat.voices.draft = Some((gone, Said::Done(voice(3))));
-        chat.voice_step(false);
+        chat.voice_step(false, false);
         assert_eq!(held(&chat), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -518,7 +522,7 @@ mod tests {
         assert!(chat.voices.busy(), "closed in the frame of the press");
         for _ in 0..2 {
             frame(&mut chat, vec![]);
-            chat.voice_step(false);
+            chat.voice_step(false, false);
         }
         assert!(chat.voices.busy());
         let _ = std::fs::remove_dir_all(&dir);
@@ -565,14 +569,19 @@ mod tests {
         begin(&mut chat);
         let text = shown(&mut chat);
         assert!(text.contains("Recording 0:02 of 5:00"), "{text}");
-        chat.voice_step(false);
+        chat.voice_step(false, false);
         assert_eq!(held(&chat), None, "still going");
         chat.select([2; 32]);
         shown(&mut chat);
         assert_eq!(held(&chat), Some(20));
 
+        // It may be covered, and nobody tells: closed as well.
         begin(&mut chat);
-        chat.voice_step(true);
+        chat.voice_step(false, true);
+        assert_eq!(held(&chat), Some(20));
+
+        begin(&mut chat);
+        chat.voice_step(true, false);
         assert_eq!(held(&chat), Some(20));
         assert!(!chat.voices.busy());
         let _ = std::fs::remove_dir_all(&dir);

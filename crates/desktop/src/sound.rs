@@ -17,7 +17,7 @@ use termchat_core::CALL_VOICE;
 use termchat_engine::CallAudio;
 use termchat_engine::voice_file::{MAX_PACKETS, VoicePackets};
 use termchat_voice::{Decoder, Encoder, PACKET, Player, RATE};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// 10 ms, what `sonora` takes at once.
 const STEP: usize = RATE as usize / 100;
@@ -97,7 +97,7 @@ fn run(mut audio: CallAudio, turns: &AtomicUsize) -> Result<(), String> {
                 if mic.len() < step {
                     break;
                 }
-                let said: Vec<f32> = mic.drain(..step).collect();
+                let said = Zeroizing::new(mic.drain(..step).collect::<Vec<f32>>());
                 drop(mic);
                 // The engine fills the silence, so the relay sees no pause.
                 if let Some(packet) = voice.say(&said, card.mic.rate, turn)? {
@@ -119,7 +119,7 @@ struct Voice {
     encoder: Encoder,
     player: Player,
     /// Ours until a packet is full, theirs until it is played.
-    said: Vec<f32>,
+    said: Zeroizing<Vec<f32>>,
     heard: VecDeque<f32>,
     /// `Sound::turns` as last seen, and the steps still to throw away.
     turn: usize,
@@ -143,7 +143,8 @@ impl Voice {
             clean: AudioProcessing::builder().config(config).build(),
             encoder: Encoder::new().map_err(codec)?,
             player: Player::new().map_err(codec)?,
-            said: Vec::new(),
+            // Growing would leave copies behind.
+            said: Zeroizing::new(Vec::with_capacity(PACKET)),
             heard: VecDeque::new(),
             turn: 0,
             stale: 0,
@@ -213,7 +214,20 @@ struct Mic {
     queue: Queue,
     rate: u32,
     works: Arc<AtomicBool>,
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
+}
+
+/// What nobody took yet is wiped.
+impl Drop for Mic {
+    fn drop(&mut self) {
+        let _ = self.stream.pause();
+        let mut queue = lock(&self.queue);
+        let all = queue.capacity();
+        queue.resize(all, 0.0);
+        let (a, b) = queue.as_mut_slices();
+        a.zeroize();
+        b.zeroize();
+    }
 }
 
 impl Mic {
@@ -222,7 +236,9 @@ impl Mic {
         let input = input.ok_or("no microphone found")?;
         let is = |e| format!("microphone: {e}");
         let from = input.default_input_config().map_err(is)?;
-        let (queue, works) = (Queue::default(), Arc::new(AtomicBool::new(true)));
+        // Over a second, the most it holds: growing would leave copies behind.
+        let room = VecDeque::with_capacity(2 * from.sample_rate() as usize);
+        let (queue, works) = (Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(true)));
         let q = Arc::clone(&queue);
         let stream = match from.sample_format() {
             SampleFormat::F32 => listen::<f32>(&input, &from, q, &works),
@@ -236,7 +252,7 @@ impl Mic {
             queue,
             rate: from.sample_rate(),
             works,
-            _stream: stream,
+            stream,
         })
     }
 
@@ -307,6 +323,9 @@ impl Card {
     }
 }
 
+/// How long to wait for a microphone to close.
+const CLOSING: Duration = Duration::from_secs(2);
+
 /// ADR-099: a voice message being recorded. Dropped, the microphone closes
 /// and what was said is wiped.
 pub struct Recording {
@@ -361,20 +380,34 @@ impl Recording {
 
     /// Closes the microphone; what was said so far, and why it broke.
     pub fn end(mut self) -> (VoicePackets, Result<(), String>) {
+        let end = self.close();
+        (std::mem::take(&mut *packets(&self.said)), end)
+    }
+
+    /// Waits until the microphone is closed, but not for ever: a driver that
+    /// hangs must not keep the app from locking. Its thread adds nothing more
+    /// then, and closes the microphone as soon as it is let go.
+    fn close(&mut self) -> Result<(), String> {
         self.stop.store(true, Relaxed);
-        let end = self.thread.take().map(JoinHandle::join);
-        let end = end.unwrap_or(Ok(Ok(())));
-        let said = std::mem::take(&mut *packets(&self.said));
-        (
-            said,
-            end.unwrap_or_else(|_| Err("the recording broke".into())),
-        )
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        let until = Instant::now() + CLOSING;
+        while !thread.is_finished() {
+            if Instant::now() > until {
+                return Err("the microphone does not answer".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let end = thread.join();
+        end.unwrap_or_else(|_| Err("the recording broke".into()))
     }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.stop.store(true, Relaxed);
+        let _ = self.close();
+        packets(&self.said).zeroize();
     }
 }
 
@@ -392,10 +425,10 @@ fn record(said: &Mutex<VoicePackets>, stop: &AtomicBool) -> Result<(), String> {
         }
         loop {
             let mut heard = lock(&mic.queue);
-            if heard.len() < step {
+            if heard.len() < step || stop.load(Relaxed) {
                 break;
             }
-            let heard: Vec<f32> = heard.drain(..step).collect();
+            let heard = Zeroizing::new(heard.drain(..step).collect::<Vec<f32>>());
             if let Some(packet) = voice.say(&heard, mic.rate, 0)? {
                 let mut said = packets(said);
                 said.push(packet);
@@ -631,6 +664,35 @@ where
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
+
+    /// Audit 2026-12-25: whoever lets a recording go, by Delete or by a lock,
+    /// waits until its microphone is closed; one that hangs keeps nobody.
+    #[test]
+    fn a_dropped_recording_waits_for_its_microphone() {
+        let recording = |closes_in: Duration| {
+            let (stop, closed) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+            let (ends, done) = (Arc::clone(&stop), Arc::clone(&closed));
+            let thread = std::thread::spawn(move || {
+                while !ends.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(closes_in);
+                done.store(true, Relaxed);
+                Ok(())
+            });
+            let said = Arc::new(Mutex::new(Zeroizing::new(vec![[7; CALL_VOICE]; 3])));
+            let kept = Arc::clone(&said);
+            let thread = Some(thread);
+            (Recording { said, stop, thread }, closed, kept)
+        };
+        let (r, closed, kept) = recording(Duration::from_millis(100));
+        drop(r);
+        assert!(closed.load(Relaxed) && packets(&kept).is_empty());
+        let (r, closed, kept) = recording(CLOSING + Duration::from_secs(2));
+        let (said, end) = r.end();
+        assert!(!closed.load(Relaxed) && end.is_err());
+        assert!(said.len() == 3 && packets(&kept).is_empty());
+    }
 
     /// Something like a voice: a buzz of 140 Hz in syllables.
     fn speech(n: usize) -> f32 {

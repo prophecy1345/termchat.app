@@ -411,7 +411,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   call, the contact has a file:** they can save it, pass it on and publish it,
   and a voice identifies a person better than a nickname. No wipe reaches a
   saved file. The recording stays in memory until **Send**, and locking wipes
-  it. A received one is decoded only on **Play**, by the same Rust decoder as in
+  it. This is best effort: the system's sound buffers, the codec, the noise
+  filter and the encryption hold a fraction of a second at a time and free it
+  without wiping. A received one is decoded only on **Play**, by the same Rust decoder as in
   a call and not in a process of its own, and only if the file is byte for byte
   of the kind our recorder writes. Sound that was played can stay in memory
   until the system uses that memory again. The contact is not told that you

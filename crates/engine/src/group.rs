@@ -1565,6 +1565,8 @@ impl Engine {
         name: &str,
         bytes: Vec<u8>,
     ) -> Result<(), String> {
+        // Wiped too when it is refused (audit 2026-12-25).
+        let mut bytes = Zeroizing::new(bytes);
         let group = self.data.groups.get(g).ok_or("no such group")?;
         if !self.group_locally_joined(g) {
             return Err(GROUP_ACCESS_LOST.into());
@@ -1591,7 +1593,8 @@ impl Engine {
         if group.messages.iter().any(busy) {
             return Err("wait until the previous file is sent".into());
         }
-        let file = FileMsg::new(name, size, Some(bytes), None)?;
+        let mut file = FileMsg::new(name, size, None, None)?;
+        file.data = Some(std::mem::take(&mut *bytes));
         let mut msg = Msg::outgoing_file(file, group.timer());
         msg.channel = channel;
         self.data.groups[g].messages.push(msg);
@@ -1714,6 +1717,7 @@ impl Engine {
             }
             return false;
         }
+        undo.iter_mut().for_each(|(.., data)| data.zeroize());
         for (g, frame) in out {
             self.group_send_ciphertext(g, frame);
         }
@@ -1774,7 +1778,7 @@ impl Engine {
             .get_mut(g)
             .and_then(|x| x.messages.get_mut(m));
         if let Some(f) = msg.filter(|m| !m.mine).and_then(|m| m.file.as_mut()) {
-            f.data = None;
+            f.forget();
             self.persist();
         }
     }
@@ -1783,6 +1787,7 @@ impl Engine {
     /// under a name not taken yet, then forgets its bytes (ADR-017).
     pub fn save_group_file(&mut self, g: usize, m: usize, dir: &Path) -> Result<PathBuf, String> {
         let (name, bytes) = self.group_file_bytes(g, m).ok_or("no file to save")?;
+        let bytes = Zeroizing::new(bytes);
         let path = data::save_new(dir, &safe_name(&name), &bytes)
             .map_err(|e| format!("cannot save: {e}"))?;
         self.discard_group_file(g, m);

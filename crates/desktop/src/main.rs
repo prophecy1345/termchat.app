@@ -233,7 +233,11 @@ impl eframe::App for App {
         }
         // Minimized, or covered by other windows.
         let unseen = ctx.input(|i| i.viewport().visible() == Some(false));
-        chat.voice_step(hidden || unseen);
+        // Only macOS tells for certain that others cover it: Windows and Wayland
+        // never do, X11 not with a compositor. There the microphone closes as
+        // soon as another window is in use.
+        let perhaps = !cfg!(target_os = "macos") && !focused;
+        chat.voice_step(hidden || unseen, perhaps);
         if chat.ringing() && !rang && !focused {
             let look = egui::UserAttentionType::Critical;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(look));

@@ -91,7 +91,7 @@ Checked: lengths from 60 ms to 5 minutes through `ffmpeg` without a warning, and
 - The sound is decoded packet by packet as it is played. Moving along the bar starts the decoder anew from that place.
 - `crates/desktop/src/voice_message.rs` holds the rules. The microphone closes as soon as its buttons are not on the screen: another chat, another row in place of the message box, a window that is minimized, in the tray or covered by others. What was said waits in its own chat.
 - One recording at a time. It goes only to the chat, or the group and channel, it was begun in. It is gone if that chat is deleted or recording is turned off.
-- Known gap: on Wayland a window covered by others may not be told so. Recording then goes on, up to the five minutes.
+- Only macOS tells for certain that a window is covered by others. On Windows and Linux the microphone therefore closes as soon as another window is in use, even beside this one.
 
 Checked: the rules in a window without a screen, the look of it on macOS, and the real speaker with silence. Not checked: a real voice through a real microphone, Linux, Windows.
 
@@ -109,6 +109,7 @@ Checked: the rules in a window without a screen, the look of it on macOS, and th
 - The terminal line says how long a received voice message is, also with `--plain`. **Ctrl+G** saves it like any document.
 - Guide, threat model, privacy page, site and rule 9 in the wording above.
 - A review of all stages found five faults, fixed here. On the desktop the microphone closed in the very frame it was pressed. A message counted as heard before the speaker had any of it, so one that failed to play could lose its sound; now it counts from the first sound taken. Room was made for pieces that were then refused. A recording was out of reach in a group where one may no longer write; it can still be heard and deleted there. Hearing a message again saved the state again.
+- An audit on 2026-12-25 found four more, fixed before the release: see [the report](../security/review-2026-12-25b.md). The microphone stayed open under another window on Windows. A recording that could not be sent left a compressed copy in memory, and so did a discarded document and one put together from pieces. Delete and a lock did not wait for the microphone to close; now they do, for up to two seconds on the desktop and one on Android, so that a driver that hangs cannot keep the app from locking.
 
 ## Rejected
 

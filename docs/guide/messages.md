@@ -150,7 +150,7 @@ Apart from that, termchat.app never opens, previews or renders a file, and never
 
 From 0.97.0, experimental. You record up to five minutes and send it to a contact or a group. It is an ordinary document named `voice-message.ogg`, so what holds for documents holds for it: the timer, forwarding, **No history**.
 
-**Record.** It is off by default. Turn on **Record voice messages** (desktop: settings, **Contacts and devices**; Android: ⋮ → **Settings → Security**), and a microphone appears by the message box. Press it to begin and **Stop** to end, then **Play**, **Send** or **Delete**. Nothing goes out before **Send**. If you open another chat or leave the app, the recording stops and waits for you in its chat. Locking or quitting the app erases what you have not sent. While you are in a call you cannot record.
+**Record.** It is off by default. Turn on **Record voice messages** (desktop: settings, **Contacts and devices**; Android: ⋮ → **Settings → Security**), and a microphone appears by the message box. Press it to begin and **Stop** to end, then **Play**, **Send** or **Delete**. Nothing goes out before **Send**. If you open another chat or leave the app, the recording stops and waits for you in its chat. On Windows and Linux it also stops when you click into another window. Locking or quitting the app erases what you have not sent. While you are in a call you cannot record.
 
 **Listen.** **Play** is there on a received message with recording off too. Nothing plays by itself, and the other person is not told that you listened. If a phone or the desktop app runs out of room for unsaved documents, the oldest voice messages you have already heard lose their sound first: save one you want to keep.
 

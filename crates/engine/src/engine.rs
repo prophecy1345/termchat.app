@@ -5027,8 +5027,11 @@ impl Engine {
     }
 
     pub fn send_file(&mut self, i: usize, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        // Wiped too when it is refused (audit 2026-12-25).
+        let mut bytes = Zeroizing::new(bytes);
         if bytes.len() > proto::MAX_FILE_BYTES as usize {
-            let file = self.prepare_large_file(i, name, bytes.len())?.seal(bytes)?;
+            let file = self.prepare_large_file(i, name, bytes.len())?;
+            let file = file.seal(std::mem::take(&mut *bytes))?;
             return self.offer_large_file(i, file);
         }
         self.file_target(i)?;
@@ -5040,10 +5043,12 @@ impl Engine {
         if self.carry_files_ready(i) {
             let size = bytes.len() as u32;
             let contact = self.spool_target(i, size)?;
-            let file = self.spool_file(contact, name, size, false)?.seal(bytes)?;
+            let file = self.spool_file(contact, name, size, false)?;
+            let file = file.seal(std::mem::take(&mut *bytes))?;
             return self.queue_spooled(i, file);
         }
-        let file = FileMsg::new(name, bytes.len() as u32, Some(bytes), None)?;
+        let mut file = FileMsg::new(name, bytes.len() as u32, None, None)?;
+        file.data = Some(std::mem::take(&mut *bytes));
         self.queue_file(i, file)
     }
 
@@ -5138,7 +5143,8 @@ impl Engine {
                     Err(e) => msg.status = Status::Failed(e),
                 }
                 if let Some(f) = msg.file.as_mut() {
-                    (f.data, f.carry) = (None, None);
+                    f.forget();
+                    f.carry = None;
                 }
                 break;
             }
@@ -5165,7 +5171,8 @@ impl Engine {
         }
         msg.status = Status::Failed(why);
         for f in msg.file.iter_mut() {
-            (f.data, f.carry) = (None, None);
+            f.forget();
+            f.carry = None;
             f.large
                 .iter_mut()
                 .for_each(|l| (l.held, l.stopped) = (false, true));
@@ -5250,7 +5257,7 @@ impl Engine {
             if f.large.is_some() {
                 return self.drop_large(i, m);
             }
-            f.data = None;
+            f.forget();
         }
         if let Some(m) = self
             .data
@@ -5268,6 +5275,7 @@ impl Engine {
     /// 0600, then forgets its bytes (ADR-017). Never overwrites a file.
     pub fn save_file(&mut self, i: usize, m: usize, dir: &Path) -> Result<PathBuf, String> {
         let (name, bytes) = self.file_bytes(i, m).ok_or("no file to save")?;
+        let bytes = Zeroizing::new(bytes);
         let path = data::save_new(dir, &safe_name(&name), &bytes)
             .map_err(|e| format!("cannot save: {e}"))?;
         self.discard_file(i, m);
@@ -6567,7 +6575,8 @@ mod tests {
         let voice = vec![[5; termchat_core::CALL_VOICE]; 20];
         let bytes = voice_file::pack(&voice).unwrap();
         e.data.groups.push(data::Group::default());
-        let mut file = FileMsg::new("a.txt", bytes.len() as u32, Some(bytes), None).unwrap();
+        let mut file =
+            FileMsg::new("a.txt", bytes.len() as u32, Some(bytes.to_vec()), None).unwrap();
         let send = |file: &FileMsg| file.next_chunk(None).unwrap();
         assert!(e.play_group_voice(0, 0).is_err(), "nothing there");
         assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));

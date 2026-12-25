@@ -42,7 +42,7 @@ impl VoiceRecorder {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn file(&self) -> std::result::Result<Vec<u8>, String> {
+    fn file(&self) -> std::result::Result<Zeroizing<Vec<u8>>, String> {
         voice_file::pack(&self.lock().packets).ok_or_else(|| "nothing was recorded".into())
     }
 }
@@ -190,9 +190,9 @@ impl Account {
         fingerprint: String,
         voice: Arc<VoiceRecorder>,
     ) -> Result<()> {
-        let file = voice.file()?;
+        let mut file = voice.file()?;
         self.with_contact(index, &fingerprint, |e, i| {
-            e.send_file(i, voice_file::NAME, file)
+            e.send_file(i, voice_file::NAME, std::mem::take(&mut *file))
         })
     }
 
@@ -204,8 +204,9 @@ impl Account {
         voice: Arc<VoiceRecorder>,
     ) -> Result<()> {
         let channel = crate::channel_key(&channel)?;
-        let file = voice.file()?;
+        let mut file = voice.file()?;
         self.with_this_group(group, &id, |e, g| {
+            let file = std::mem::take(&mut *file);
             e.send_group_file_in_channel(g, channel, voice_file::NAME, file)
         })
     }

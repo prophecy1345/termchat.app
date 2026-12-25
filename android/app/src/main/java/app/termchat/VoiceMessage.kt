@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.os.Handler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Slider
@@ -35,6 +36,8 @@ class VoiceDraft(val place: VoicePlace, val recorder: VoiceRecorder) {
     var going by mutableStateOf(true)
     var sending by mutableStateOf(false)
     var packets by mutableStateOf(0u)
+    @Volatile var mic: AudioRecord? = null
+    var thread: Thread? = null
 }
 
 /** What plays now: received document [file], or our own recording if `null`. */
@@ -77,8 +80,8 @@ class Voices(private val context: Context, private val m: Model, private val mai
         val d = runCatching { VoiceDraft(place, VoiceRecorder()) }.getOrElse { audio.abandonAudioFocusRequest(focus); m.note = it.message ?: "$it"; return }
         draft = d
         m.note = ""
-        sound("microphone", {
-            microphone(PACKET_BYTES, { !d.going }) { pcm -> d.recorder.say(pcm).also { d.packets = d.recorder.packets() } }
+        d.thread = sound("microphone", {
+            microphone(PACKET_BYTES, { !d.going }, opened = { d.mic = it }) { pcm -> d.recorder.say(pcm).also { d.packets = d.recorder.packets() } }
         }) { error ->
             if (draft === d && d.going) {
                 stop()
@@ -91,6 +94,10 @@ class Voices(private val context: Context, private val m: Model, private val mai
     fun stop() {
         val d = draft?.takeIf { it.going } ?: return
         d.going = false
+        // Closed when this returns. A driver that hangs must not hang the app:
+        // its thread closes the microphone as soon as it is let go.
+        runCatching { d.mic?.stop() }
+        d.thread?.join(1_000)
         audio.abandonAudioFocusRequest(focus)
         if (d.packets == 0u) drop()
     }

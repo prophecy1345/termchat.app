@@ -519,7 +519,8 @@ impl Engine {
         });
         let Some(m) = row else { return false };
         if let Some(f) = m.file.as_mut() {
-            (f.data, f.carry) = (None, None);
+            f.forget();
+            f.carry = None;
             f.done = f.parts() as u16;
             if let Some(l) = f.large.as_mut() {
                 (l.held, l.wanted, l.acked, l.accepted) = (false, true, next, next);

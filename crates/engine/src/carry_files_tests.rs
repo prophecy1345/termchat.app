@@ -798,9 +798,9 @@ async fn a_voice_message_goes_by_file_and_plays() {
     let good = voice_file::pack(&voice).unwrap();
     let mut bad = good.clone();
     bad[1_000] ^= 1;
-    e[0].send_file(0, voice_file::NAME, good).unwrap();
+    e[0].send_file(0, voice_file::NAME, good.to_vec()).unwrap();
     // Only its start and its size look right.
-    e[0].send_file(0, "bad", bad).unwrap();
+    e[0].send_file(0, "bad", bad.to_vec()).unwrap();
     e[0].send_file(0, "voice-message.ogg.txt", bytes(500))
         .unwrap();
     let first = file(&mut e[0]);

@@ -137,7 +137,8 @@ async fn spoken_events_and_stable_numbers() {
     );
     // ADR-099: no sound here, but the line says how long it is.
     let voice = termchat_engine::voice_file::pack(&[[7; 180]; 700]).unwrap();
-    let mut file = data::FileMsg::new("x.ogg", voice.len() as u32, Some(voice), None).unwrap();
+    let mut file =
+        data::FileMsg::new("x.ogg", voice.len() as u32, Some(voice.to_vec()), None).unwrap();
     file.done = file.parts() as _;
     m.engine.data.contacts[i].messages[2].file = Some(file);
     assert_eq!(
