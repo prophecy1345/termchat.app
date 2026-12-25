@@ -435,9 +435,19 @@ impl Engine {
         }
     }
 
+    /// The onion address for a call: at home our own, as `start_links` has it
+    /// for the chats. A contact's record may lack it, and the chat still works.
+    fn call_onion(&self, relay: &str, onion: Option<&str>) -> Option<String> {
+        match same_url(relay, &self.data.relay_url) {
+            true => self.data.onion_url.clone(),
+            false => onion.map(Into::into),
+        }
+    }
+
     /// Both keys are known: into the room.
     fn join_room(&mut self, room: CallRoom, relay: &str, onion: Option<&str>) {
-        let way = route(relay, onion, &self.data, &self.path);
+        let onion = self.call_onion(relay, onion);
+        let way = route(relay, onion.as_deref(), &self.data, &self.path);
         let to = way.and_then(|(url, dial)| {
             crate::relay::Dialer::new(url, dial).map_err(|_| "bad relay URL".into())
         });

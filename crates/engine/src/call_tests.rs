@@ -289,6 +289,21 @@ async fn turning_tor_on_ends_the_call() {
     }
 }
 
+/// A contact's record without the onion address of our own relay: the chat
+/// goes over Tor all the same, and so does the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_knows_the_onion_of_our_relay() {
+    let net = Net::new("callonion").await;
+    let mut e = net.engine("alice");
+    let onion = Some(format!("ws://{}.onion/", "a".repeat(56)));
+    e.data.onion_url = onion.clone();
+    let home = e.data.relay_url.clone();
+    assert_eq!(e.call_onion(&home, None), onion);
+    let other = "wss://other.example/";
+    assert_eq!(e.call_onion(other, None), None);
+    assert_eq!(e.call_onion(other, onion.as_deref()), onion);
+}
+
 /// Audit 2026-12-25, 3: a button for a call that is over does nothing to the
 /// next one, and calls that crossed keep their name.
 #[tokio::test(flavor = "multi_thread")]

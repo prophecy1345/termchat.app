@@ -8,7 +8,7 @@ use termchat_core::{CALL_VOICE, CallOpener, CallSealer};
 use termchat_proto::{CallRoom, ClientFrame, ServerFrame, VERSION};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{self, error::TryRecvError};
-use tokio::time::{Instant, MissedTickBehavior, timeout, timeout_at};
+use tokio::time::{Instant, MissedTickBehavior, sleep, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
@@ -23,6 +23,8 @@ pub const PACKET_TIME: Duration = Duration::from_millis(60);
 const NOTHING: [u8; CALL_VOICE] = [0; CALL_VOICE];
 /// Both have to be in the room by then; the relay waits as long.
 const JOIN: Duration = Duration::from_secs(60);
+/// Between two tries to reach the relay.
+const AGAIN: Duration = Duration::from_secs(1);
 /// Voice never pauses: a line silent this long is dead.
 const SILENCE: Duration = Duration::from_secs(20);
 /// Packets of ours that wait at most; more would only add delay.
@@ -61,7 +63,16 @@ pub(crate) async fn run(
     ready: impl FnOnce(),
 ) {
     let by = Instant::now() + JOIN;
-    let Ok(Some((ws, _))) = timeout_at(by, to.connect()).await else {
+    // One failed try is no reason to end a call: the chats try again too.
+    let connect = async {
+        loop {
+            if let Some((ws, _)) = to.connect().await {
+                return ws;
+            }
+            sleep(AGAIN).await;
+        }
+    };
+    let Ok(ws) = timeout_at(by, connect).await else {
         return;
     };
     match ws {
@@ -132,5 +143,35 @@ async fn next<S: AsyncRead + AsyncWrite + Unpin>(
         Message::Binary(bytes) => Some(Some(ServerFrame::decode(&bytes).ok()?)),
         Message::Ping(_) | Message::Pong(_) => Some(None),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // tests only
+    use super::*;
+    use crate::relay::Dial;
+    use tokio::net::TcpListener;
+
+    /// One failed try to reach the relay does not end the call.
+    #[tokio::test]
+    async fn a_relay_that_answers_late_is_reached() {
+        let at = {
+            let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            taken.local_addr().unwrap()
+        };
+        let to = Dialer::new(&format!("ws://{at}/"), Dial::Direct).unwrap();
+        let ours = CallSealer::new();
+        let theirs = CallOpener::new(&ours.key()).unwrap();
+        let (_audio, sound) = sound();
+        let call = tokio::spawn(run(to, [1; 32], (ours, theirs), sound, || {}));
+        sleep(Duration::from_millis(300)).await;
+        assert!(!call.is_finished());
+        let relay = TcpListener::bind(at).await.unwrap();
+        timeout(Duration::from_secs(10), relay.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        call.abort();
     }
 }
