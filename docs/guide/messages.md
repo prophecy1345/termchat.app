@@ -88,11 +88,11 @@ Emoji are pixel sprites in the style of the reactions, written as `:smile:` in t
 
 ## Your group profile
 
-In each private group you can choose a nickname and one of the fifteen icons that count only in that group. Open **Your group profile** in the group menu, type a nickname (an empty field is your roster nickname) and pick an icon or the letter, then save. Everyone in the group then sees that name and icon next to what you write, in the members list, in polls and events. Until you choose anything, nothing changes: the group shows the nickname the admin's roster copied when you joined, and the letter.
+In each private group you can choose a nickname and one of the fifteen icons that count only in that group. Open **Group** → **Your group profile** in the group menu, type a nickname (an empty field is your roster nickname) and pick an icon or the letter, then save. Everyone in the group then sees that name and icon next to what you write, in the members list, in polls and events. Until you choose anything, nothing changes: the group shows the nickname the admin's roster copied when you joined, and the letter.
 
 - **Terminal:** in the group **Ctrl+P**, **y**; **Tab** cycles the icon, **Enter** saves.
-- **Desktop:** group menu → **Your group profile**, then **Save**.
-- **Android:** group menu → **Your group profile**, then the check mark.
+- **Desktop:** group menu → **Group** → **Your group profile**, then **Save**.
+- **Android:** group menu → **Group** → **Your group profile**, then the check mark.
 
 Names are not unique in a group. If yours matches another member's, spells a role word like "admin", or mixes look-alike Latin and Cyrillic letters, the apps add the first five digits of the member's fingerprint to both sides, so nobody passes for someone else or for a role. Roles themselves only ever come from the signed admin and moderator lists. A member who leaves keeps their last name next to what they wrote, but not the icon. New members and newly linked devices learn the current names and icons directly from the other members, end-to-end encrypted like everything else.
 
@@ -101,8 +101,8 @@ Names are not unique in a group. If yours matches another member's, spells a rol
 Open **New poll** in a private group, enter a question and two to ten options, and turn on **Multiple answers** to allow more than one choice. The question and options are fixed once the poll is sent.
 
 - **Terminal:** **New poll** in the group header or **Ctrl+P**, **p**. **Tab** moves between fields, **Ctrl+A** adds an option, and **Ctrl+T** toggles multiple answers. Click **Open poll**, or pick the message with **Shift+↑** and press **v**. Click an option or press **1** to **9** or **0** for the tenth.
-- **Desktop:** choose **New poll** in the group menu (⋮ in the group header), then click an option in the poll to vote.
-- **Android:** open the group menu and tap **New poll**, then tap an option in the poll to vote.
+- **Desktop:** in the group menu (⋮ in the group header) choose **Create** → **New poll**, then click an option in the poll to vote.
+- **Android:** open the group menu and tap **Create** → **New poll**, then tap an option in the poll to vote.
 
 Choose a selected option again to withdraw it. Each bar shows the share of voters who chose that option. Group members can open **Voters** to see who chose each option. Only the author can **Close poll**. The group's disappearing timer removes the poll and its votes together. A member using an older client will miss the poll without an alert to the author.
 
@@ -216,14 +216,14 @@ In the terminal sidebar, use **Up/Down** to highlight a channel, **Enter** to op
 Save a chat or group as a plain text file: each message with its time in UTC and who wrote it, documents as their names. **The file is not encrypted.** Anyone who can read it reads the chat, disappearing messages included, so keep it somewhere safe and delete it when you are done.
 
 - **Terminal:** **Ctrl+P**, then **e**, and the folder (`~/Downloads` by default).
-- **Desktop:** ⋮ → **History** → **Export** in a chat, or **Export** in a group, then the folder.
-- **Android:** ⋮ → **History** → **Export** in a chat, or **Export** in a group, then where to save it.
+- **Desktop:** ⋮ → **History** → **Export** in a chat or a group, then the folder.
+- **Android:** ⋮ → **History** → **Export** in a chat or a group, then where to save it.
 
 An existing file is never overwritten.
 
 ## Clear a chat's history
 
-Delete every message of a chat or group on this device: **Ctrl+P**, then **w** in the terminal; ⋮ → **History** → **Clear history** in a chat or ⋮ → **Clear history** in a group in the desktop app and on Android. The others, and your other devices, keep theirs; what is still on its way (a message not sent yet, a document still arriving) stays. The cleared messages are wiped from the state file. This cannot be undone.
+Delete every message of a chat or group on this device: **Ctrl+P**, then **w** in the terminal; ⋮ → **History** → **Clear history** in a chat or a group in the desktop app and on Android. The others, and your other devices, keep theirs; what is still on its way (a message not sent yet, a document still arriving) stays. The cleared messages are wiped from the state file. This cannot be undone.
 
 To delete only some messages on this device, pick them: in the terminal **Shift+↑**, move with **↑/↓**, **Space** marks a message, **x** deletes the marked ones (or the picked one) after **y**; in the desktop app right-click a message → **Select**, click the others, then **Delete here**; on Android long-press a message → **Select**, tap the others, then **Delete here**. The same rules hold: the others and your other devices keep them, and what is still on its way stays.
 

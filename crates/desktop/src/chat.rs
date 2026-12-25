@@ -1555,7 +1555,7 @@ impl Chat {
                             self.engine.group_pack_menu(g) || self.engine.group_pack(g).is_some();
                         let channels =
                             self.engine.channels_offered(g) || self.engine.can_edit_channels(g);
-                        egui::Popup::menu(&more).show(|ui| {
+                        section_popup(&more, |ui| {
                             match group_menu(
                                 ui,
                                 p,
@@ -2391,17 +2391,11 @@ impl Chat {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Chat menu");
-                        // A press on a section leaves it open.
-                        let menu = egui::Popup::menu(&more)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                        let shown = menu.show(|ui| {
+                        section_popup(&more, |ui| {
                             let carry = self.engine.carry_with(&c.key);
                             next =
                                 chat_menu(ui, p, c, request, (self.engine.status_enabled(), carry))
                         });
-                        if shown.is_none() {
-                            ui.data_mut(|d| d.remove_temp::<&str>(open_section()));
-                        }
                         if self.engine.calls_with(&c.key) && self.engine.call().is_none() {
                             call = ui.button("Call").raised().clicked();
                         }
@@ -3188,9 +3182,21 @@ fn menu_heading(ui: &mut egui::Ui, p: &Pal, title: &str, first: bool) {
     ui.label(caps(title, p.dim));
 }
 
-/// Which section of the contact's menu is open; one at a time.
+/// Which section of a chat's or group's menu is open; one at a time.
 fn open_section() -> egui::Id {
     egui::Id::unique("chat menu section")
+}
+
+/// The menu under `button`: a press on a section leaves it open, and it opens
+/// again with every section folded.
+fn section_popup(button: &egui::Response, items: impl FnOnce(&mut egui::Ui)) {
+    let shown = egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(items);
+    if shown.is_none() {
+        let ctx = &button.ctx;
+        ctx.data_mut(|d| d.remove_temp::<&str>(open_section()));
+    }
 }
 
 /// A heading in a menu that unfolds its items, and folds the others'.
@@ -3329,7 +3335,7 @@ fn chat_menu(
     next
 }
 
-/// The menu of the open group, in the same sections as a chat's.
+/// The menu of the open group, folded into sections as a contact's.
 fn group_menu(
     ui: &mut egui::Ui,
     p: &Pal,
@@ -3339,6 +3345,8 @@ fn group_menu(
     pack_item: bool,
     channels: bool,
 ) -> Option<Menu> {
+    let red = |s: &str| RichText::new(s).color(p.danger);
+    let text = |s: &str| RichText::new(s);
     ui.set_min_width(180.0);
     let mut next = None;
     let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
@@ -3346,89 +3354,69 @@ fn group_menu(
             next = Some(m);
         }
     };
-    menu_heading(ui, p, "CHAT", true);
-    if !group.left && !restricted {
-        let poll = Dialog::NewPoll {
-            group: group.id,
-            question: String::new(),
-            options: vec![String::new(); 2],
-            multi: false,
-            error: String::new(),
-        };
-        pick(ui, RichText::new("New poll"), Menu::Open(poll));
-        let event = Dialog::NewEvent {
-            group: group.id,
-            title: String::new(),
-            start: String::new(),
-            minutes: String::new(),
-            place: String::new(),
-            target: None,
-            error: String::new(),
-        };
-        pick(ui, RichText::new("New event"), Menu::Open(event));
-    }
-    pick(ui, RichText::new("Search"), Menu::Search);
-    pick(ui, RichText::new("Search all chats"), Menu::SearchAll);
-    pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
-    menu_heading(ui, p, "GROUP", false);
-    pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
+    pick(ui, text("Search"), Menu::Search);
+    pick(ui, text("Search all chats"), Menu::SearchAll);
+    let mute = termchat_engine::engine::mute_label(group.muted_until);
+    pick(ui, text(&format!("Mute: {mute}")), Menu::Mute);
+    pick(ui, text("Members"), Menu::Open(Dialog::Members));
     // ADR-074, rule 18: once a group has channels, or for the main admin.
     if channels {
-        pick(
-            ui,
-            RichText::new("Channels"),
-            Menu::Open(Dialog::channels()),
-        );
+        pick(ui, text("Channels"), Menu::Open(Dialog::channels()));
     }
-    if !group.left {
-        pick(
-            ui,
-            RichText::new("Your group profile"),
-            Menu::Open(Dialog::GroupProfile {
+    ui.separator();
+    if !group.left && !restricted {
+        menu_section(ui, p, "Create", p.text, |ui| {
+            let poll = Dialog::NewPoll {
+                group: group.id,
+                question: String::new(),
+                options: vec![String::new(); 2],
+                multi: false,
+                error: String::new(),
+            };
+            pick(ui, text("New poll"), Menu::Open(poll));
+            let event = Dialog::NewEvent {
+                group: group.id,
+                title: String::new(),
+                start: String::new(),
+                minutes: String::new(),
+                place: String::new(),
+                target: None,
+                error: String::new(),
+            };
+            pick(ui, text("New event"), Menu::Open(event));
+        });
+    }
+    menu_section(ui, p, "History", p.text, |ui| {
+        pick(ui, text("Export"), Menu::Open(Dialog::Export));
+        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+    });
+    menu_section(ui, p, "Group", p.text, |ui| {
+        if group.is_admin() {
+            let invite = Dialog::InviteToGroup(String::new());
+            pick(ui, text("Invite"), Menu::Open(invite));
+        }
+        if !group.left {
+            let own = Dialog::GroupProfile {
                 nickname: profile.0.clone().unwrap_or_default(),
                 icon: profile.1,
                 error: String::new(),
-            }),
-        );
-    }
-    // ADR-069, rule 18: only the main admin with a pack to attach, or any
-    // member of a group that has one.
-    if pack_item {
-        pick(
-            ui,
-            RichText::new("Group emoji pack"),
-            Menu::Open(Dialog::GroupPack(String::new())),
-        );
-    }
-    pick(
-        ui,
-        RichText::new("Moderation log"),
-        Menu::Open(Dialog::ModLog),
-    );
-    if group.is_admin() {
-        pick(
-            ui,
-            RichText::new("Invite"),
-            Menu::Open(Dialog::InviteToGroup(String::new())),
-        );
-    }
-    let mute = termchat_engine::engine::mute_label(group.muted_until);
-    pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
-    pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
-    ui.separator();
-    pick(
-        ui,
-        RichText::new("Clear history").color(p.danger),
-        Menu::Open(Dialog::ClearHistory),
-    );
+            };
+            pick(ui, text("Your group profile"), Menu::Open(own));
+        }
+        pick(ui, text("Icon"), Menu::Open(Dialog::Icon));
+        // ADR-069, rule 18: only the main admin with a pack to attach, or any
+        // member of a group that has one.
+        if pack_item {
+            let pack = Dialog::GroupPack(String::new());
+            pick(ui, text("Group emoji pack"), Menu::Open(pack));
+        }
+        pick(ui, text("Moderation log"), Menu::Open(Dialog::ModLog));
+    });
     if !group.left {
-        pick(
-            ui,
-            RichText::new("Leave").color(p.danger),
-            Menu::Open(Dialog::LeaveGroup),
-        );
+        pick(ui, red("Leave"), Menu::Open(Dialog::LeaveGroup));
     }
-    if next.is_some() {
+    // Each press of Mute takes the next span.
+    if next.as_ref().is_some_and(|m| !matches!(m, Menu::Mute)) {
         ui.close();
     }
     next
@@ -4714,45 +4702,59 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A contact's menu: the sections start folded, and a press opens one and
-    /// folds the other. The items inside work.
-    #[test]
-    fn the_contact_menu_folds() {
-        let ctx = egui::Context::default();
-        let pal = Pal::named("termchat");
-        Pal::fonts(&ctx);
-        pal.apply(&ctx);
-        let c = Contact::default();
+    /// Presses `label` in a menu: what is shown after, and what it asked for.
+    fn press(
+        ctx: &egui::Context,
+        label: &str,
+        menu: impl Fn(&mut egui::Ui) -> Option<Menu>,
+    ) -> (String, Option<Menu>) {
         let frame = |events| {
             let input = egui::RawInput {
                 events,
                 ..Default::default()
             };
             let mut next = None;
-            let mut out = ctx.run_ui(input, |ui| {
-                next = chat_menu(ui, &pal, &c, false, (false, false));
-            });
+            let mut out = ctx.run_ui(input, |ui| next = menu(ui));
             out.textures_delta.clear();
             (out, next)
         };
-        let press = |label: &str| {
-            let (out, _) = frame(vec![]);
-            let at = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
-                _ => None,
-            });
-            let pos = at.unwrap() + egui::vec2(3.0, 4.0);
-            let mut next = None;
-            for pressed in [true, false] {
-                let button = egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                next = frame(vec![egui::Event::PointerMoved(pos), button]).1;
-            }
-            (texts(&frame(vec![]).0), next)
+        let (out, _) = frame(vec![]);
+        let at = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+            _ => None,
+        });
+        let pos = at.unwrap() + egui::vec2(3.0, 4.0);
+        let mut next = None;
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            next = frame(vec![egui::Event::PointerMoved(pos), button]).1;
+        }
+        (texts(&frame(vec![]).0), next)
+    }
+
+    fn menu_context() -> (egui::Context, Pal) {
+        let ctx = egui::Context::default();
+        let pal = Pal::named("termchat");
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        (ctx, pal)
+    }
+
+    /// A contact's menu: the sections start folded, and a press opens one and
+    /// folds the other. The items inside work.
+    #[test]
+    fn the_contact_menu_folds() {
+        let (ctx, pal) = menu_context();
+        let c = Contact::default();
+        let press = |label| {
+            press(&ctx, label, |ui| {
+                chat_menu(ui, &pal, &c, false, (false, false))
+            })
         };
         let (shown, next) = press("Mute: off");
         assert!(matches!(next, Some(Menu::Mute)));
@@ -4765,6 +4767,32 @@ pub(crate) mod tests {
         assert!(matches!(press("Block").1, Some(Menu::Block)));
         let (shown, _) = press("Block or delete");
         assert!(!shown.contains("Report"), "{shown}");
+    }
+
+    /// A group's menu folds the same way; where nothing can be written there
+    /// is no Create, and a member who is no admin sees no Invite.
+    #[test]
+    fn the_group_menu_folds() {
+        let (ctx, pal) = menu_context();
+        let mut group = Group::default();
+        let press = |group: &Group, restricted, label| {
+            press(&ctx, label, |ui| {
+                group_menu(ui, &pal, group, restricted, &(None, None), false, false)
+            })
+        };
+        let (shown, _) = press(&group, false, "Create");
+        assert!(shown.contains("New event") && shown.contains("Leave"));
+        assert!(!shown.contains("Channels") && !shown.contains("Export"));
+        let (_, next) = press(&group, false, "New poll");
+        assert!(matches!(next, Some(Menu::Open(Dialog::NewPoll { .. }))));
+        let (shown, _) = press(&group, true, "Group");
+        assert!(shown.contains("Moderation log") && !shown.contains("Create"));
+        assert!(!shown.contains("Invite") && !shown.contains("emoji pack"));
+        group.left = true;
+        let (shown, next) = press(&group, false, "Members");
+        assert!(matches!(next, Some(Menu::Open(Dialog::Members))));
+        assert!(!shown.contains("Create") && !shown.contains("Leave"));
+        assert!(!shown.contains("Your group profile"), "{shown}");
     }
 
     pub(crate) fn texts(out: &egui::FullOutput) -> String {

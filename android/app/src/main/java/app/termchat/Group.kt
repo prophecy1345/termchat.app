@@ -653,29 +653,36 @@ private fun GroupHeader(m: Model, g: GroupView, channels: List<app.termchat.engi
                 val item = @Composable { label: String, go: () -> Unit ->
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
+                val section = menuSections()
+                KeepOpen("Mute: ${g.mute}") { runCatching { a.nextGroupMute(g.index) }; m.changed() }
                 item("Members") { ask("members") }
                 if (offered || canEdit) item("Channels") { ask("channels") }
-                item("Moderation log") { ask("modlog") }
                 // Former channels are read-only (audit 2026-12-12, finding 7).
                 if (!g.left && channel != FORMER_CHANNELS && channels.none { it.id == channel && it.repliesOnly }) {
-                    item("New poll") { ask("new-poll") }
-                    item("New event") { ask("new-event") }
-                }
-                if (!g.left) item("Your group profile") { ask("profile") }
-                // ADR-069, rule 18: only the main admin with a pack to attach, or a group that has one.
-                if (runCatching { a.groupPackMenu(g.index) || a.groupPack(g.index) != null }.getOrDefault(false)) item("Group emoji pack") { ask("pack") }
-                item("Export") { ask("export") }
-                item("Clear history") { ask("clear") }
-                if (g.admin) item("Invite") { ask("invite") }
-                if (g.mainAdmin) {
-                    item("Disappearing: ${span(g.expiresIn)}") {
-                        runCatching { a.nextGroupTimer(g.index) }.onFailure { m.note = it.message ?: "$it" }
-                        m.changed()
+                    section("Create", Tc.text) {
+                        item("New poll") { ask("new-poll") }
+                        item("New event") { ask("new-event") }
                     }
                 }
-                KeepOpen("Mute: ${g.mute}") { runCatching { a.nextGroupMute(g.index) }; m.changed() }
-                item("Icon") { m.picking = app.termchat.engine.Place.Group(g.index) }
-                if (!g.left) item("Leave") { ask("leave") }
+                section("History", Tc.text) {
+                    if (g.mainAdmin) {
+                        item("Disappearing: ${span(g.expiresIn)}") {
+                            runCatching { a.nextGroupTimer(g.index) }.onFailure { m.note = it.message ?: "$it" }
+                            m.changed()
+                        }
+                    }
+                    item("Export") { ask("export") }
+                    item("Clear history") { ask("clear") }
+                }
+                section("Group", Tc.text) {
+                    if (g.admin) item("Invite") { ask("invite") }
+                    if (!g.left) item("Your group profile") { ask("profile") }
+                    item("Icon") { m.picking = app.termchat.engine.Place.Group(g.index) }
+                    // ADR-069, rule 18: only the main admin with a pack to attach, or a group that has one.
+                    if (runCatching { a.groupPackMenu(g.index) || a.groupPack(g.index) != null }.getOrDefault(false)) item("Group emoji pack") { ask("pack") }
+                    item("Moderation log") { ask("modlog") }
+                }
+                if (!g.left) DropdownMenuItem({ Text("Leave", style = Tc.mono.copy(color = Tc.danger)) }, { menu = false; ask("leave") })
             }
         }
     }

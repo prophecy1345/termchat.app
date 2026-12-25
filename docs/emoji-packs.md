@@ -153,7 +153,7 @@ At most 16 packs and 256 KiB of canonical pack data are stored. One message draw
 
 The main admin of a private group can attach one pack to it (ADR-069). Everyone in the group then sees that pack's sprites in the group's messages, and the group's picker has a tab for it, marked as the group's. Nothing else changes: a group without a pack looks exactly as before, and only the main admin ever sees the item.
 
-- **Attach:** the group menu, **Group emoji pack** (desktop, Android, terminal: Ctrl+P, `j`), then one of your own packs. **Remove** takes it off. Changes are limited to one a minute.
+- **Attach:** the group menu, **Group** → **Group emoji pack** (desktop, Android, terminal: Ctrl+P, `j`), then one of your own packs. **Remove** takes it off. Changes are limited to one a minute.
 - **Size:** a group pack is at most 16,000 bytes in its canonical form, about 50 sprites of 16×16 or 100 of 8×8. A larger pack is refused on your device before anything is sent; split it in two.
 - **Names:** in that group, `:pack/name:` looks in the group's pack first; a sprite it lacks still comes from your own packs of that name. A sprite in the group's pack hides your own of the same name there. The same text shows as `:pack/name:` elsewhere.
 - **Without your tap:** the group's pack is drawn without you installing it. It is not added to your packs, does not count toward the 16, and is erased when you leave the group. **Add to my packs** (the same group menu item; terminal: Ctrl+P, `x`) copies it into your own list; pressing it again changes nothing.

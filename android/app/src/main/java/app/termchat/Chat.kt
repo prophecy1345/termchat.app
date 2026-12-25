@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.geometry.Offset
@@ -833,11 +832,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
                 if (c.notes) NotesMenu(m, c, item, ask) else if (c.ai) AiMenu(m, c, item, ask) else {
-                    // One section open at a time; none when the menu opens again.
-                    var open by remember { mutableStateOf("") }
-                    val section = @Composable { label: String, color: Color, items: @Composable () -> Unit ->
-                        MenuSection(label, open == label, { open = if (open == label) "" else label }, color, items)
-                    }
+                    val section = menuSections()
                     item("Search") { ask("search") }
                     if (!c.request && !c.left && !c.blocked) item("Send once") { ask("once") }
                     MuteItem(m, c)

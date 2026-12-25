@@ -441,7 +441,7 @@ internal fun MenuItem(label: String, dot: Boolean = false, go: () -> Unit) {
 
 /** A heading in a menu that unfolds its [items]; the menu stays open. */
 @Composable
-internal fun MenuSection(label: String, open: Boolean, flip: () -> Unit, color: Color = Tc.text, items: @Composable () -> Unit) {
+private fun MenuSection(label: String, open: Boolean, flip: () -> Unit, color: Color, items: @Composable () -> Unit) {
     DropdownMenuItem(
         { Text(label, style = Tc.mono.copy(color = color)) }, flip,
         // As wide as the longest item, so that the menu does not jump.
@@ -449,6 +449,15 @@ internal fun MenuSection(label: String, open: Boolean, flip: () -> Unit, color: 
         trailingIcon = { PixelIcon(if (open) "unfolded" else "folded", Tc.dim, 10.dp) },
     )
     if (open) Column(Modifier.padding(start = 16.dp)) { items() }
+}
+
+/** The sections of one menu: one open at a time, none when the menu opens again. */
+@Composable
+internal fun menuSections(): @Composable (String, Color, @Composable () -> Unit) -> Unit {
+    var open by remember { mutableStateOf("") }
+    return { label, color, items ->
+        MenuSection(label, open == label, { open = if (open == label) "" else label }, color, items)
+    }
 }
 
 /** A chat's timer: "off", or as the engine writes it. */
