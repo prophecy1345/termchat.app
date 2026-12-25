@@ -425,6 +425,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             )
         }
     }
+    // ADR-099.
+    var askVoice by remember { mutableStateOf(false) }
+    val allowVoice = withMic(m, "nothing can be recorded without it")
+    if (askVoice) {
+        Confirm(m, "Turn on voice messages?", app.termchat.engine.voiceNotice(), "Turn on", { askVoice = false }) { allowVoice { m.voiceOn(true) } }
+    }
     val activity = LocalContext.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
@@ -628,6 +634,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
         else "They ring here if your main device has calls on too.",
     ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
+    MenuRow(
+        "Record voice messages (experimental): ${if (m.voiceOn) "on" else "off"}",
+        "A microphone over the message box. Those you receive can be played anyway.",
+    ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
     }
     if (tab == 3) {
     MenuRow("What's new") { m.screen = Screen.News }

@@ -26,6 +26,7 @@ pub use markdown::{
 uniffi::setup_scaffolding!();
 
 mod call;
+mod voice;
 
 /// How often the relay's events are taken in.
 /// Polling, 200 ms of latency; await the channel if that shows.
@@ -782,6 +783,9 @@ pub struct MessageView {
     pub file_offered: bool,
     /// ADR-044: a received image that can be viewed now.
     pub file_picture: bool,
+    /// ADR-099: a received voice message that can be played now: its length,
+    /// for `voice_clock`.
+    pub voice_packets: Option<u32>,
     /// It can be answered and reacted to (ADR-025).
     pub pointable: bool,
     /// Ours: on a device of theirs, and seen by them (ADR-041).
@@ -1575,6 +1579,24 @@ impl Account {
         })??)
     }
 
+    /// `id`: the group's; one that moved meanwhile is refused.
+    fn with_this_group<T>(
+        &self,
+        group: u32,
+        id: &str,
+        f: impl FnOnce(&mut Engine, usize) -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        Ok(self.with_group(group, |e, g| {
+            let now: String = (e.data.groups[g].id.iter())
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            match now == id {
+                true => f(e, g),
+                false => Err(MOVED.into()),
+            }
+        })??)
+    }
+
     fn read_file(
         &self,
         index: u32,
@@ -1749,6 +1771,9 @@ fn msg_view(
         file_id: m.file.as_ref().map(|f| f.id),
         file_offered: !m.mine && m.file.as_ref().is_some_and(|f| f.offered()),
         file_picture: !m.mine && m.file.as_ref().is_some_and(|f| f.viewable()),
+        voice_packets: (m.file.as_ref().filter(|_| !m.mine))
+            .and_then(|f| f.playable())
+            .map(|n| n as u32),
         pointable: m.id.is_some() && !m.deleted && m.status != Status::System && m.once.is_none(),
         delivered: m.delivered,
         read: m.read,
@@ -2989,17 +3014,7 @@ impl Account {
         name: String,
         bytes: Vec<u8>,
     ) -> Result<()> {
-        Ok(self.with_group(group, |e, g| {
-            let now: String = e.data.groups[g]
-                .id
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            match now == id {
-                true => e.send_group_file(g, &name, bytes),
-                false => Err(MOVED.into()),
-            }
-        })??)
+        self.with_this_group(group, &id, |e, g| e.send_group_file(g, &name, bytes))
     }
 
     /// As `send_group_file`, into one channel (ADR-074).
@@ -3012,17 +3027,9 @@ impl Account {
         bytes: Vec<u8>,
     ) -> Result<()> {
         let channel = channel_key(&channel)?;
-        Ok(self.with_group(group, |e, g| {
-            let now: String = e.data.groups[g]
-                .id
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            match now == id {
-                true => e.send_group_file_in_channel(g, channel, &name, bytes),
-                false => Err(MOVED.into()),
-            }
-        })??)
+        self.with_this_group(group, &id, |e, g| {
+            e.send_group_file_in_channel(g, channel, &name, bytes)
+        })
     }
 
     /// ADR-044: the bytes of received group image `file` (its id). Android

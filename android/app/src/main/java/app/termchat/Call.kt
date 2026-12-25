@@ -36,11 +36,11 @@ fun micAllowed(context: Context) =
 
 /** Runs what needs the microphone, after asking for it if it is not allowed. */
 @Composable
-internal fun withMic(m: Model): (() -> Unit) -> Unit {
+internal fun withMic(m: Model, without: String = "a call cannot work without it"): (() -> Unit) -> Unit {
     val context = LocalContext.current
     var next by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) next?.invoke() else m.note = "Android did not allow the microphone: a call cannot work without it."
+        if (ok) next?.invoke() else m.note = "Android did not allow the microphone: $without."
         next = null
     }
     return { go -> if (micAllowed(context)) go() else { next = go; ask.launch(Manifest.permission.RECORD_AUDIO) } }

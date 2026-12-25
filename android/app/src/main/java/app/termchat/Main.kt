@@ -88,6 +88,7 @@ class Main : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         model.visible = false
+        model.voices.away()
         model.nearbySync()
         model.armLock()
     }
@@ -124,6 +125,7 @@ private fun Root(m: Model) {
     ) {
         Column {
         CallBar(m)
+        VoiceKeepsScreen(m)
         Box(Modifier.weight(1f)) {
         when (val s = m.screen) {
             Screen.Start -> Start(m)

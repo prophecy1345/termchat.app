@@ -90,6 +90,20 @@ impl Account {
     }
 }
 
+/// Android's sound as the codec takes it; `None` for a wrong size.
+pub(crate) fn pcm_samples(pcm: &[u8]) -> Option<[f32; PACKET]> {
+    let (samples, []) = pcm.as_chunks::<2>() else {
+        return None;
+    };
+    let samples = <&[[u8; 2]; PACKET]>::try_from(samples).ok()?;
+    Some(samples.map(|s| f32::from(i16::from_le_bytes(s)) / 32768.0))
+}
+
+pub(crate) fn pcm_bytes(sound: &[f32; PACKET]) -> Vec<u8> {
+    let bytes = sound.map(|s| ((s * 32767.0) as i16).to_le_bytes());
+    bytes.concat()
+}
+
 struct Mic {
     encoder: Encoder,
     line: tokio::sync::mpsc::Sender<termchat_engine::Voice>,
@@ -135,14 +149,11 @@ impl CallVoice {
     /// while muted, the engine sends silence of the same size.
     pub fn say(&self, pcm: Vec<u8>) -> bool {
         let mut mic = self.mic.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (samples, []) = pcm.as_chunks::<2>()
-            && let Ok(samples) = <&[[u8; 2]; PACKET]>::try_from(samples)
+        if let Some(pcm) = pcm_samples(&pcm)
+            && let Ok(voice) = mic.encoder.encode(&pcm)
         {
-            let pcm = samples.map(|s| f32::from(i16::from_le_bytes(s)) / 32768.0);
-            if let Ok(voice) = mic.encoder.encode(&pcm) {
-                let voice: [u8; CALL_VOICE] = voice;
-                let _ = mic.line.try_send(voice.into());
-            }
+            let voice: [u8; CALL_VOICE] = voice;
+            let _ = mic.line.try_send(voice.into());
         }
         !mic.line.is_closed()
     }
@@ -157,9 +168,7 @@ impl CallVoice {
                 Err(TryRecvError::Disconnected) => return None,
             }
         }
-        let pcm = speaker.player.pull();
-        let bytes = pcm.map(|s| ((s * 32767.0) as i16).to_le_bytes());
-        Some(bytes.concat())
+        Some(pcm_bytes(&speaker.player.pull()))
     }
 }
 

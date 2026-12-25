@@ -432,7 +432,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 }
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
                 val marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }
-                Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u) { a.playVoice(index, c.fingerprint, id) } } }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id.toLong()
@@ -529,6 +529,9 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
         val closed = c.left || c.blocked || c.needsInvite
+        VoiceWatch(m, index, messages)
+        val voicePlace = VoicePlace(c.fingerprint)
+        if (picked == null) VoiceBar(m, voicePlace) { a.sendVoice(index, c.fingerprint, it) }
         var emoji by remember { mutableStateOf(false) }
         if (picked == null && !closed) FormatBar(
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
@@ -543,6 +546,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             } else null,
             { emoji = !emoji },
             { emoji = false },
+            more = { if (!c.notes && !c.ai && !c.request) VoiceMic(m, voicePlace) },
         ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
@@ -842,7 +846,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, showOnce: (() -> Unit)? = null, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, voice: (@Composable () -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, showOnce: (() -> Unit)? = null, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -950,6 +954,8 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 if (msg.id != null && !inThread) item("Select", "pick")
             }
         }
+        // ADR-099: whether recording is on or not.
+        if (msg.voicePackets != null && !picking && voice != null) Box(Modifier.padding(top = 6.dp)) { voice() }
         if (msg.fileUnsaved) {
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // ADR-044: decoded only on this tap, by the Rust engine.

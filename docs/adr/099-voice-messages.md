@@ -95,6 +95,15 @@ Checked: lengths from 60 ms to 5 minutes through `ffmpeg` without a warning, and
 
 Checked: the rules in a window without a screen, the look of it on macOS, and the real speaker with silence. Not checked: a real voice through a real microphone, Linux, Windows.
 
+## Built in stage 3
+
+- `crates/ffi/src/voice.rs` holds the codec, the recorder and the player. What was said stays on the Rust side, compressed, and is wiped there. Android gets only 60 ms of sound at a time, and never the bytes of the file.
+- `VoiceMessage.kt` holds the rules, the same as on the desktop. The microphone and the speaker are the ones of the calls, taken out of `CallSound.kt`. Android's own player, recorder and codecs are not used.
+- Recording needs no background service: it stops when the app leaves the screen. The screen stays on while somebody records or listens, or it would go dark and stop them.
+- Another app that takes the sound, such as a phone call, stops the recording and pauses the playing.
+- On both: pressing **Play** on a received message stops a recording, so that it does not record the speaker.
+- Playing goes to the loudspeaker or the headset, not to the ear.
+
 ## Rejected
 
 - **A message type of its own:** older versions would show "a message could not be decrypted", and every rule for documents would have to be built again. It would gain only a tidier line in the chat.

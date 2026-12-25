@@ -64,6 +64,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var changeEvent by remember(thread.root) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     val group = a.groups().firstOrNull { it.index == thread.index }
     val gid = group?.id
+    VoiceWatch(m, thread.root, msgs)
     val listState = rememberLazyListState()
     // ADR-071/ADR-064: a search, pin or reminder jump marks its answer briefly.
     var jumpMark by remember(thread.root, thread.target) { mutableStateOf(thread.target?.key) }
@@ -164,7 +165,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key?.let { sameMessageKey(it, key) } == true, marked = jumpMark?.let { sameMessageKey(key, it) } == true, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true, canEdit = !repliesOnly || msg.inThread) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key?.let { sameMessageKey(it, key) } == true, marked = jumpMark?.let { sameMessageKey(key, it) } == true, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u) { a.playGroupVoice(thread.index, gid ?: "", id) } } }, inThread = true, canEdit = !repliesOnly || msg.inThread) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))

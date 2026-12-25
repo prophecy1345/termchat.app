@@ -14,6 +14,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import app.termchat.engine.CallVoice
 import kotlin.concurrent.thread
 
@@ -52,8 +53,8 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
         audio.requestAudioFocus(focus)
         headset()
         ear?.acquire()
-        part("microphone") { listen() }
-        part("speaker") { play() }
+        part("microphone") { microphone(size, { over }, { turns }, voice::say) }
+        part("speaker") { speaker(attributes, size, { over }, voice::hear) }
     }
 
     fun stop() {
@@ -95,66 +96,75 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
         // After stop() the voice is gone, and using it throws: that is the end, not an error.
         runCatching(run).onFailure { if (!over) failed("$what: ${it.message ?: it}") }
     }
+}
 
-    @SuppressLint("MissingPermission") // asked for before a call; without it the recorder does not start
-    private fun listen() {
-        val rate = 48_000
-        val least = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val mic = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, maxOf(least, 2 * size),
-        )
-        // Most phones have them on for this source already.
-        val effects = listOfNotNull(
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(mic.audioSessionId) else null,
-            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(mic.audioSessionId) else null,
-        )
-        try {
-            check(mic.state == AudioRecord.STATE_INITIALIZED) { "Android did not open it" }
-            effects.forEach { it.enabled = true }
-            mic.startRecording()
-            val pcm = ByteArray(size)
-            // After a turn the recorder still holds what was said before it.
-            val held = mic.bufferSizeInFrames * 2 / size + 1
-            var turn = turns
-            var stale = 0
-            while (!over) {
-                var n = 0
-                while (n < size && !over) {
-                    val got = mic.read(pcm, n, size - n)
-                    check(got > 0) { "it stopped ($got)" }
-                    n += got
-                }
-                val now = turns
-                if (now != turn) {
-                    turn = now
-                    stale = held
-                } else if (now % 2 == 0 && stale > 0) {
-                    stale--
-                } else if (now % 2 == 0 && !over && !voice.say(pcm)) return
+/**
+ * The microphone in pieces of [size] bytes, until [over] or [say] is `false`.
+ * [turns]: how often it was muted and back; odd is muted, and nothing is said.
+ */
+@SuppressLint("MissingPermission") // asked for before; without it the recorder does not start
+internal fun microphone(size: Int, over: () -> Boolean, turns: () -> Int = { 0 }, say: (ByteArray) -> Boolean) {
+    val rate = 48_000
+    val least = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    val mic = AudioRecord(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT, maxOf(least, 2 * size),
+    )
+    // Most phones have them on for this source already.
+    val effects = listOfNotNull(
+        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(mic.audioSessionId) else null,
+        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(mic.audioSessionId) else null,
+    )
+    try {
+        check(mic.state == AudioRecord.STATE_INITIALIZED) { "Android did not open it" }
+        effects.forEach { it.enabled = true }
+        mic.startRecording()
+        val pcm = ByteArray(size)
+        // After a turn the recorder still holds what was said before it.
+        val held = mic.bufferSizeInFrames * 2 / size + 1
+        var turn = turns()
+        var stale = 0
+        while (!over()) {
+            var n = 0
+            while (n < size && !over()) {
+                val got = mic.read(pcm, n, size - n)
+                check(got > 0) { "it stopped ($got)" }
+                n += got
             }
-        } finally {
-            effects.forEach { it.release() }
-            mic.release()
+            val now = turns()
+            if (now != turn) {
+                turn = now
+                stale = held
+            } else if (now % 2 == 0 && stale > 0) {
+                stale--
+            } else if (now % 2 == 0 && !over() && !say(pcm)) return
         }
+    } finally {
+        effects.forEach { it.release() }
+        mic.release()
     }
+}
 
-    private fun play() {
-        val format = AudioFormat.Builder().setSampleRate(48_000)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
-        val least = AudioTrack.getMinBufferSize(48_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val track = AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(least, size + size / 2)).build()
-        try {
-            track.play()
-            while (!over) {
-                // write() waits until there is room: that is the clock here.
-                val pcm = voice.hear() ?: return
-                val put = track.write(pcm, 0, pcm.size)
-                check(put == pcm.size || over) { "it stopped ($put)" }
-            }
-        } finally {
-            track.release()
+/** The speaker, until [over] or [next] has no more. */
+internal fun speaker(attributes: AudioAttributes, size: Int, over: () -> Boolean, next: () -> ByteArray?) {
+    val format = AudioFormat.Builder().setSampleRate(48_000)
+        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+    val least = AudioTrack.getMinBufferSize(48_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    val track = AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format)
+        .setBufferSizeInBytes(maxOf(least, size + size / 2)).build()
+    try {
+        track.play()
+        while (!over()) {
+            // write() waits until there is room: that is the clock here.
+            val pcm = next() ?: break
+            val put = track.write(pcm, 0, pcm.size)
+            check(put == pcm.size || over()) { "it stopped ($put)" }
         }
+        // What it still holds; a wireless headset is a little behind.
+        track.stop()
+        val until = SystemClock.elapsedRealtime() + track.bufferSizeInFrames / 48 + 300
+        while (!over() && SystemClock.elapsedRealtime() < until) Thread.sleep(20)
+    } finally {
+        track.release()
     }
 }

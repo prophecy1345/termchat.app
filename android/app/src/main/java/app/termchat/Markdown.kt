@@ -80,22 +80,26 @@ internal enum class Mark(val icon: String, val label: String) {
 }
 
 @Composable
-internal fun FormatBar(smile: List<String>? = null, picker: (@Composable () -> Unit)? = null, emoji: () -> Unit = {}, close: () -> Unit = {}, apply: (Mark) -> Unit) {
+internal fun FormatBar(smile: List<String>? = null, picker: (@Composable () -> Unit)? = null, emoji: () -> Unit = {}, close: () -> Unit = {}, more: @Composable () -> Unit = {}, apply: (Mark) -> Unit) {
     // A tap outside closes the picker before the smile's own click lands: that click must not reopen it.
     var closedAt by remember { mutableLongStateOf(0L) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState())) {
-        Mark.entries.forEach { mark ->
-            IconTap(mark.icon, mark.label, color = Tc.lime) { apply(mark) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            Mark.entries.forEach { mark ->
+                IconTap(mark.icon, mark.label, color = Tc.lime) { apply(mark) }
+            }
+            // ADR-061: the picker, drawn with the built-in smile, floats above it.
+            if (smile != null) Box(Modifier.semantics { contentDescription = "Emoji" }.clickable { if (SystemClock.uptimeMillis() - closedAt > 300) emoji() }.padding(10.dp)) {
+                EmojiGrid(smile, Modifier.size(16.dp), tint = Tc.lime)
+                if (picker != null) Popup(
+                    popupPositionProvider = AboveAnchor,
+                    onDismissRequest = { closedAt = SystemClock.uptimeMillis(); close() },
+                    properties = PopupProperties(focusable = false, dismissOnClickOutside = true),
+                ) { picker() }
+            }
         }
-        // ADR-061: the picker, drawn with the built-in smile, floats above it.
-        if (smile != null) Box(Modifier.semantics { contentDescription = "Emoji" }.clickable { if (SystemClock.uptimeMillis() - closedAt > 300) emoji() }.padding(10.dp)) {
-            EmojiGrid(smile, Modifier.size(16.dp), tint = Tc.lime)
-            if (picker != null) Popup(
-                popupPositionProvider = AboveAnchor,
-                onDismissRequest = { closedAt = SystemClock.uptimeMillis(); close() },
-                properties = PopupProperties(focusable = false, dismissOnClickOutside = true),
-            ) { picker() }
-        }
+        // Beside the row, in sight on a narrow phone too.
+        more()
     }
 }
 

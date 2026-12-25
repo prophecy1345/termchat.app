@@ -62,6 +62,8 @@ class Model(private val context: Context) : Listener {
     /** ADR-097: a file carried by hand on its way to or from where the person keeps it; only ciphertext. */
     val carried get() = java.io.File(context.cacheDir, "carried") // a wipe takes the folder: asked for anew
     private val main = Handler(Looper.getMainLooper())
+    /** ADR-099: the voice message being recorded or played. */
+    val voices = Voices(context, this, main)
 
     init {
         // One an app killed meanwhile left behind.
@@ -189,6 +191,16 @@ class Model(private val context: Context) : Listener {
     var callLoud by mutableStateOf(false)
         private set
 
+    /** ADR-099: record voice messages; off by default. Received ones play either way. */
+    var voiceOn by mutableStateOf(prefs.getBoolean("voice_messages", false))
+        private set
+
+    fun voiceOn(on: Boolean) {
+        voiceOn = on
+        prefs.edit().putBoolean("voice_messages", on).apply()
+        if (!on) voices.drop()
+    }
+
     fun callsOn(on: Boolean) {
         callsOn = on
         prefs.edit().putBoolean("calls", on).apply()
@@ -227,6 +239,7 @@ class Model(private val context: Context) : Listener {
         val now = a?.call()
         call = now
         val rings = now?.state == CallState.RINGING
+        if (now != null) voices.away()
         if (rings && was?.state != CallState.RINGING) ring(context, visible)
         if (!rings && was?.state == CallState.RINGING) quiet(context)
         // Two events at once can go from one call straight to the next.
@@ -414,7 +427,7 @@ class Model(private val context: Context) : Listener {
         }
     }.let {}
 
-    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync(); callSync() }.let {}
+    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync(); callSync(); voiceSync() }.let {}
 
     /** PLAN Q4: when the reminders come due, kept plain like the lock time, so a
      *  locked app can ring each in turn. Times only: never which chat or what. */
@@ -531,6 +544,7 @@ class Model(private val context: Context) : Listener {
         resume.delete()
         nearbyEnd()
         callEnd()
+        voices.end()
         account?.destroy()
         account = null
         callSync()
@@ -553,13 +567,15 @@ class Model(private val context: Context) : Listener {
     }
 
     /** After the user changed something: the engine only reports the relay's changes. */
-    fun changed() { version++; armReminder(); callSync() }
+    fun changed() { version++; armReminder(); callSync(); voiceSync() }
+
+    private fun voiceSync() { account?.let(voices::check) }
 
     /** [lockMinutes] without a touch lock it, on screen or in the background (ADR-011, ADR-021),
      *  unless it is in the background and the user asked to stay connected (ADR-012). */
     fun lockIfIdle() {
-        // Whoever talks is there, without a touch (ADR-098).
-        if (call?.state == CallState.TALKING) lastInput = SystemClock.elapsedRealtime()
+        // Whoever talks or listens is there, without a touch (ADR-098, ADR-099).
+        if (call?.state == CallState.TALKING || voices.busy) lastInput = SystemClock.elapsedRealtime()
         if (account != null && (visible || !stay) && SystemClock.elapsedRealtime() - lastInput >= lockMinutes * 60_000L) lock()
     }
 
@@ -572,6 +588,7 @@ class Model(private val context: Context) : Listener {
         eraseBackups()
         nearbyEnd()
         callEnd()
+        voices.end()
         account?.destroy()
         account = null
         callSync()
@@ -605,6 +622,7 @@ class Model(private val context: Context) : Listener {
         nearbyOn = false
         carryOn = false
         callsOn = false
+        voiceOn = false
         aiContactsOn = false
         aiForm = false
         picking = null

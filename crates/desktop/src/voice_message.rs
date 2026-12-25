@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, RichText};
 use termchat_engine::engine::GroupFeed;
 use termchat_engine::icons::Icon;
-use termchat_engine::voice_file::{self, MAX_PACKETS, VoicePackets};
+use termchat_engine::voice_file::{self, MAX_PACKETS, VoicePackets, clock};
 
 use crate::chat::{Chat, Key, Open, Pal};
 use crate::sound::{Playing, Recording};
@@ -65,11 +65,6 @@ pub(crate) enum Press {
     Play,
     Pause(bool),
     Seek(usize),
-}
-
-fn clock(packets: usize) -> String {
-    let s = voice_file::seconds(packets);
-    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// Play; or, while it plays, Pause, how far it is, and a bar to move along.
@@ -301,7 +296,8 @@ impl Chat {
             },
             (Of::File(_), None) => return,
         };
-        // One at a time.
+        // One at a time, and not into our own microphone.
+        self.stop_recording();
         self.voices.silence();
         match sound {
             Ok(voice) => self.voices.playing = Some((of, Playing::start(voice))),

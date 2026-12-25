@@ -55,6 +55,12 @@ pub(crate) fn packets_in(size: usize) -> Option<usize> {
     (1..=MAX_PACKETS).contains(&n).then_some(n)
 }
 
+/// The same as a person reads it: "0:42".
+pub fn clock(packets: usize) -> String {
+    let s = seconds(packets);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
 /// How long `packets` of them sound.
 pub fn seconds(packets: usize) -> u64 {
     (PACKET_TIME.as_millis() as u64 * packets as u64).div_ceil(1000)
