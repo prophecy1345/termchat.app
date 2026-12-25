@@ -1660,3 +1660,72 @@ async fn an_admin_leaves_from_the_main_device() {
     pump(&mut e, |e| e[2].data.groups[0].main_admin() == Some(bob)).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-098: a call rings on every device; the first to answer has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_rings_on_both_devices_and_one_takes_it() {
+    use termchat_engine::engine::CallStage;
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-call-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (alice, bob) = (e[0].me(), e[2].me());
+    e.iter_mut().for_each(|x| x.set_calls(true));
+    let send = |x: &mut Engine, who: &[u8; 32], text: &str| {
+        let i = x.index(who).unwrap();
+        x.send(i, text).unwrap();
+    };
+    // Bob writes to both devices, and what each side says of calls rides along.
+    pump(&mut e, |e| e[1].index(&bob).is_some()).await;
+    pump(&mut e, |e| {
+        let i = e[2].index(&alice).unwrap();
+        !e[2].data.contacts[i].device_addrs.is_empty()
+    })
+    .await;
+    send(&mut e[2], &alice, "to both");
+    pump(&mut e, |e| {
+        has(&e[0], &bob, "to both", false) && has(&e[1], &bob, "to both", false)
+    })
+    .await;
+    send(&mut e[0], &bob, "from the phone");
+    pump(&mut e, |e| {
+        e[2].calls_with(&alice) && e[0].calls_with(&bob) && e[1].calls_with(&bob)
+    })
+    .await;
+    let stage = |x: &Engine| x.call().map(|(_, s)| s);
+    let line = |x: &Engine, who: &[u8; 32]| {
+        let c = &x.data.contacts[x.index(who).unwrap()];
+        c.messages.last().unwrap().text.clone()
+    };
+    let ring = Some(CallStage::Ringing);
+
+    e[2].start_call(&alice).unwrap();
+    pump(&mut e, |e| stage(&e[0]) == ring && stage(&e[1]) == ring).await;
+    e[1].answer_call().unwrap();
+    let talk = Some(CallStage::Talking);
+    pump(&mut e, |e| {
+        stage(&e[0]).is_none() && stage(&e[1]) == talk && stage(&e[2]) == talk
+    })
+    .await;
+    assert_eq!(line(&e[0], &bob), "call, taken on another device");
+    let (says, mut hears) = (e[1].call_audio().unwrap(), e[2].call_audio().unwrap());
+    says.mic.send([7; 180].into()).await.unwrap();
+    assert_eq!(*hears.speaker.recv().await.unwrap().1, [7; 180]);
+    e[2].hang_up();
+    pump(&mut e, |e| e.iter().all(|x| x.call().is_none())).await;
+
+    // Declined on one, quiet on the other.
+    e[2].start_call(&alice).unwrap();
+    pump(&mut e, |e| stage(&e[0]) == ring && stage(&e[1]) == ring).await;
+    e[0].hang_up();
+    pump(&mut e, |e| e.iter().all(|x| x.call().is_none())).await;
+    assert_eq!(line(&e[2], &alice), "call, declined");
+
+    // The linked device calls too, and bob's answer finds it.
+    e[1].start_call(&bob).unwrap();
+    pump(&mut e, |e| stage(&e[2]) == ring).await;
+    e[2].answer_call().unwrap();
+    pump(&mut e, |e| stage(&e[1]) == talk && stage(&e[2]) == talk).await;
+    assert!(e[0].call().is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -324,6 +324,34 @@ Documents (amendment 2) go one to one between primary devices, up to 25 MiB each
 - A document partly sent over the relay goes into the file whole. The reader
   knows it by `id` and keeps one copy.
 
+### Voice calls (ADR-098)
+
+A call has a connection of its own, one for each side, to the home relay of the
+one who calls. After `Hello`:
+
+```
+C -> R  JoinCall { room: [u8; 32] }
+R -> C  CallReady                        // both are there
+C -> R  CallPacket(Vec<u8>)              // every 60 ms, whatever is said
+R -> C  CallPacket(Vec<u8>)              // the other side's
+R -> C  CallEnded | Error { code }
+```
+
+- The room number is random and travels in `CallOffer` (section 7). A third
+  connection to a room gets `UnknownQueue`, one past the limits of section 11
+  `RateLimited`, any other frame in a room `Malformed`; each closes the
+  connection. So does `JoinCall` on a connection that reads a queue. A relay
+  before calls answers `JoinCall` with `Malformed`.
+- A room ends when one side leaves, after 60 seconds with one side only, after 4
+  hours, or when a side sends nothing for 20 seconds. It lives in memory; nothing
+  about it is stored or logged.
+- A packet is one Megolm message (version 1, as in groups) of the sender's
+  session for this call: 180 bytes, three Opus frames of 60 bytes, 20 ms each,
+  48 kHz mono, first byte 104 or 120. All zeros: the microphone had nothing. The
+  receiver takes only a higher Megolm index than the last one.
+- Past 25 packets a second the relay drops what comes; for a reader that falls
+  behind it keeps the newest 24.
+
 ## 6. Envelope
 
 ```
@@ -392,6 +420,14 @@ amendment 2, `Understands` level 28) goes the same way: a document of `size`
 bytes, at most 25 MiB, that comes in such a file, and the key of its Megolm session
 (section 5). `name` follows the rules of `File` below, `id` is the one the
 document has over the relay.
+
+For voice calls (ADR-098, `Understands` level 29), one to one: `Calls { on: bool }`
+from the primary device, whether the sender takes calls; `CallOffer { room, at: u64,
+key }` to each device of the contact with a room of its own, where `key` is the
+Megolm session of the caller's voice and an offer over 60 seconds old does not
+ring; `CallAnswer { room, key }`; and `CallEnd { room, why }`, where `why` is
+`Over`, `Declined`, `Busy` or `Elsewhere`. The last three never go by LoRa or in a
+carried file.
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
@@ -650,6 +686,7 @@ fingerprint as one specific person: ~2^99 tries.
 | `Send` of a body over 8 KiB (the 16 KiB and 64 KiB buckets: mostly document chunks) into one queue | a budget of its own: 60 in a burst, then 10 a second (ADR-043 amendment 1, ADR-047) |
 | Connections per IP | 50 (CGNAT: many people behind one IP) |
 | Connections over onion, all together | 2000; past it a new one takes the place of the oldest that is subscribed to no queue, or is refused if there is none (ADR-096) |
+| Voice calls (ADR-098) | 200 rooms (`--calls`), 4 per IP, half of all for everyone over onion; a packet is at most 1 KiB, 25 a second from each side |
 | Any frame, per connection | token bucket: 2000 in a burst (a whole queue acknowledged after a reconnect), then 20 per second; past it the connection is closed |
 | Bytes of any frame, per connection | token bucket: 4 MiB in a burst, then 1 MiB per second; past it the connection is closed (ADR-060) |
 | Bytes from one IP, all its connections | token bucket: 16 MiB in a burst, then 4 MiB per second, not refilled by a reconnect; past it the connection is closed and new ones refused. Not over onion (ADR-060) |

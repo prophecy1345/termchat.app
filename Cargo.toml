@@ -20,6 +20,12 @@ expect_used = "deny"
 [profile.dev.package.argon2]
 opt-level = 3
 
+# The voice codec's tests: 14 s without this.
+[profile.dev.package.opus-decoder]
+opt-level = 3
+[profile.dev.package.opus-rs]
+opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1

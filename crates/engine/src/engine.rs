@@ -41,6 +41,9 @@ pub use intro::{IntroAnswer, PendingIntro};
 #[path = "radio.rs"]
 mod radio;
 pub use radio::{LORA_TEXT, RadioView};
+#[path = "call.rs"]
+mod call;
+pub use call::CallStage;
 #[path = "carry.rs"]
 mod carry;
 #[path = "carry_disk.rs"]
@@ -436,6 +439,8 @@ pub struct Engine {
     radio: radio::Radio,
     /// ADR-097: messages carried by hand, as it is in this run.
     carry: carry::Carry,
+    /// ADR-098: voice calls, as they are in this run.
+    calls: call::Calls,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -1004,6 +1009,28 @@ fn ask_queue(wait: Duration, tor: bool, relay: Option<(u32, u32, u32)>) -> Clien
     }
 }
 
+/// The way to `relay`: through Tor only if Tor is on (ADR-004), then to its
+/// onion address.
+fn route<'a>(
+    relay: &'a str,
+    onion: Option<&'a str>,
+    data: &Data,
+    path: &Path,
+) -> Result<(&'a str, Dial), String> {
+    Ok(match (onion, data.tor) {
+        (Some(onion), true) => {
+            let bridges = Bridges {
+                lines: data.bridges.clone(),
+                program: pt_program(data),
+            };
+            let dir = data::tor_dir_for(path, data.tor_generation);
+            (onion, Dial::Tor(dir, bridges))
+        }
+        (None, true) => return Err("Tor is on but the relay has no onion URL".into()),
+        (_, false) => (relay, Dial::Direct),
+    })
+}
+
 /// Starts one link: through Tor only if Tor is on (ADR-004), then to the
 /// relay's onion address. Its events go to `tx` tagged with the link, after
 /// `delay`; every reconnect waits a random 0-30 s more (ADR-014).
@@ -1015,18 +1042,7 @@ fn start(
     tx: &Sender<RelayEvent>,
     delay: Duration,
 ) -> Result<Live, String> {
-    let (url, dial) = match (onion, data.tor) {
-        (Some(onion), true) => {
-            let bridges = Bridges {
-                lines: data.bridges.clone(),
-                program: pt_program(data),
-            };
-            let dir = data::tor_dir_for(path, data.tor_generation);
-            (onion, Dial::Tor(dir, bridges))
-        }
-        (None, true) => return Err("Tor is on but the relay has no onion URL".into()),
-        (_, false) => (link.relay.as_str(), Dial::Direct),
-    };
+    let (url, dial) = route(&link.relay, onion, data, path)?;
     // ADR-038: without Tor the relay ties the links together by IP anyway,
     // so a spread before each reconnect would only delay messages.
     let (relay, mut rx) =
@@ -1331,6 +1347,7 @@ impl Engine {
             near: near::Nearby::new(settings.nearby),
             radio: radio::Radio::new(settings.lora.is_some()),
             carry: carry::Carry::new(settings.carry),
+            calls: call::Calls::new(settings.calls),
             events,
             events_tx,
             connected: false,
@@ -2284,6 +2301,9 @@ impl Engine {
         if let Err(e) = self.radio_tell(i) {
             return self.note(e);
         }
+        if let Err(e) = self.calls_tell(i) {
+            return self.note(e);
+        }
         // ADR-068: a changed status rides with whatever else goes now.
         let c = &self.data.contacts[i];
         let busy = !c.receipts.delivered.is_empty()
@@ -2413,6 +2433,7 @@ impl Engine {
     ) {
         if ev == Event::Nearby {
             self.near_events(observe);
+            self.call_events();
             return self.radio_events(observe);
         }
         if self.deletion_event(&link, &ev) {
@@ -2747,6 +2768,8 @@ impl Engine {
             | ServerFrame::GroupDeleted { .. } => {}
             // The link solves it (ADR-056).
             ServerFrame::Puzzle { .. } => {}
+            // Only on a call's own connection (ADR-098).
+            ServerFrame::CallReady | ServerFrame::CallPacket(_) | ServerFrame::CallEnded => {}
         }
     }
 
@@ -2771,6 +2794,7 @@ impl Engine {
         }
         self.near_told(client_id);
         self.radio_told(client_id);
+        self.calls_told(client_id);
     }
 
     /// A queue the relay made for `who`.
@@ -2919,6 +2943,7 @@ impl Engine {
         self.leaving = None;
         self.nearby_stop();
         self.radio_stop();
+        self.calls = call::Calls::new(false);
         self.delete_device_key();
         // A file may be read just now: it makes nothing in the spool any more.
         if let Some(gate) = self.arriving.upgrade() {
@@ -3178,6 +3203,7 @@ impl Engine {
                     | Body::Lora { .. }
                     | Body::Carry { .. }
                     | Body::CarryFile { .. }
+                    | Body::Calls { .. }
             ) {
                 return self.persist();
             }
@@ -3256,6 +3282,8 @@ impl Engine {
                 i,
                 "⚠ they restarted the conversation (restored a backup?); messages may be lost",
             );
+            // They may have forgotten that we take calls.
+            self.data.contacts[i].calls.told = data::CallsTold::default();
         }
         let c = &mut self.data.contacts[i];
         show_unreadable_in(&mut c.messages, &mut c.unreadable, got.unreadable);
@@ -3477,6 +3505,15 @@ impl Engine {
             body @ Body::CarryFile { .. } => {
                 if !got.request && self.near_person(i) {
                     self.carry_key_came(i, body);
+                }
+                return self.persist();
+            }
+            body @ (Body::Calls { .. }
+            | Body::CallOffer { .. }
+            | Body::CallAnswer { .. }
+            | Body::CallEnd { .. }) => {
+                if !got.request {
+                    self.call_heard(i, via.unwrap_or(sender), body);
                 }
                 return self.persist();
             }
@@ -3919,6 +3956,7 @@ impl Engine {
         self.near_tick();
         self.radio_tick();
         let before = self.happened.len();
+        self.call_tick();
         self.finish_ai();
         self.quiet_muted(before);
     }

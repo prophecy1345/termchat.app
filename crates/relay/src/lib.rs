@@ -4,6 +4,7 @@
 //! IPs nor contents. Queues, prekeys and envelopes live in SQLite (ADR-005);
 //! rate limits and online connections stay in memory.
 
+mod call;
 pub mod db;
 mod push;
 
@@ -19,9 +20,11 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use termchat_proto::{
-    ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_BODY_BYTES, MAX_GROUP_MEMBERS,
-    MEDIUM_BODY_BYTES, PuzzleSolution, QueueId, QueueToken, ServerFrame, VERSION, VERSION_HEADER,
+    CallRoom, ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_BODY_BYTES,
+    MAX_GROUP_MEMBERS, MEDIUM_BODY_BYTES, PuzzleSolution, QueueId, QueueToken, ServerFrame,
+    VERSION, VERSION_HEADER,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc};
@@ -48,6 +51,13 @@ pub struct Limits {
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
+    /// ADR-098: calls at once, half of them for everyone on Tor; 0 for none.
+    pub calls: usize,
+    pub calls_per_ip: usize,
+    /// How long one waits alone in a room, a call lasts, and a side may send nothing.
+    pub call_alone: Duration,
+    pub call_time: Duration,
+    pub call_silence: Duration,
     /// A client that stops reading must not pin a task and its buffers forever.
     pub send_timeout: Duration,
     pub connections_per_ip: usize,
@@ -132,6 +142,11 @@ impl Default for Limits {
             hello_timeout: Duration::from_secs(10),
             ping_interval: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(3600),
+            calls: 200,
+            calls_per_ip: 4,
+            call_alone: Duration::from_secs(60),
+            call_time: Duration::from_secs(4 * 3600),
+            call_silence: Duration::from_secs(20),
             send_timeout: Duration::from_secs(30),
             connections_per_ip: 50,
             frames_per_connection: Rate {
@@ -241,6 +256,10 @@ pub async fn serve_with_metrics(
             .route("/", get(upgrade))
             .with_state((Arc::clone(&shared), onion));
         async move {
+            // Small frames go at once: voice cannot wait for more of them.
+            let listener = listener.tap_io(|tcp| {
+                let _ = tcp.set_nodelay(true);
+            });
             axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -304,6 +323,8 @@ struct Relay {
     /// ADR-060: bytes per direct IP; forgotten once full again.
     ingress: HashMap<IpAddr, Bucket>,
     puzzles: Puzzles,
+    /// ADR-098: the calls going on.
+    rooms: HashMap<CallRoom, Arc<call::Room>>,
     next_conn: u64,
     stats: Stats,
 }
@@ -646,6 +667,7 @@ impl Relay {
             reporters: HashMap::new(),
             ingress: HashMap::new(),
             puzzles: Puzzles::default(),
+            rooms: HashMap::new(),
             next_conn: 0,
             stats: Stats::default(),
         }
@@ -752,6 +774,9 @@ async fn serve_client(
                         // budget too (audit 2026-12-11, finding 5).
                         charge(shared, &mut mine, origin, bytes.len())?;
                         let frame = ClientFrame::decode(&bytes).map_err(ErrorCode::from)?;
+                        if let ClientFrame::JoinCall { room } = frame {
+                            return call::serve(shared, ws, conn, &mut mine, origin, room).await;
+                        }
                         let (replies, backlog) = handle(shared, conn, &mut mine, origin, frame)?;
                         for reply in replies {
                             send(shared, ws, &reply).await?;
@@ -877,7 +902,10 @@ fn handle(
     let reply = |frames| Ok((frames, None));
 
     match frame {
-        ClientFrame::Hello { .. } => Err(ErrorCode::Malformed),
+        // `JoinCall` took its connection away from here (ADR-098).
+        ClientFrame::Hello { .. } | ClientFrame::JoinCall { .. } | ClientFrame::CallPacket(_) => {
+            Err(ErrorCode::Malformed)
+        }
 
         ClientFrame::CreateQueue => {
             if !created(relay, limits, origin, now) {

@@ -1,0 +1,23 @@
+[package]
+name = "termchat-voice"
+description = "The voice codec of calls: Opus in Rust, and the buffer before the speaker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# ADR-098: reads what a contact sent; forbids unsafe.
+opus-decoder = "0.1.1"
+# ADR-098: our own microphone only; its unsafe never sees network data.
+opus-rs = "0.1.42"
+termchat-core = { path = "../core" }
+
+[dev-dependencies]
+# examples/call.rs only.
+termchat-engine = { path = "../engine", default-features = false }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time"] }

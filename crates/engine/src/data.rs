@@ -214,6 +214,31 @@ impl Lora {
     }
 }
 
+/// ADR-098: voice calls, for one contact.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Calls {
+    /// They take calls.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub theirs: bool,
+    /// What they last heard about ours.
+    pub told: CallsTold,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallsTold {
+    pub on: bool,
+    /// The number of their device list then: a new device has not heard.
+    pub devices: u64,
+}
+
+impl Calls {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Where to write to someone (ADR-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Addr {
@@ -1837,6 +1862,9 @@ pub struct Contact {
     /// ADR-095: the LoRa radio with them.
     #[serde(default, skip_serializing_if = "Lora::is_empty")]
     pub lora: Lora,
+    /// ADR-098: voice calls with them.
+    #[serde(default, skip_serializing_if = "Calls::is_empty")]
+    pub calls: Calls,
     /// ADR-095 amendment 1.
     #[serde(default, skip_serializing_if = "Turns::is_empty")]
     pub turns: Turns,
@@ -2508,6 +2536,7 @@ impl Data {
             // ADR-091: this phone's keys, tags and envelopes.
             c.near = Near::default();
             c.lora = Lora::default();
+            c.calls = Calls::default();
             c.turns = Turns::default();
         }
         self.near_filler = None;

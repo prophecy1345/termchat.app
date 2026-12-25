@@ -201,6 +201,13 @@ pub enum ClientFrame {
         nonce: [u8; 16],
         solutions: Vec<PuzzleSolution>,
     },
+    /// ADR-098: the first frame after `Hello` on a connection of its own; the
+    /// two that name one room hear each other. An older relay says `Malformed`.
+    JoinCall {
+        room: CallRoom,
+    },
+    /// ADR-098: 60 ms of voice for the other one in the room.
+    CallPacket(Vec<u8>),
 }
 
 /// Relay to client. `Error` stays variant 7, as in version 1, so an old
@@ -270,6 +277,11 @@ pub enum ServerFrame {
         seed: [u8; 32],
         effort: u8,
     },
+    /// ADR-098: both are in the room.
+    CallReady,
+    CallPacket(Vec<u8>),
+    /// ADR-098: the other one left, or the room's time is up.
+    CallEnded,
 }
 
 /// protocol.md, section 12.
@@ -325,6 +337,7 @@ impl ClientFrame {
             {
                 return Err(Error::Malformed);
             }
+            Self::CallPacket(p) if p.len() > MAX_CALL_PACKET => return Err(Error::TooLarge),
             _ => {}
         }
         Ok(frame)
@@ -341,12 +354,20 @@ impl ServerFrame {
             return Err(Error::TooLarge);
         }
         let frame: Self = decode_exact(bytes)?;
-        if let Self::Deliver { envelope, .. } = &frame {
-            envelope.check()?;
+        match &frame {
+            Self::Deliver { envelope, .. } => envelope.check()?,
+            Self::CallPacket(p) if p.len() > MAX_CALL_PACKET => return Err(Error::TooLarge),
+            _ => {}
         }
         Ok(frame)
     }
 }
+
+/// ADR-098: names a call on the relay. Random; knowing it is the right to join.
+pub type CallRoom = [u8; 32];
+
+/// The largest `CallPacket`, in bytes.
+pub const MAX_CALL_PACKET: usize = 1024;
 
 /// ADR-091: what one side presents to a contact nearby on one day.
 pub type NearTag = [u8; 16];
@@ -1446,11 +1467,45 @@ pub enum Body {
         expires_in: Option<u32>,
         key: SecretBytes,
     },
+    /// ADR-098: whether the sender takes calls.
+    Calls {
+        on: bool,
+    },
+    /// ADR-098: the sender calls and waits in `room` on their home relay.
+    /// `key`: the Megolm session of their voice. `at`: Unix time, so that one
+    /// that comes late does not ring.
+    CallOffer {
+        room: CallRoom,
+        at: u64,
+        key: SecretBytes,
+    },
+    /// ADR-098: the called one is about to join, with the key of their voice.
+    CallAnswer {
+        room: CallRoom,
+        key: SecretBytes,
+    },
+    /// ADR-098: no more ringing, or no more call.
+    CallEnd {
+        room: CallRoom,
+        why: CallEnd,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
     #[serde(skip)]
     Unknown,
+}
+
+/// ADR-098: why a call is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallEnd {
+    /// Hung up; before an answer, the caller gave up.
+    Over,
+    Declined,
+    /// In another call.
+    Busy,
+    /// Another device of the called one answered.
+    Elsewhere,
 }
 
 /// ADR-078: what a successful `GroupJoinResult` carries: the same as a
@@ -1478,7 +1533,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 71;
+const KNOWN_KINDS: u32 = 75;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1510,6 +1565,8 @@ pub const LORA_LEVEL: u16 = 26;
 pub const CARRY_LEVEL: u16 = 27;
 /// ADR-097, amendment 2: the level from which a contact takes `CarryFile`.
 pub const CARRY_FILES_LEVEL: u16 = 28;
+/// ADR-098: the level from which a contact takes `Calls` and calls.
+pub const CALLS_LEVEL: u16 = 29;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1672,7 +1729,7 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// prove their key (ADR-084), 25 = nearby without the internet (ADR-091),
 /// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097),
 /// 28 = documents with them (ADR-097, amendment 2).
-pub const UNDERSTANDS: u16 = CARRY_FILES_LEVEL;
+pub const UNDERSTANDS: u16 = CALLS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2339,6 +2396,11 @@ fn direct_only(body: &Body) -> bool {
             // ADR-097: the same.
             | Body::Carry { .. }
             | Body::CarryFile { .. }
+            // ADR-098: calls are between two.
+            | Body::Calls { .. }
+            | Body::CallOffer { .. }
+            | Body::CallAnswer { .. }
+            | Body::CallEnd { .. }
     )
 }
 
@@ -2765,6 +2827,12 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             Ok(())
         }
+        Body::CallOffer { key, .. } | Body::CallAnswer { key, .. } => {
+            match key.0.len() > MAX_GROUP_KEY_BYTES {
+                true => Err(Error::TooLarge),
+                false => Ok(()),
+            }
+        }
         Body::Lora { have, .. } | Body::Carry { have } => match have.len() > MAX_NEAR_SESSIONS {
             true => Err(Error::Malformed),
             false => check_haves(have),
@@ -3139,6 +3207,12 @@ mod tests {
         assert_eq!(raw[head.len()], 69);
         let raw = postcard::to_allocvec(&with(carry_file("a", 1, 229))).unwrap();
         assert_eq!(raw[head.len()], 70);
+        let end = Body::CallEnd {
+            room: [3; 32],
+            why: CallEnd::Over,
+        };
+        let raw = postcard::to_allocvec(&with(end)).unwrap();
+        assert_eq!(raw[head.len()], 74);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -4077,6 +4151,52 @@ mod tests {
             assert!(with(bad).to_padded().is_err());
         }
         assert!(group_with(carry(vec![])).to_padded().is_err());
+    }
+
+    /// ADR-098: calls are one to one, their keys bounded.
+    #[test]
+    fn calls_roundtrip_and_are_direct_only() {
+        let offer = |key| Body::CallOffer {
+            room: [3; 32],
+            at: 1_790_000_000,
+            key: SecretBytes(vec![9; key]),
+        };
+        let answer = |key| Body::CallAnswer {
+            room: [3; 32],
+            key: SecretBytes(vec![9; key]),
+        };
+        let end = Body::CallEnd {
+            room: [3; 32],
+            why: CallEnd::Elsewhere,
+        };
+        for body in [offer(229), answer(229), end, Body::Calls { on: true }] {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            assert!(group_with(body.clone()).to_padded().is_err());
+            let copy = Body::Copy {
+                contact: [4; 32],
+                body: Box::new(body),
+            };
+            assert!(with(copy).to_padded().is_err());
+        }
+        for bad in [
+            offer(MAX_GROUP_KEY_BYTES + 1),
+            answer(MAX_GROUP_KEY_BYTES + 1),
+        ] {
+            assert!(with(bad).to_padded().is_err());
+        }
+    }
+
+    #[test]
+    fn a_call_packet_is_bounded() {
+        let sent = |n| ClientFrame::CallPacket(vec![7; n]).encode();
+        let got = |n| ServerFrame::CallPacket(vec![7; n]).encode();
+        assert!(ClientFrame::decode(&sent(MAX_CALL_PACKET)).is_ok());
+        assert!(ServerFrame::decode(&got(MAX_CALL_PACKET)).is_ok());
+        let sent = ClientFrame::decode(&sent(MAX_CALL_PACKET + 1));
+        assert_eq!(sent, Err(Error::TooLarge));
+        let got = ServerFrame::decode(&got(MAX_CALL_PACKET + 1));
+        assert_eq!(got, Err(Error::TooLarge));
     }
 
     fn carry_file(name: &str, size: u32, key: usize) -> Body {

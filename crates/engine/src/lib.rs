@@ -23,6 +23,7 @@ mod relay;
 pub mod settings;
 pub mod ssh;
 pub mod themes;
+mod voice;
 
 pub use engine::{
     DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked, clean,
@@ -30,6 +31,7 @@ pub use engine::{
 };
 pub use nearby::Bind as BindSocket;
 pub use relay::*;
+pub use voice::{CallAudio, PACKET_TIME, Voice};
 
 /// Keys must not end up in a core file after a crash.
 pub fn no_core_dumps() {

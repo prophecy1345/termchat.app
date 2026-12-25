@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use termchat_relay::{Config, Limits, serve_with_metrics};
 
-const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--trust-proxy-from 172.30.53.2] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10] [--puzzle-effort 6]";
+const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--trust-proxy-from 172.30.53.2] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10] [--puzzle-effort 6] [--calls 200]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -63,6 +63,8 @@ async fn main() -> anyhow::Result<()> {
                 }
                 limits.puzzle_effort = n;
             }
+            // ADR-098: voice calls at once, about 0.1 Mbit/s each way; 0 for none.
+            "--calls" => limits.calls = args.next().context(USAGE)?.parse().context(USAGE)?,
             _ => bail!(USAGE),
         }
     }

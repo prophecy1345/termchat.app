@@ -160,6 +160,12 @@ client pays for each queue with an Equi-X puzzle: 6 solutions by default,
 about a second on a mid-range phone. `--puzzle-effort 1` to `16` changes
 that (ADR-056).
 
+## Voice calls
+
+The relay carries at most 200 voice calls at once, about 0.1 Mbit/s each way for
+each. `--calls 50` changes that, `--calls 0` turns calls off (ADR-098). They use the
+same port, so a proxy in front needs no change.
+
 ## Metrics (Prometheus)
 
 Off by default. To turn on, add a loopback address (ADR-052):

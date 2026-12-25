@@ -17,6 +17,8 @@ termchat = { path = "../crates/client", default-features = false }
 termchat-engine = { path = "../crates/engine", default-features = false }
 # ADR-070: fixed sizes for the device-side state parser.
 termchat-core = { path = "../crates/core" }
+# ADR-098: the voice decoder.
+termchat-voice = { path = "../crates/voice" }
 
 # Not part of the main workspace: needs nightly.
 [workspace]
@@ -110,3 +112,7 @@ name = "board"
 path = "fuzz_targets/board.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "voice"
+path = "fuzz_targets/voice.rs"

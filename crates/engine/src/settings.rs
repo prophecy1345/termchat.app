@@ -52,6 +52,8 @@ pub struct Settings {
     /// ADR-097: messages to contacts can go in a file carried by hand; off by
     /// default.
     pub carry: bool,
+    /// ADR-098: take and make voice calls; off by default.
+    pub calls: bool,
     /// ADR-095: the USB port or address of a LoRa board; off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lora: Option<String>,
@@ -81,6 +83,7 @@ impl Default for Settings {
             ai_contacts: false,
             nearby: false,
             carry: false,
+            calls: false,
             lora: None,
         }
     }

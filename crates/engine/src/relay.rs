@@ -152,34 +152,7 @@ impl Relay {
         delay: Duration,
         spread: bool,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
-        let uri = url.parse::<Uri>().map_err(|_| Error::BadUrl)?;
-        let host = uri.host().map(str::to_owned).ok_or(Error::BadUrl)?;
-        // Plain ws:// only where TLS adds nothing: this machine, or an onion
-        // service. Queue tokens must not cross a network in the clear.
-        // An onion host only through Tor: directly it would go through plain
-        // DNS, and whoever answers that stands in for the relay (ADR-004).
-        let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let onion = bare.ends_with(".onion");
-        let tor = matches!(dial, Dial::Tor(..));
-        if onion && !tor {
-            return Err(Error::BadUrl);
-        }
-        let local = matches!(bare, "localhost" | "127.0.0.1" | "::1") || onion;
-        // Over Tor the link is a bare stream with no TLS on it: `wss://`
-        // there would promise what it does not do (audit 2026-12-05, finding 5).
-        match uri.scheme_str() {
-            Some("wss") if !tor => {}
-            Some("ws") if local => {}
-            _ => return Err(Error::BadUrl),
-        }
-        #[cfg(feature = "tor")]
-        let port = uri.port_u16().unwrap_or(80);
-        #[cfg(not(feature = "tor"))]
-        if matches!(dial, Dial::Tor(..)) {
-            return Err(Error::NoTor);
-        }
-        // Ignore the error: a provider may already be installed by the app.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let to = Dialer::new(url, dial)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let (events_tx, events) = mpsc::channel(256);
         let wake = Arc::new(Notify::new());
@@ -187,14 +160,7 @@ impl Relay {
         let pushed = Arc::new(AtomicBool::new(false));
         let pending = Pending::default();
         let link = Link {
-            url: url.to_owned(),
-            #[cfg(feature = "tor")]
-            host,
-            #[cfg(feature = "tor")]
-            port,
-            dial,
-            #[cfg(feature = "tor")]
-            tor: None,
+            to,
             #[cfg(feature = "tor")]
             own: tx.downgrade(),
             #[cfg(feature = "tor")]
@@ -316,7 +282,8 @@ pub enum Error {
     NoTor,
 }
 
-struct Link {
+/// The way to one relay.
+pub(crate) struct Dialer {
     url: String,
     #[cfg(feature = "tor")]
     host: String,
@@ -326,6 +293,95 @@ struct Link {
     /// Bootstrapped once, reused across reconnects.
     #[cfg(feature = "tor")]
     tor: Option<std::sync::Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>>,
+}
+
+impl Dialer {
+    pub(crate) fn new(url: &str, dial: Dial) -> Result<Self, Error> {
+        let uri = url.parse::<Uri>().map_err(|_| Error::BadUrl)?;
+        let host = uri.host().map(str::to_owned).ok_or(Error::BadUrl)?;
+        // Plain ws:// only where TLS adds nothing: this machine, or an onion
+        // service. Queue tokens must not cross a network in the clear.
+        // An onion host only through Tor: directly it would go through plain
+        // DNS, and whoever answers that stands in for the relay (ADR-004).
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        let onion = bare.ends_with(".onion");
+        let tor = matches!(dial, Dial::Tor(..));
+        if onion && !tor {
+            return Err(Error::BadUrl);
+        }
+        let local = matches!(bare, "localhost" | "127.0.0.1" | "::1") || onion;
+        // Over Tor the link is a bare stream with no TLS on it: `wss://`
+        // there would promise what it does not do (audit 2026-12-05, finding 5).
+        match uri.scheme_str() {
+            Some("wss") if !tor => {}
+            Some("ws") if local => {}
+            _ => return Err(Error::BadUrl),
+        }
+        #[cfg(feature = "tor")]
+        let port = uri.port_u16().unwrap_or(80);
+        #[cfg(not(feature = "tor"))]
+        if matches!(dial, Dial::Tor(..)) {
+            return Err(Error::NoTor);
+        }
+        // Ignore the error: a provider may already be installed by the app.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Ok(Self {
+            url: url.to_owned(),
+            #[cfg(feature = "tor")]
+            host,
+            #[cfg(feature = "tor")]
+            port,
+            dial,
+            #[cfg(feature = "tor")]
+            tor: None,
+        })
+    }
+
+    /// With the relay's version, if it said one.
+    pub(crate) async fn connect(&mut self) -> Option<(Ws, Option<String>)> {
+        match self.dial.clone() {
+            Dial::Direct => {
+                let dial = connect_async_with_config(self.url.as_str(), Some(ws_config()), true);
+                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
+                Some((Ws::Direct(Box::new(ws)), version(&response)))
+            }
+            #[cfg(feature = "tor")]
+            Dial::Tor(dir, bridges) => {
+                let stream = self.tor_stream(&dir, &bridges).await?;
+                // Only from here: Tor's own start may take minutes.
+                let dial = tokio_tungstenite::client_async_with_config(
+                    self.url.as_str(),
+                    stream,
+                    Some(ws_config()),
+                );
+                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
+                Some((Ws::Tor(Box::new(ws)), version(&response)))
+            }
+            #[cfg(not(feature = "tor"))]
+            Dial::Tor(..) => None,
+        }
+    }
+
+    #[cfg(feature = "tor")]
+    async fn tor_stream(
+        &mut self,
+        dir: &std::path::Path,
+        bridges: &Bridges,
+    ) -> Option<arti_client::DataStream> {
+        if self.tor.is_none() {
+            // Its own circuits: two identities never share one (ADR-014).
+            self.tor = Some(shared_tor(dir, bridges).await?.isolated_client());
+        }
+        self.tor
+            .as_ref()?
+            .connect((self.host.as_str(), self.port))
+            .await
+            .ok()
+    }
+}
+
+struct Link {
+    to: Dialer,
     events: mpsc::Sender<Event>,
     /// Our own outgoing queue, for a solved puzzle (ADR-056). Weak: the link
     /// still stops when the app drops every `Relay`.
@@ -360,7 +416,7 @@ struct Link {
     heard: SystemTime,
 }
 
-enum Ws {
+pub(crate) enum Ws {
     Direct(Box<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>),
     #[cfg(feature = "tor")]
     Tor(Box<WebSocketStream<arti_client::DataStream>>),
@@ -444,58 +500,19 @@ impl Link {
     async fn session(&mut self, out: &mut mpsc::UnboundedReceiver<Out>) -> End {
         let events = self.events.clone();
         let connected = tokio::select! {
-            ws = self.connect() => ws,
+            ws = self.to.connect() => ws,
             _ = events.closed() => return End::Stop,
         };
+        let connected = connected.map(|(ws, version)| {
+            self.relay_version = version;
+            ws
+        });
         match connected {
             Some(Ws::Direct(ws)) => self.talk(*ws, out).await,
             #[cfg(feature = "tor")]
             Some(Ws::Tor(ws)) => self.talk(*ws, out).await,
             None => End::Lost(false),
         }
-    }
-
-    async fn connect(&mut self) -> Option<Ws> {
-        match self.dial.clone() {
-            Dial::Direct => {
-                let dial = connect_async_with_config(self.url.as_str(), Some(ws_config()), false);
-                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
-                self.relay_version = version(&response);
-                Some(Ws::Direct(Box::new(ws)))
-            }
-            #[cfg(feature = "tor")]
-            Dial::Tor(dir, bridges) => {
-                let stream = self.tor_stream(&dir, &bridges).await?;
-                // Only from here: Tor's own start may take minutes.
-                let dial = tokio_tungstenite::client_async_with_config(
-                    self.url.as_str(),
-                    stream,
-                    Some(ws_config()),
-                );
-                let (ws, response) = tokio::time::timeout(DIAL, dial).await.ok()?.ok()?;
-                self.relay_version = version(&response);
-                Some(Ws::Tor(Box::new(ws)))
-            }
-            #[cfg(not(feature = "tor"))]
-            Dial::Tor(..) => None,
-        }
-    }
-
-    #[cfg(feature = "tor")]
-    async fn tor_stream(
-        &mut self,
-        dir: &std::path::Path,
-        bridges: &Bridges,
-    ) -> Option<arti_client::DataStream> {
-        if self.tor.is_none() {
-            // Its own circuits: two identities never share one (ADR-014).
-            self.tor = Some(shared_tor(dir, bridges).await?.isolated_client());
-        }
-        self.tor
-            .as_ref()?
-            .connect((self.host.as_str(), self.port))
-            .await
-            .ok()
     }
 
     async fn talk<S: AsyncRead + AsyncWrite + Unpin>(
@@ -767,7 +784,7 @@ fn ws_config() -> WebSocketConfig {
         .max_frame_size(Some(termchat_proto::MAX_FRAME_BYTES))
 }
 
-async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     frame: &ClientFrame,
 ) -> Option<()> {
@@ -1008,14 +1025,7 @@ mod tests {
         let (tx, mut out) = mpsc::unbounded_channel();
         let (events, mut heard) = mpsc::channel(16);
         let mut link = Link {
-            url: String::new(),
-            #[cfg(feature = "tor")]
-            host: String::new(),
-            #[cfg(feature = "tor")]
-            port: 0,
-            dial: Dial::Direct,
-            #[cfg(feature = "tor")]
-            tor: None,
+            to: Dialer::new("ws://127.0.0.1:1/", Dial::Direct).unwrap(),
             events,
             #[cfg(feature = "tor")]
             own: tx.downgrade(),

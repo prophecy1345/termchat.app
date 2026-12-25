@@ -1312,6 +1312,14 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.opus-decoder]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.opus-rs]]
+version = "0.1.42"
+criteria = "safe-to-deploy"
+
 [[exemptions.orbclient]]
 version = "0.3.55"
 criteria = "safe-to-deploy"

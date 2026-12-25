@@ -372,7 +372,15 @@ impl Engine {
     /// again it goes on while something kept waits: a newer message that got
     /// ahead of many older ones would cost Olm their keys.
     pub(super) fn near_keeps(&self, i: usize, body: &Body) -> bool {
-        !matches!(body, Body::File { .. } | Body::FilePart { .. }) && self.near_first(i)
+        // ADR-098: a call needs the relay; it never goes into a file.
+        !matches!(
+            body,
+            Body::File { .. }
+                | Body::FilePart { .. }
+                | Body::CallOffer { .. }
+                | Body::CallAnswer { .. }
+                | Body::CallEnd { .. }
+        ) && self.near_first(i)
     }
 
     fn near_first(&self, i: usize) -> bool {
