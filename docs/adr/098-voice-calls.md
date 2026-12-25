@@ -1,6 +1,6 @@
 # ADR-098: voice calls between two people
 
-Status: **accepted** 2026-12-25 (owner: all five questions as proposed), stage 1 built (no microphone yet). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
+Status: **accepted** 2026-12-25 (owner: all five questions as proposed), stages 1 and 2 built (relay, engine, desktop). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
 
 ## Context
 
@@ -107,6 +107,18 @@ Not measured: phones, a real network, echo, how it sounds to a person.
 | Real Tor, onion service, one call | 507 / 595 / 813 ms | 2% |
 
 The networks but Tor are simulated (`tc netem`). TCP is enough up to about 1% of loss, 3% is audible, and at 8% a call is of no use. The relay on the VPS, phones and how it sounds are not measured yet.
+
+## Built in stage 2
+
+- The switch is in the desktop settings, off by default. While it is off nothing about calls shows.
+- The sound runs in a thread of its own. If it fails, the call ends and the app stays. When headphones are pulled out, the call goes on with the sound card that is left.
+- `sonora` also suppresses noise, evens out the loudness, and converts between the rate of the sound card and the 48 kHz of the codec.
+- Muted, the app sends the same packets as in silence.
+- While both talk, the app does not lock itself for want of input.
+- macOS asks for the microphone at the first call. Until the person answers, the call has no sound.
+- **Linux:** `cpal` uses ALSA, so the desktop app does not start without `libasound.so.2`, which almost every desktop has. The release is linked against a list of its function names (`scripts/alsa-stub.sh`), so the build stays reproducible. The terminal client and the relay are static as before.
+
+Not tested yet: a call between two people with real microphones, echo in a real room, Windows and Linux with a sound card.
 
 ## Rejected
 

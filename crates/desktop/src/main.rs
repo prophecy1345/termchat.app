@@ -7,6 +7,7 @@ mod chat;
 mod dialog;
 mod logo;
 mod markdown;
+mod sound;
 mod sprites;
 mod synth;
 mod tray;
@@ -149,6 +150,10 @@ impl App {
     /// Gives the relay a moment to answer, and saves.
     fn finish(&mut self) {
         if let Screen::Main(chat) = &mut self.screen {
+            // One that rings may still be answered on another device.
+            if !chat.ringing() {
+                chat.engine.hang_up();
+            }
             // What was sent just before closing must still reach the relay:
             // the ratchet has moved on, a lost frame stays lost.
             let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -201,6 +206,10 @@ impl eframe::App for App {
         let Screen::Main(chat) = &mut self.screen else {
             return;
         };
+        // Whoever talks is there, without a key or the mouse.
+        if chat.engine.call_time().is_some() {
+            self.idle.touch(self.settings.lock_after());
+        }
         if self.idle.elapsed() >= self.settings.lock_after() {
             return self.lock();
         }
@@ -214,8 +223,13 @@ impl eframe::App for App {
         if chat.notify {
             badge::allow();
         }
+        let rang = chat.ringing();
         if let Some(note) = chat.step(focused, self.settings.sound, hidden) {
-            self.wiped(note);
+            return self.wiped(note);
+        }
+        if chat.ringing() && !rang && !focused {
+            let look = egui::UserAttentionType::Critical;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(look));
         }
     }
 

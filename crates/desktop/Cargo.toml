@@ -19,6 +19,8 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [dependencies]
+# ADR-098: the sound card, in calls only.
+cpal = "0.18.2"
 # No wgpu (OpenGL is enough for a chat window), no `links` (termchat opens
 # nothing, ADR-017), no `persistence` (no window state on disk).
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
@@ -27,10 +29,17 @@ qrcode = { version = "0.14.1", default-features = false }
 # The system's Open and Save dialogs (Finder, Explorer, the xdg portal on
 # Linux, so no GTK): typing a path was the terminal's way, not a window's.
 rfd = "0.17.2"
+# ADR-098: takes the speaker's echo out of the microphone, WebRTC's way in Rust.
+sonora = "0.3.0"
 termchat-core = { path = "../core" }
 termchat-engine = { path = "../engine", default-features = false }
+termchat-voice = { path = "../voice" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread"] }
 zeroize = "1.9.1"
+
+[dev-dependencies]
+# A real relay for the test of a call.
+termchat-relay = { path = "../relay" }
 
 [features]
 default = ["tor"]

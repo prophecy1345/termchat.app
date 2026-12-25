@@ -43,6 +43,8 @@ pub enum Dialog {
     },
     /// ADR-097: what turning files carried by hand on means.
     Carry,
+    /// ADR-098: what turning calls on means.
+    Calls,
     /// ADR-097: what waits for the open contact, into a file.
     CarrySave {
         error: String,
@@ -3283,6 +3285,28 @@ impl Chat {
                                  network at all. Not for groups.",
                             );
                         }
+                        // ADR-098.
+                        let mut calls = s.calls;
+                        if ui
+                            .checkbox(&mut calls, "Voice calls (experimental)")
+                            .changed()
+                        {
+                            match calls {
+                                true => next = Some(Dialog::Calls),
+                                false => {
+                                    s.calls = false;
+                                    self.engine.set_calls(false);
+                                }
+                            }
+                        }
+                        hint(
+                            ui,
+                            p,
+                            match self.engine.is_primary() {
+                                true => "With contacts who turned calls on too, through the relay.",
+                                false => "They ring here if your main device has calls on too.",
+                            },
+                        );
                         section(ui, p, "Devices");
                         let e = &self.engine;
                         let linkable =
@@ -3918,6 +3942,17 @@ impl Chat {
                         }
                         Err(e) => *error = e,
                     }
+                }
+                stay
+            }
+            Dialog::Calls => {
+                ui.heading("Turn on voice calls?");
+                ui.label(termchat_engine::Engine::calls_notice());
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    s.calls = true;
+                    self.engine.set_calls(true);
+                    return false;
                 }
                 stay
             }

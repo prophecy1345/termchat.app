@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{GENERAL_CHANNEL, REACTIONS};
 use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
-use termchat_engine::engine::{GroupFeed, Hit, HitChat, ThreadIndex, hit_row, search_rows};
+use termchat_engine::engine::{
+    CallStage, GroupFeed, Hit, HitChat, ThreadIndex, hit_row, search_rows,
+};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, find_reminded, now, span,
@@ -19,6 +21,7 @@ use termchat_engine::settings::Settings;
 use termchat_engine::{Engine, Happened, reactions, themes};
 
 use crate::dialog::{Dialog, LINK_CONFIRMED, ai_notice};
+use crate::sound::Sound;
 use crate::{markdown, sprites};
 
 type Key = [u8; 32];
@@ -37,6 +40,8 @@ const MAX_TOASTS: usize = 4;
 /// Shown from an incognito invite asked for until it opens (ADR-014).
 /// How long a note stays on the status line.
 const NOTE_FOR: Duration = Duration::from_secs(6);
+/// ADR-098: between two sounds of a call that rings.
+const RING_EVERY: Duration = Duration::from_secs(3);
 /// How long a jump target keeps its accent stroke.
 const JUMP_MARK_FOR: Duration = Duration::from_millis(1200);
 
@@ -331,6 +336,10 @@ pub struct Chat {
     /// Messages picked to delete on this device, by id: rows move as older
     /// messages expire. `None`: not picking.
     picked: Option<Vec<MsgKey>>,
+    /// ADR-098: the microphone and the speaker, while a call has them.
+    call_sound: Option<Sound>,
+    /// When it last rang for the call that rings now.
+    call_rang: Option<Instant>,
 }
 
 /// Our message `id`, unless it was deleted.
@@ -432,6 +441,8 @@ impl Chat {
             notify: false,
             sound_file: None,
             picked: None,
+            call_sound: None,
+            call_rang: None,
         };
         chat.engine.resort();
         // ADR-094.
@@ -470,6 +481,7 @@ impl Chat {
         if let Some(i) = self.engine.open.and_then(|k| self.engine.index(&k)) {
             self.engine.data.contacts[i].unread = 0;
         }
+        self.call_step(focused, sound);
         self.toasts.retain(|t| t.until > Instant::now());
         // A note is news, not a state: it goes after a while, as on Android.
         if self.status != self.status_seen.0 {
@@ -669,6 +681,85 @@ impl Chat {
         }
     }
 
+    /// ADR-098: somebody calls us and waits for an answer.
+    pub(crate) fn ringing(&self) -> bool {
+        (self.engine.call()).is_some_and(|(_, stage)| stage == CallStage::Ringing)
+    }
+
+    /// Rings, and gives a call its microphone and speaker.
+    fn call_step(&mut self, focused: bool, sound: bool) {
+        if !self.ringing() {
+            self.call_rang = None;
+        } else if self.call_rang.is_none_or(|t| t.elapsed() >= RING_EVERY) {
+            // The system notification comes once, the sound until the end.
+            let again = self.call_rang.replace(Instant::now()).is_some();
+            if !again {
+                // Even right after a message.
+                self.last_sound = None;
+            }
+            self.ring(focused || again, sound);
+        }
+        if let Some(audio) = self.engine.call_audio() {
+            self.call_sound = Some(Sound::start(audio));
+        }
+        if let Some(done) = self.call_sound.take_if(|s| s.over())
+            && let Err(e) = done.end()
+        {
+            self.status = format!("the call ended: {e}");
+        }
+    }
+
+    /// The call of now, over every chat; nothing without one.
+    fn call_bar(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let Some((key, stage)) = self.engine.call() else {
+            return;
+        };
+        let who = self.engine.index(&key);
+        let name = who.map_or_else(String::new, |i| {
+            self.engine.name(&self.engine.data.contacts[i])
+        });
+        let text = match (stage, self.engine.call_time()) {
+            (CallStage::Ringing, _) => format!("{name} is calling"),
+            (CallStage::Calling, _) => format!("Calling {name}…"),
+            (_, Some(t)) => {
+                let s = t.as_secs();
+                format!("In a call with {name} · {}:{:02}", s / 60, s % 60)
+            }
+            _ => format!("Connecting to {name}…"),
+        };
+        let (mut answer, mut end) = (false, false);
+        let frame = egui::Frame::new().fill(p.surface).inner_margin(10);
+        egui::Panel::top("call").frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).color(p.accent).strong());
+                if self.engine.data.tor {
+                    ui.label(RichText::new("Over Tor the voice may lag").color(p.dim));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ringing = stage == CallStage::Ringing;
+                    let no = if ringing { "Decline" } else { "Hang up" };
+                    end = ui
+                        .button(RichText::new(no).color(p.danger))
+                        .raised()
+                        .clicked();
+                    if ringing {
+                        answer = ui.button("Answer").raised().clicked();
+                    } else if let Some(s) = &self.call_sound {
+                        let label = if s.muted() { "Unmute" } else { "Mute" };
+                        if ui.button(label).raised().clicked() {
+                            s.mute(!s.muted());
+                        }
+                    }
+                });
+            });
+        });
+        if end {
+            self.engine.hang_up();
+        } else if answer && let Err(e) = self.engine.answer_call() {
+            self.status = e;
+        }
+    }
+
     pub(crate) fn unread(&self) -> u64 {
         self.engine.unread()
     }
@@ -849,6 +940,7 @@ impl Chat {
                 self.dialog = Some(Dialog::Keys);
             }
         }
+        self.call_bar(ui, p);
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(p.surface).inner_margin(6))
             .show(ui, |ui| self.status_bar(ui, p));
@@ -2211,6 +2303,7 @@ impl Chat {
         let c = &self.engine.data.contacts[i];
         let name = self.engine.name(c);
         let mut accept = false;
+        let mut call = false;
         let mut next = None;
         let mut join = None;
         // ADR-045: our answer to an introduction in this chat.
@@ -2283,6 +2376,9 @@ impl Chat {
                             next =
                                 chat_menu(ui, p, c, request, (self.engine.status_enabled(), carry))
                         });
+                        if self.engine.calls_with(&c.key) && self.engine.call().is_none() {
+                            call = ui.button("Call").raised().clicked();
+                        }
                         if request {
                             accept = ui.button("Accept").raised().clicked();
                             ui.label(RichText::new("contact request").color(p.warn));
@@ -2366,6 +2462,12 @@ impl Chat {
                     );
                 }
             });
+        if call {
+            let key = self.engine.data.contacts[i].key;
+            if let Err(e) = self.engine.start_call(&key) {
+                self.status = e;
+            }
+        }
         if accept {
             self.engine.accept(i);
         }
@@ -4422,6 +4524,117 @@ mod tests {
     }
 
     /// Every text the frame drew.
+    /// ADR-098: two windows over a real relay, up to the answer, which would
+    /// open the microphone of this machine. Nothing shows with calls off.
+    #[test]
+    fn a_call_shows_in_the_window() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let config = termchat_relay::Config {
+            trust_proxy: false,
+            trusted_proxies: Vec::new(),
+            db: None,
+            reports: None,
+            limits: termchat_relay::Limits::default(),
+        };
+        rt.spawn(termchat_relay::serve(listener, None, config));
+        let dir = std::env::temp_dir().join(format!("termchat-gui-call-{}", std::process::id()));
+        let mut e = ["alice", "bob"].map(|name| {
+            let setup = termchat_engine::Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: "correct horse battery staple violin",
+            };
+            Chat::new(Engine::setup(&dir.join(name).join("state"), &setup).unwrap())
+        });
+        fn until(e: &mut [Chat; 2], done: impl Fn(&[Chat; 2]) -> bool) {
+            let start = Instant::now();
+            while !done(e) {
+                assert!(start.elapsed() < Duration::from_secs(60), "too long");
+                for x in e.iter_mut() {
+                    x.last_tick = Instant::now() - Duration::from_secs(1);
+                    x.step(true, false, false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let person = |x: &Chat| x.engine.data.contacts.iter().position(|c| !c.notes);
+        until(&mut e, |e| {
+            e.iter().all(|x| x.engine.data.invite_queue.is_some())
+        });
+        let invite = e[1].engine.invite().unwrap();
+        e[0].engine.add(&invite, false).unwrap();
+        until(&mut e, |e| person(&e[1]).is_some());
+        let i = person(&e[1]).unwrap();
+        e[1].engine.accept(i);
+        until(&mut e, |e| {
+            e.iter().all(|x| {
+                let i = person(x).unwrap();
+                x.engine.data.contacts[i].understands >= termchat_core::proto::CALLS_LEVEL
+            })
+        });
+        let keys = [0, 1].map(|n: usize| {
+            let i = person(&e[n]).unwrap();
+            e[n].engine.data.contacts[i].key
+        });
+        (0..2).for_each(|n| e[n].select(keys[n]));
+
+        let (ctx, pal) = (egui::Context::default(), Pal::named("termchat"));
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        let shown = |chat: &mut Chat| {
+            let mut settings = Settings::default();
+            // Twice: a panel knows its size from the frame before.
+            (0..2)
+                .map(|_| {
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        chat.ui(ui, &pal, &mut settings);
+                    });
+                    out.textures_delta.clear();
+                    texts(&out)
+                })
+                .next_back()
+                .unwrap()
+        };
+        assert!(!shown(&mut e[0]).contains("Call"));
+
+        e.iter_mut().for_each(|x| x.engine.set_calls(true));
+        (0..2).for_each(|n| {
+            let i = person(&e[n]).unwrap();
+            e[n].engine.send(i, "hello").unwrap();
+        });
+        until(&mut e, |e| (0..2).all(|n| e[n].engine.calls_with(&keys[n])));
+        assert!(shown(&mut e[0]).contains("Call"));
+        e[1].last_sound = Some(Instant::now());
+        e[0].engine.start_call(&keys[0]).unwrap();
+        until(&mut e, |e| e[1].call_rang.is_some());
+        assert!(e[1].last_sound.is_none(), "a message just before hid it");
+        let (ours, theirs) = (shown(&mut e[0]), shown(&mut e[1]));
+        assert!(
+            ours.contains("Calling bob") && ours.contains("Hang up"),
+            "{ours}"
+        );
+        assert!(
+            theirs.contains("alice")
+                && theirs.contains(" is calling")
+                && theirs.contains("Answer")
+                && theirs.contains("Decline"),
+            "{theirs}"
+        );
+        // No microphone before an answer.
+        assert!(e.iter().all(|x| x.call_sound.is_none()));
+        e[1].engine.hang_up();
+        until(&mut e, |e| e.iter().all(|x| x.engine.call().is_none()));
+        assert!(!shown(&mut e[1]).contains("is calling"));
+        assert!(e[1].call_rang.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn texts(out: &egui::FullOutput) -> String {
         fn walk(s: &egui::Shape, acc: &mut String) {
             match s {
@@ -4657,6 +4870,7 @@ mod tests {
             ),
             (Dialog::Export, "Export this chat"),
             (Dialog::Carry, "Carry messages by hand?"),
+            (Dialog::Calls, "Turn on voice calls?"),
             (
                 Dialog::CarrySave {
                     error: String::new(),

@@ -73,6 +73,14 @@ criteria = "safe-to-deploy"
 version = "1.1.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.alsa]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.alsa-sys]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.amplify]]
 version = "4.9.0"
 criteria = "safe-to-deploy"
@@ -381,6 +389,14 @@ criteria = "safe-to-deploy"
 version = "0.23.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.coreaudio-rs]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.cpal]]
+version = "0.18.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.cpubits]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -483,6 +499,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.darling_macro]]
 version = "0.24.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.dasp_sample]]
+version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.data-encoding]]
@@ -1110,6 +1130,10 @@ version = "0.4.3"
 criteria = "safe-to-deploy"
 notes = "ADR-095: a LoRa board on USB, computers only. Not read line by line."
 
+[[exemptions.mach2]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.matchit]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
@@ -1236,12 +1260,28 @@ criteria = "safe-to-deploy"
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.objc2-audio-toolbox]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-avf-audio]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.objc2-cloud-kit]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc2-contacts]]
 version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-core-audio]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-core-audio-types]]
+version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc2-core-data]]
@@ -1835,6 +1875,34 @@ criteria = "safe-to-deploy"
 version = "0.4.3"
 criteria = "safe-to-deploy"
 notes = "Read 2026-12-23 for ADR-094: all of src; recvmsg and WSARecvMsg with checked lengths, no build script. Computers only."
+
+[[exemptions.sonora]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-aec3]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-agc2]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-common-audio]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-fft]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-ns]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.sonora-simd]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.spin]]
 version = "0.9.9"

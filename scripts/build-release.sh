@@ -20,5 +20,13 @@ export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 # found through pkg-config ties the binary to the build machine's glibc (and
 # to whatever that machine has installed), so the GUI's glibc 2.28 link fails.
 export LZMA_API_STATIC=1
+# The desktop app's calls need libasound (ADR-098): link against its names only,
+# and let pkg-config see nothing else of this machine.
+case "$build $target ${PACKAGES:-}" in
+"zigbuild "*-linux-gnu*termchat-desktop*)
+    PKG_CONFIG_LIBDIR=$(scripts/alsa-stub.sh "$(echo "$target" | sed 's/-unknown//')")
+    export PKG_CONFIG_LIBDIR PKG_CONFIG_ALLOW_CROSS=1
+    ;;
+esac
 # shellcheck disable=SC2086 # a list of -p flags
 cargo "$build" --release --locked --target "$target" ${PACKAGES:--p termchat -p termchat-relay}

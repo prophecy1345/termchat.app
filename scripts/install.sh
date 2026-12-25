@@ -131,6 +131,10 @@ if [ "$name" = termchat-gui ]; then
             update-desktop-database "$share/applications" 2>/dev/null || true
         fi
         echo "Installed termchat $tag to $dest/termchat-gui, with a menu entry"
+        # The one library it cannot start without (ADR-098).
+        if "$dest/termchat-gui" --version 2>&1 | grep -q libasound; then
+            echo "It needs ALSA's library to start: install libasound2 (alsa-lib on Fedora and Arch)"
+        fi
         ;;
     esac
     exit 0
