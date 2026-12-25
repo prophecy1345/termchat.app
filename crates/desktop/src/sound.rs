@@ -420,6 +420,8 @@ struct Dials {
     seek: AtomicUsize,
     /// The packet that comes next.
     at: AtomicUsize,
+    /// The sound card took some of it.
+    heard: AtomicBool,
 }
 
 /// ADR-099: a voice message being played. Dropped, it is silent.
@@ -437,6 +439,7 @@ impl Playing {
             paused: AtomicBool::new(false),
             seek: AtomicUsize::new(NOWHERE),
             at: AtomicUsize::new(0),
+            heard: AtomicBool::new(false),
         });
         let (of, theirs) = (voice.len(), Arc::clone(&dials));
         let thread = std::thread::spawn(move || speak(Reel::new(voice)?, &theirs));
@@ -453,6 +456,11 @@ impl Playing {
 
     pub fn pause(&self, on: bool) {
         self.dials.paused.store(on, Relaxed);
+    }
+
+    /// The sound card took some of it.
+    pub fn heard(&self) -> bool {
+        self.dials.heard.load(Relaxed)
     }
 
     /// The packet it is at, or goes to.
@@ -525,6 +533,7 @@ impl Reel {
 fn speak(mut reel: Reel, dials: &Dials) -> Result<(), String> {
     let mut voice = Voice::new(false)?;
     let speaker = Speaker::open()?;
+    let mut given = false;
     while !dials.stop.load(Relaxed) {
         if !speaker.works.load(Relaxed) {
             return Err("the speaker stopped".into());
@@ -533,11 +542,16 @@ fn speak(mut reel: Reel, dials: &Dials) -> Result<(), String> {
         if to != NOWHERE {
             reel.seek(to)?;
             lock(&speaker.queue).clear();
+            given = false;
             dials.at.store(to, Relaxed);
             // Unless they moved on meanwhile.
             let _ = (dials.seek).compare_exchange(to, NOWHERE, Relaxed, Relaxed);
         }
         while !dials.paused.load(Relaxed) && speaker.wants() {
+            // It wants more only when the card took what it was given.
+            if given {
+                dials.heard.store(true, Relaxed);
+            }
             let Some(sound) = reel.next()? else {
                 if lock(&speaker.queue).is_empty() {
                     return Ok(());
@@ -545,6 +559,7 @@ fn speak(mut reel: Reel, dials: &Dials) -> Result<(), String> {
                 break;
             };
             dials.at.store(reel.at, Relaxed);
+            given = true;
             for step in sound.as_chunks::<STEP>().0 {
                 let step = voice.at_rate(step, speaker.rate)?;
                 lock(&speaker.queue).extend(step);
@@ -787,6 +802,7 @@ mod tests {
         }
         let at = playing.at();
         assert!((10..30).contains(&at) && !playing.over(), "{at}");
+        assert!(playing.heard());
         playing.pause(true);
         wait(100);
         let at = playing.at();

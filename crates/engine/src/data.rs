@@ -2718,7 +2718,8 @@ impl Data {
     /// One received chunk for contact `i` (ADR-017): in order, one file per
     /// contact at a time. `true` once the file is whole.
     pub fn take_chunk(&mut self, i: usize, chunk: Body, at: u64) -> bool {
-        let unsaved = self.make_room(&chunk);
+        let need = (self.contacts.get(i)).map_or(0, |c| takes(&c.messages, None, &chunk));
+        let unsaved = self.make_room(need);
         match self.contacts.get_mut(i) {
             Some(c) => take_into(
                 &mut c.messages,
@@ -2742,7 +2743,8 @@ impl Data {
         chunk: Body,
         at: u64,
     ) -> bool {
-        let unsaved = self.make_room(&chunk);
+        let need = (self.groups.get(g)).map_or(0, |g| takes(&g.messages, Some(author), &chunk));
+        let unsaved = self.make_room(need);
         match self.groups.get_mut(g) {
             Some(group) => take_into(
                 &mut group.messages,
@@ -2756,34 +2758,12 @@ impl Data {
         }
     }
 
-    /// ADR-099: before `chunk` is dropped for want of room, the oldest voice
-    /// messages already heard lose their sound, if that is enough. Returns
-    /// the bytes held then.
-    fn make_room(&mut self, chunk: &Body) -> usize {
+    /// ADR-099: before a piece that takes `need` bytes is dropped for want of
+    /// room, the oldest voice messages already heard lose their sound, if
+    /// that is enough. Returns the bytes held then.
+    fn make_room(&mut self, need: usize) -> usize {
         let mut unsaved = self.unsaved();
-        let Body::File {
-            id,
-            size,
-            index,
-            data,
-            ..
-        } = chunk
-        else {
-            return unsaved;
-        };
-        let chats = self.contacts.iter().flat_map(|c| &c.messages);
-        let groups = self.groups.iter().flat_map(|g| &g.messages);
-        let mut files = (chats.chain(groups))
-            .filter(|m| !m.mine)
-            .filter_map(|m| m.file.as_ref())
-            .filter(|f| f.id == *id);
-        // The rest of a document dropped before still comes, and is ignored.
-        let need = match index {
-            0 if files.next().is_none() => *size as usize,
-            1.. if files.any(|f| f.data.is_some() && !f.complete()) => data.len(),
-            _ => 0,
-        };
-        if unsaved + need <= MAX_UNSAVED {
+        if need == 0 || unsaved + need <= MAX_UNSAVED {
             return unsaved;
         }
         let chats = self.contacts.iter_mut().flat_map(|c| &mut c.messages);
@@ -2851,6 +2831,43 @@ impl Data {
     }
 }
 
+/// The document of `author` that is not whole yet.
+fn coming(msgs: &[Msg], author: Option<Ed25519Key>) -> Option<usize> {
+    let open = |f: &FileMsg| f.data.is_some() && !f.complete();
+    msgs.iter()
+        .rposition(|m| !m.mine && m.author == author && m.file.as_ref().is_some_and(open))
+}
+
+/// The room `take_into` needs for `chunk`; 0 for one it will not take.
+fn takes(msgs: &[Msg], author: Option<Ed25519Key>, chunk: &Body) -> usize {
+    let Body::File {
+        id,
+        name,
+        size,
+        index,
+        data,
+        ..
+    } = chunk
+    else {
+        return 0;
+    };
+    let open = coming(msgs, author);
+    let mut freed = 0;
+    if let Some(f) = open.and_then(|m| msgs[m].file.as_ref()) {
+        if (f.id, &f.name, f.size, f.done) == (*id, name, *size, *index) {
+            return data.len();
+        }
+        freed = f.data.as_ref().map_or(0, Vec::len);
+    }
+    let here = |(n, m): (usize, &Msg)| {
+        Some(n) != open && !m.mine && m.file.as_ref().is_some_and(|f| f.id == *id)
+    };
+    match index {
+        0 if !msgs.iter().enumerate().any(here) => (*size as usize).saturating_sub(freed),
+        _ => 0,
+    }
+}
+
 /// A chunk into `msgs`: the file it continues, by `author` in a group, or a
 /// new one at index 0. `true` once the file is whole.
 // shortcut: a group file is put together per member, not per device; two
@@ -2874,13 +2891,6 @@ fn take_into(
     else {
         return false;
     };
-    let open = |m: &Msg| {
-        !m.mine
-            && m.author == author
-            && m.file
-                .as_ref()
-                .is_some_and(|f| f.data.is_some() && !f.complete())
-    };
     let note = |text: String, channel: [u8; 16]| Msg {
         mine: false,
         text,
@@ -2897,7 +2907,7 @@ fn take_into(
     };
     let too_many =
         |name: &str| format!("{name} was dropped: too many unsaved files, save or discard some");
-    if let Some(m) = msgs.iter().rposition(open) {
+    if let Some(m) = coming(msgs, author) {
         if let Some(f) = msgs[m].file.as_mut()
             && (f.id, &f.name, f.size, f.done) == (id, &name, size, index)
             && let Some(bytes) = f.data.as_mut()
@@ -4939,6 +4949,29 @@ mod tests {
             data.contacts[0].messages.last().unwrap().status,
             Status::Received
         );
+    }
+
+    /// Room is made only for a piece that `take_into` will take.
+    #[test]
+    fn a_piece_takes_room_only_in_turn() {
+        let file = |id| {
+            let mut f = outgoing(vec![1; 40_000]);
+            f.id = id;
+            chunks(f)
+        };
+        let (a, b) = (file(1), file(2));
+        let mut data = one_contact();
+        let need = |data: &Data, c: &Body| takes(&data.contacts[0].messages, None, c);
+        assert_eq!((need(&data, &a[0]), need(&data, &a[1])), (40_000, 0));
+        data.take_chunk(0, a[0].clone(), 1);
+        assert_eq!((need(&data, &a[1]), need(&data, &a[2])), (16_000, 0));
+        // Another one, or the same from its start, frees the first.
+        assert_eq!((need(&data, &a[0]), need(&data, &b[0])), (24_000, 24_000));
+        data.take_chunk(0, a[1].clone(), 1);
+        data.take_chunk(0, a[2].clone(), 1);
+        assert_eq!((need(&data, &a[0]), need(&data, &b[0])), (0, 40_000));
+        // The same id in a group is another document.
+        assert_eq!(takes(&[], Some([9; 32]), &a[0]), 40_000);
     }
 
     /// ADR-099, section 4.

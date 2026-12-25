@@ -144,8 +144,7 @@ impl VoicePlayer {
 
 #[uniffi::export]
 impl Account {
-    /// Received voice message `file` (its id), on a tap only. It counts as
-    /// heard from here on.
+    /// Received voice message `file` (its id), on a tap only.
     pub fn play_voice(
         &self,
         index: u32,
@@ -165,6 +164,23 @@ impl Account {
             e.play_group_voice(g, m)
         })?;
         VoicePlayer::new(voice)
+    }
+
+    /// The speaker took some of voice message `file`: it counts as heard.
+    pub fn voice_heard(&self, index: u32, fingerprint: String, file: u32) -> Result<()> {
+        self.with_contact(index, &fingerprint, |e, i| {
+            let m = e.file_row(i, file).ok_or(GONE)?;
+            e.voice_heard(i, m);
+            Ok(())
+        })
+    }
+
+    pub fn group_voice_heard(&self, group: u32, id: String, file: u32) -> Result<()> {
+        self.with_this_group(group, &id, |e, g| {
+            let m = e.group_file_row(g, file).ok_or(GONE)?;
+            e.group_voice_heard(g, m);
+            Ok(())
+        })
     }
 
     /// Sends what was recorded, as `send_file` does; an error keeps it.

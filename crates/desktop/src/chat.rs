@@ -2725,6 +2725,7 @@ impl Chat {
                 .color(p.warn),
             );
             ui.label(RichText::new("A moderator can lift it.").color(p.dim));
+            self.voice_bar(ui, p, at, false);
             return;
         }
         if let Open::Group(g) = at
@@ -2734,6 +2735,7 @@ impl Chat {
                 .is_some_and(|id| self.engine.group_replies_only(g, id))
         {
             ui.label("Only admins can post. Reply in a thread.");
+            self.voice_bar(ui, p, at, false);
             return;
         }
         // ADR-074 I16: slow mode, with the wait after our own post.
@@ -2845,7 +2847,7 @@ impl Chat {
         }
         // The channel too: Undo is kept by id (audit 2026-12-23, finding 8).
         let id = ui.make_persistent_id(("composer", self.open, self.group, self.feed));
-        self.voice_bar(ui, p, at);
+        self.voice_bar(ui, p, at, true);
         // ADR-099: not where a document cannot go.
         let voice = match at {
             Open::Chat(_) => contact_chat,

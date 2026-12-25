@@ -116,8 +116,8 @@ class Voices(private val context: Context, private val m: Model, private val mai
         }
     }
 
-    /** One at a time. */
-    fun play(file: UInt?, open: () -> VoicePlayer) {
+    /** One at a time. [heard]: the speaker took some of it. */
+    fun play(file: UInt?, open: () -> VoicePlayer, heard: () -> Unit) {
         if (m.call != null) { m.note = "no voice messages during a call"; return }
         stop()
         silence()
@@ -126,7 +126,10 @@ class Voices(private val context: Context, private val m: Model, private val mai
         playing = p
         m.note = ""
         sound("speaker", {
+            var asked = 0
             speaker(attributes, PACKET_BYTES, { p.over }) {
+                // It asks again only when Android took what it was given.
+                if (++asked == 2) main.post { runCatching(heard) }
                 while (p.paused && !p.over) Thread.sleep(20)
                 val to = p.seek
                 if (to >= 0) {
@@ -205,7 +208,7 @@ internal fun VoiceMic(m: Model, place: VoicePlace) {
 
 /** The recording of this chat, over its message box. Off the screen, the microphone closes. */
 @Composable
-internal fun VoiceBar(m: Model, place: VoicePlace, send: (VoiceRecorder) -> Unit) {
+internal fun VoiceBar(m: Model, place: VoicePlace, sends: Boolean = true, send: (VoiceRecorder) -> Unit) {
     val d = m.voices.draft?.takeIf { it.place == place } ?: return
     DisposableEffect(d) {
         onDispose {
@@ -219,11 +222,11 @@ internal fun VoiceBar(m: Model, place: VoicePlace, send: (VoiceRecorder) -> Unit
         if (d.going) IconText("mic", "Recording ${voiceClock(d.packets)} of ${voiceClock(voiceMost())}", Tc.mono, Tc.danger)
         else {
             IconText("mic", "Voice message", Tc.mono, Tc.lime)
-            VoiceControls(m, null, d.packets) { d.recorder.play() }
+            VoiceControls(m, null, d.packets, {}) { d.recorder.play() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (d.going) Flat("Stop") { m.voices.stop() }
-            else Flat("Send", enabled = !d.sending) { m.voices.send(send) }
+            else Flat("Send", enabled = sends && !d.sending) { m.voices.send(send) }
             Flat("Delete", enabled = !d.sending, color = Tc.dim) { m.voices.drop() }
         }
     }
@@ -231,11 +234,11 @@ internal fun VoiceBar(m: Model, place: VoicePlace, send: (VoiceRecorder) -> Unit
 
 /** Play; while it plays, Pause, how far it is, and a bar to move along. Decoded only after the tap. */
 @Composable
-internal fun VoiceControls(m: Model, file: UInt?, packets: UInt, open: () -> VoicePlayer) {
+internal fun VoiceControls(m: Model, file: UInt?, packets: UInt, heard: () -> Unit, open: () -> VoicePlayer) {
     val p = m.voices.playing?.takeIf { it.file == file }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (p == null) {
-            Flat("Play") { m.voices.play(file, open); m.changed() }
+            Flat("Play") { m.voices.play(file, open, heard); m.changed() }
             Text(voiceClock(packets), style = Tc.small)
             return@Row
         }

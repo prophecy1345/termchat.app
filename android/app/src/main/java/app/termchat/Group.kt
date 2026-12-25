@@ -285,7 +285,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u) { a.playGroupVoice(index, g.id, id) } } }, picking = picked != null, marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u, { a.groupVoiceHeard(index, g.id, id) }) { a.playGroupVoice(index, g.id, id) } } }, picking = picked != null, marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id.toLong()
@@ -329,7 +329,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         VoiceWatch(m, index to channel, messages)
         val voicePlace = VoicePlace(null, g.id, channel)
         val writes = !repliesOnly && picked == null && !g.left && g.ownMutedUntil == null && channel != FORMER_CHANNELS
-        if (writes) VoiceBar(m, voicePlace) { a.sendGroupVoice(index, g.id, channel, it) }
+        // Where nothing can be sent now it can still be heard and deleted.
+        if (picked == null) VoiceBar(m, voicePlace, writes) { a.sendGroupVoice(index, g.id, channel, it) }
         var emoji by remember { mutableStateOf(false) }
         if (!repliesOnly && picked == null && !g.left && g.ownMutedUntil == null) FormatBar(
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),

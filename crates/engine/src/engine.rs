@@ -540,6 +540,15 @@ fn file_row(msgs: &[Msg], id: u32) -> Option<usize> {
         .position(|m| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id))
 }
 
+/// Marks a received voice message as heard; `false` if there is nothing new.
+fn now_heard(m: &mut Msg) -> bool {
+    let file = m
+        .file
+        .as_mut()
+        .filter(|f| !m.mine && f.playable().is_some());
+    file.is_some_and(|f| std::mem::replace(&mut f.voice, VoiceMark::Heard) != VoiceMark::Heard)
+}
+
 /// A delivery whose ack waits for a save: on a link, or in a group.
 #[derive(Clone, PartialEq, Eq)]
 enum Unsaved {
@@ -5201,20 +5210,22 @@ impl Engine {
     }
 
     /// ADR-099: the sound of received voice message `m` of contact `i`, for
-    /// the codec, on a press of Play and never before. From here on it counts
-    /// as heard.
-    pub fn play_voice(&mut self, i: usize, m: usize) -> Result<VoicePackets, String> {
+    /// the codec, on a press of Play and never before.
+    pub fn play_voice(&self, i: usize, m: usize) -> Result<VoicePackets, String> {
         let playable = |f: &FileMsg| f.playable().is_some();
         if !self.received_file(i, m).is_some_and(playable) {
             return Err(NO_VOICE.into());
         }
         let file = self.document_read(i, m).and_then(|(_, mut d)| d.read());
-        let voice = file.and_then(|f| voice_file::open(&f)).ok_or(NO_VOICE)?;
-        if let Some(f) = &mut self.data.contacts[i].messages[m].file {
-            f.voice = VoiceMark::Heard;
+        Ok(file.and_then(|f| voice_file::open(&f)).ok_or(NO_VOICE)?)
+    }
+
+    /// The speaker took some of it. Only now may it make room for others.
+    pub fn voice_heard(&mut self, i: usize, m: usize) {
+        let msg = (self.data.contacts.get_mut(i)).and_then(|c| c.messages.get_mut(m));
+        if msg.is_some_and(now_heard) {
+            self.persist();
         }
-        self.persist();
-        Ok(voice)
     }
 
     /// The newest received file of contact `i` that waits to be saved.
@@ -6561,8 +6572,15 @@ mod tests {
         assert!(e.play_group_voice(0, 0).is_err(), "nothing there");
         assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));
         assert_eq!(*e.play_group_voice(0, 0).unwrap(), voice);
-        let mark = |d: &Data| d.groups[0].messages[0].file.as_ref().unwrap().voice;
-        assert_eq!(mark(&e.data), VoiceMark::Heard);
+        // Not before the speaker had it, and saved once.
+        let mark = |e: &Engine| e.data.groups[0].messages[0].file.as_ref().unwrap().voice;
+        assert_eq!(mark(&e), VoiceMark::No);
+        let before = e.saves;
+        e.group_voice_heard(0, 0);
+        assert_eq!((mark(&e), e.saves), (VoiceMark::Heard, before + 1));
+        e.group_voice_heard(0, 0);
+        e.group_voice_heard(0, 9);
+        assert_eq!(e.saves, before + 1);
         // Our own, and one damaged.
         e.data.groups[0].messages[0].mine = true;
         assert!(e.play_group_voice(0, 0).is_err());

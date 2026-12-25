@@ -814,6 +814,8 @@ async fn a_voice_message_goes_by_file_and_plays() {
     assert_eq!(playable(&e[1]), [Some(400), Some(400), None]);
     let at = row(&e[1], voice_file::NAME);
     assert_eq!(*e[1].play_voice(0, at).unwrap(), voice);
+    assert_eq!(files(&e[1])[0].voice, VoiceMark::New);
+    e[1].voice_heard(0, at);
     assert_eq!(files(&e[1])[0].voice, VoiceMark::Heard);
     assert_eq!(*e[1].play_voice(0, at).unwrap(), voice, "again");
     for name in ["bad", "voice-message.ogg.txt"] {

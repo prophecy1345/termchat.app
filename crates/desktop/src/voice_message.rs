@@ -94,6 +94,17 @@ pub(crate) fn controls(
     }
 }
 
+#[cfg(not(test))]
+fn microphone() -> Recording {
+    Recording::start()
+}
+
+#[cfg(test)]
+fn microphone() -> Recording {
+    let _ = Recording::start; // used, but never opened by a test
+    Recording::fake(VoicePackets::default())
+}
+
 impl Chat {
     fn place(&self) -> Place {
         (self.open, self.group.map(|g| (g, self.feed)))
@@ -122,6 +133,7 @@ impl Chat {
         if (!there || !self.voices.on) && self.voices.draft.take().is_some() && !there {
             self.status = "the voice message is gone with its chat".into();
         }
+        self.mark_heard();
         let call = self.engine.call().is_some();
         let full = matches!(&self.voices.draft, Some((_, Said::Going(r))) if r.over());
         if away || call || full {
@@ -142,6 +154,21 @@ impl Chat {
             && let Err(e) = playing.end()
         {
             self.status = format!("cannot play the voice message: {e}");
+        }
+    }
+
+    /// ADR-099: only what was heard may make room for newer documents.
+    fn mark_heard(&mut self) {
+        let Some((Of::File(id), playing)) = &self.voices.playing else {
+            return;
+        };
+        if !playing.heard() {
+            return;
+        }
+        match (self.voice_row(*id), self.open_at()) {
+            (Some(n), Some(Open::Chat(i))) => self.engine.voice_heard(i, n),
+            (Some(n), Some(Open::Group(g))) => self.engine.group_voice_heard(g, n),
+            _ => {}
         }
     }
 
@@ -196,12 +223,15 @@ impl Chat {
             self.status = format!("a voice message in {name} waits: send or delete it first");
         } else {
             self.voices.silence();
-            self.voices.draft = Some((place, Said::Going(Recording::start())));
+            self.voices.draft = Some((place, Said::Going(microphone())));
+            // Its buttons come with the next frame.
+            self.voices.drawn = true;
         }
     }
 
-    /// The recording of this chat, over the message box.
-    pub(crate) fn voice_bar(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
+    /// The recording of this chat, over the message box, or in its place where
+    /// nothing can be sent now: it can still be heard and deleted.
+    pub(crate) fn voice_bar(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open, sends: bool) {
         let place = self.place();
         let Some((_, said)) = self.voices.draft.as_ref().filter(|(d, _)| *d == place) else {
             return;
@@ -227,7 +257,8 @@ impl Chat {
                 let playing = self.voices.playing.as_ref();
                 let playing = playing.filter(|(of, _)| *of == Of::Draft);
                 press = controls(ui, p, said.len(), playing.map(|(_, s)| s));
-                send = ui.button("Send").raised().clicked();
+                let button = ui.add_enabled(sends, egui::Button::new("Send"));
+                send = button.raised().clicked();
                 delete = ui.button("Delete").raised().clicked();
             }
         });
@@ -310,7 +341,7 @@ impl Chat {
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
-    use termchat_engine::data::{Addr, Contact, FileMsg, Group, Msg, Status};
+    use termchat_engine::data::{Addr, Contact, FileMsg, Group, Msg, MuteWrite, Status};
     use termchat_engine::settings::Settings;
     use termchat_engine::{Engine, Setup};
     use zeroize::Zeroizing;
@@ -441,6 +472,81 @@ mod tests {
         chat.voices.draft = Some((gone, Said::Done(voice(3))));
         chat.voice_step(false);
         assert_eq!(held(&chat), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The press itself, in a real frame: the buttons come one frame later, and
+    /// the microphone must not close before them.
+    #[test]
+    fn a_press_starts_a_recording_that_goes_on() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let (mut chat, dir) = chat("voice-press");
+        chat.voices.on = true;
+        let (ctx, pal) = (egui::Context::default(), Pal::named("termchat"));
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        ctx.enable_accesskit();
+        let mut settings = Settings::default();
+        let mut frame = |chat: &mut Chat, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                chat.ui(ui, &pal, &mut settings);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        frame(&mut chat, vec![]);
+        let out = frame(&mut chat, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let mic = |n: &egui::accesskit::Node| n.label() == Some("Record a voice message");
+        let at = nodes.iter().find(|(_, n)| mic(n)).unwrap().1.bounds();
+        let at = at.unwrap();
+        let pos = egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut chat, vec![egui::Event::PointerMoved(pos), press]);
+        }
+        assert!(chat.voices.busy(), "closed in the frame of the press");
+        for _ in 0..2 {
+            frame(&mut chat, vec![]);
+            chat.voice_step(false);
+        }
+        assert!(chat.voices.busy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Muted in the group meanwhile: it can be deleted, though not sent.
+    #[test]
+    fn a_recording_shows_where_nothing_can_be_sent() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let (mut chat, dir) = chat("voice-muted");
+        chat.voices.on = true;
+        chat.select_group(0);
+        chat.voices.draft = Some((chat.place(), Said::Done(voice(20))));
+        let me = chat.engine.me();
+        chat.engine.data.groups[0].mutes.push(MuteWrite {
+            member: me,
+            by: [9; 32],
+            list_no: 1,
+            at: 1,
+            until: Some(u64::MAX / 2),
+        });
+        let text = shown(&mut chat);
+        assert!(
+            text.contains("Voice message") && text.contains("Delete"),
+            "{text}"
+        );
+        assert!(!text.contains("SEND"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

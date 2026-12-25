@@ -1738,16 +1738,21 @@ impl Engine {
     }
 
     /// `play_voice` for message `m` of group `g` (ADR-099).
-    pub fn play_group_voice(&mut self, g: usize, m: usize) -> Result<VoicePackets, String> {
-        let msg = self.data.groups.get_mut(g);
-        let msg = msg.and_then(|g| g.messages.get_mut(m)).filter(|m| !m.mine);
-        let f = msg.and_then(|m| m.file.as_mut()).ok_or(NO_VOICE)?;
+    pub fn play_group_voice(&self, g: usize, m: usize) -> Result<VoicePackets, String> {
+        let msg = self.data.groups.get(g).and_then(|g| g.messages.get(m));
+        let f = msg.filter(|m| !m.mine).and_then(|m| m.file.as_ref());
+        let f = f.ok_or(NO_VOICE)?;
         f.playable().ok_or(NO_VOICE)?;
         let voice = f.data.as_deref().and_then(voice_file::open);
-        let voice = voice.ok_or(NO_VOICE)?;
-        f.voice = VoiceMark::Heard;
-        self.persist();
-        Ok(voice)
+        Ok(voice.ok_or(NO_VOICE)?)
+    }
+
+    /// `voice_heard` for message `m` of group `g`.
+    pub fn group_voice_heard(&mut self, g: usize, m: usize) {
+        let msg = (self.data.groups.get_mut(g)).and_then(|g| g.messages.get_mut(m));
+        if msg.is_some_and(now_heard) {
+            self.persist();
+        }
     }
 
     /// The newest received document of group `g` that waits to be saved.
