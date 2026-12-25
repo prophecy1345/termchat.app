@@ -122,6 +122,9 @@ private fun Root(m: Model) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(); m.touch() } }
         },
     ) {
+        Column {
+        CallBar(m)
+        Box(Modifier.weight(1f)) {
         when (val s = m.screen) {
             Screen.Start -> Start(m)
             Screen.Chats -> Chats(m)
@@ -136,6 +139,8 @@ private fun Root(m: Model) {
             Screen.Bridges -> Bridges(m)
             Screen.Devices -> Devices(m)
             Screen.LinkCode -> LinkCode(m)
+        }
+        }
         }
     }
     // Shared from another app: pick where it goes once the identity is open.

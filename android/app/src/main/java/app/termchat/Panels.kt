@@ -406,6 +406,25 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     if (askCarry) {
         Confirm(m, "Carry messages by hand?", app.termchat.engine.carryNotice(), "Turn on", { askCarry = false }) { m.carryOn(true) }
     }
+    // ADR-098: the microphone, and a notification to ring with.
+    var askCalls by remember { mutableStateOf(false) }
+    val allowCalls = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (micAllowed(context)) m.callsOn(true) else m.note = "Android did not allow the microphone: calls cannot work without it."
+    }
+    if (askCalls) {
+        Confirm(
+            m, "Turn on voice calls?",
+            app.termchat.engine.callsNotice() + "\n\nYour phone rings only while termchat.app is unlocked and connected. The microphone is open only during a call.",
+            "Turn on", { askCalls = false },
+        ) {
+            allowCalls.launch(
+                listOfNotNull(
+                    android.Manifest.permission.RECORD_AUDIO,
+                    if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.POST_NOTIFICATIONS else null,
+                ).toTypedArray(),
+            )
+        }
+    }
     val activity = LocalContext.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
@@ -604,6 +623,11 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             "Messages and documents to a contact in a file, on a USB stick, when there is no network at all. Not for groups.",
         ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
+    MenuRow(
+        "Voice calls (experimental): ${if (m.callsOn) "on" else "off"}",
+        if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
+        else "They ring here if your main device has calls on too.",
+    ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
     }
     if (tab == 3) {
     MenuRow("What's new") { m.screen = Screen.News }

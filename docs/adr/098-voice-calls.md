@@ -1,6 +1,6 @@
 # ADR-098: voice calls between two people
 
-Status: **accepted** 2026-12-25 (owner: all five questions as proposed), stages 1 and 2 built (relay, engine, desktop). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
+Status: **accepted** 2026-12-25 (owner: all five questions as proposed), stages 1 to 3 built (relay, engine, desktop, Android). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
 
 ## Context
 
@@ -119,6 +119,17 @@ The networks but Tor are simulated (`tc netem`). TCP is enough up to about 1% of
 - **Linux:** `cpal` uses ALSA, so the desktop app does not start without `libasound.so.2`, which almost every desktop has. The release is linked against a list of its function names (`scripts/alsa-stub.sh`), so the build stays reproducible. The terminal client and the relay are static as before.
 
 Not tested yet: a call between two people with real microphones, echo in a real room, Windows and Linux with a sound card.
+
+## Built in stage 3
+
+- The codec and the buffer stay in Rust; Kotlin gives and takes plain sound. Recorder, player, echo canceller and noise suppressor are Android's. No new dependency.
+- The microphone is asked for when calls are turned on, together with notifications, which ring. Rule 18 holds for the system's list too: the "Calls" channel exists only while calls are on.
+- A call over the lock screen has a screen of its own. It never shows chats, and says "Incoming call" without the name (ADR-008). Under another icon (ADR-079) there is no such screen, only the usual "Updated".
+- It rings only while the app is unlocked and connected. A locked app has no keys and cannot know who calls.
+- At the ear the screen goes dark. While both talk, the app does not lock itself.
+- For Google Play the owner has to declare: the full-screen intent, the microphone foreground service, and the microphone in the data safety form.
+
+Checked on an emulator against a real relay: calls both ways, mute, background, lock screen, declining. Not tested: a real phone, how it sounds, echo, Bluetooth, Android before 12, a push wake-up.
 
 ## Rejected
 

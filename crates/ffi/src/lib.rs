@@ -25,6 +25,8 @@ pub use markdown::{
 
 uniffi::setup_scaffolding!();
 
+mod call;
+
 /// How often the relay's events are taken in.
 /// Polling, 200 ms of latency; await the channel if that shows.
 const POLL: Duration = Duration::from_millis(200);
@@ -445,6 +447,8 @@ pub struct ContactView {
     pub nearby: bool,
     /// ADR-097: messages can go to them in a file; false while the setting is off.
     pub carry: bool,
+    /// ADR-098: they can be called; false while the setting is off.
+    pub calls: bool,
     /// ADR-068: their status, only with the Status setting on.
     pub status: Option<StatusView>,
     /// ADR-068: "Notify during do not disturb", ours alone.
@@ -1979,6 +1983,7 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         connecting: e.chat_connecting(&c.key),
         nearby: e.nearby_with(&c.key),
         carry: e.carry_with(&c.key),
+        calls: e.calls_with(&c.key),
         status: e.status_of(c).map(status_view),
         dnd_notify: c.dnd_notify && e.status_enabled(),
     }

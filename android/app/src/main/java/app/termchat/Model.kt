@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.termchat.engine.CallState
 import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
@@ -172,6 +173,83 @@ class Model(private val context: Context) : Listener {
         prefs.edit().putBoolean("carry", on).apply()
         account?.setCarry(on)
         changed()
+    }
+
+    /** ADR-098: voice calls; off by default. */
+    var callsOn by mutableStateOf(prefs.getBoolean("calls", false))
+        private set
+    /** The call of now, as the engine last said. */
+    var call by mutableStateOf<app.termchat.engine.CallView?>(null)
+        private set
+    private var sound: CallSound? = null
+    var callHasSound by mutableStateOf(false)
+        private set
+    var callMuted by mutableStateOf(false)
+        private set
+    var callLoud by mutableStateOf(false)
+        private set
+
+    fun callsOn(on: Boolean) {
+        callsOn = on
+        prefs.edit().putBoolean("calls", on).apply()
+        callChannel(context, on)
+        account?.setCalls(on)
+        changed()
+    }
+
+    fun startCall(index: UInt, fingerprint: String) {
+        val a = account ?: return
+        runCatching { a.startCall(index, fingerprint) }.onSuccess { callKeeps() }.onFailure { note = it.message ?: "$it" }
+        changed()
+    }
+
+    fun answerCall() {
+        val a = account ?: return
+        runCatching { a.answerCall() }.onSuccess { callKeeps() }.onFailure { note = it.message ?: "$it" }
+        changed()
+    }
+
+    fun hangUp() { account?.hangUp(); changed() }
+
+    fun muteCall(on: Boolean) { callMuted = on; sound?.muted = on }
+
+    fun loudCall(on: Boolean) { callLoud = on; sound?.loud(on) }
+
+    /** Pressed on the screen: Android lets the microphone go on in the background only from here. */
+    private fun callKeeps() {
+        runCatching { CallService.start(context) }.onFailure { note = "the call ends in the background: ${it.message ?: it}" }
+    }
+
+    /** Rings, gives a call its sound and takes it back. */
+    private fun callSync() {
+        val a = account
+        val was = call
+        val now = a?.call()
+        call = now
+        val rings = now?.state == CallState.RINGING
+        if (rings && was?.state != CallState.RINGING) ring(context, visible)
+        if (!rings && was?.state == CallState.RINGING) quiet(context)
+        runCatching { a?.callVoice() }.onFailure { note = "the call ended: ${it.message ?: it}" }.getOrNull()?.let { voice ->
+            sound?.stop()
+            sound = CallSound(context, voice) { why -> main.post { note = "the call ended: $why"; hangUp() } }.also { it.start() }
+            callHasSound = true
+            // A new call starts open and at the ear, whatever the last one was.
+            callMuted = false
+            callLoud = false
+        }
+        if (now == null && was != null) {
+            sound?.stop()
+            sound = null
+            callHasSound = false
+            CallService.stop(context)
+            // The time counts again from the end of the call.
+            if (!visible) armLock()
+        }
+    }
+
+    /** Before the account goes. One that rings may still be answered on another device. */
+    private fun callEnd() {
+        if (call != null && call?.state != CallState.RINGING) account?.hangUp()
     }
 
     /** Announced and looking only while the app can answer: in front, or staying connected. */
@@ -334,7 +412,7 @@ class Model(private val context: Context) : Listener {
         }
     }.let {}
 
-    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync() }.let {}
+    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync(); callSync() }.let {}
 
     /** PLAN Q4: when the reminders come due, kept plain like the lock time, so a
      *  locked app can ring each in turn. Times only: never which chat or what. */
@@ -388,6 +466,7 @@ class Model(private val context: Context) : Listener {
         a.setStatusEnabled(statusEnabled)
         a.setNearby(nearbyOn)
         a.setCarry(carryOn)
+        a.setCalls(callsOn)
         nearbySync()
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
@@ -449,8 +528,10 @@ class Model(private val context: Context) : Listener {
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
         nearbyEnd()
+        callEnd()
         account?.destroy()
         account = null
+        callSync()
         dropThreadDraft()
         screen = Screen.Start
         notice = null
@@ -470,11 +551,13 @@ class Model(private val context: Context) : Listener {
     }
 
     /** After the user changed something: the engine only reports the relay's changes. */
-    fun changed() { version++; armReminder() }
+    fun changed() { version++; armReminder(); callSync() }
 
     /** [lockMinutes] without a touch lock it, on screen or in the background (ADR-011, ADR-021),
      *  unless it is in the background and the user asked to stay connected (ADR-012). */
     fun lockIfIdle() {
+        // Whoever talks is there, without a touch (ADR-098).
+        if (call?.state == CallState.TALKING) lastInput = SystemClock.elapsedRealtime()
         if (account != null && (visible || !stay) && SystemClock.elapsedRealtime() - lastInput >= lockMinutes * 60_000L) lock()
     }
 
@@ -486,8 +569,11 @@ class Model(private val context: Context) : Listener {
         resume.delete()
         eraseBackups()
         nearbyEnd()
+        callEnd()
         account?.destroy()
         account = null
+        callSync()
+        callChannel(context, false)
         dropThreadDraft()
         // A pending share or one still importing must not outlive the account
         // (audit 2026-12-07, finding 8).
@@ -516,6 +602,7 @@ class Model(private val context: Context) : Listener {
         statusEnabled = false
         nearbyOn = false
         carryOn = false
+        callsOn = false
         aiContactsOn = false
         aiForm = false
         picking = null

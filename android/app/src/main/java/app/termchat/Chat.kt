@@ -807,6 +807,10 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             else if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }
         }
+        if (c.calls && m.call == null) {
+            val mic = withMic(m)
+            Flat("Call") { mic { m.startCall(c.index, c.fingerprint) } }
+        }
         Box {
             IconTap("menu", "Chat menu") { menu = true }
             DropdownMenu(menu, { menu = false }) {

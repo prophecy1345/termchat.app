@@ -7314,6 +7314,7 @@ version = "0.95.1"
 dependencies = [
  "termchat-core",
  "termchat-engine",
+ "termchat-voice",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
