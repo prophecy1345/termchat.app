@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.geometry.Offset
@@ -738,21 +739,31 @@ internal fun Sprite(r: Int, size: Dp) {
     }
 }
 
-/** The switches both the chat menu and a long press in the list offer. */
+/** The menu stays open: each tap picks the next span (owner, 2026-11-23). */
 @Composable
-internal fun ContactToggles(m: Model, c: ContactView, item: @Composable (String, () -> Unit) -> Unit) {
+internal fun MuteItem(m: Model, c: ContactView) {
     val a = m.account ?: return
-    // The menu stays open: each tap picks the next span (owner, 2026-11-23).
     KeepOpen("Mute: ${c.mute}") { runCatching { a.nextMute(c.index) }; m.changed() }
+}
+
+/** What both the chat menu and a long press in the list offer. */
+@Composable
+internal fun ContactItems(m: Model, c: ContactView, item: @Composable (String, () -> Unit) -> Unit) {
+    val a = m.account ?: return
     item("Icon") { m.picking = Place.Chat(c.index) }
     item(if (c.pinned) "Unpin" else "Pin") { runCatching { a.setPinned(c.index, !c.pinned) }; m.changed() }
     item(if (c.archived) "Unarchive" else "Archive") { runCatching { a.setArchived(c.index, !c.archived) }; m.changed() }
-    item(if (c.blocked) "Unblock" else "Block") { runCatching { a.setBlocked(c.index, !c.blocked) }; m.changed() }
     if (m.statusEnabled) {
         item("Notify during do not disturb: ${if (c.dndNotify) "on" else "off"}") {
             runCatching { a.setDndNotify(c.index, !c.dndNotify) }; m.changed()
         }
     }
+}
+
+@Composable
+internal fun BlockItem(m: Model, c: ContactView, item: @Composable (String, () -> Unit) -> Unit) {
+    val a = m.account ?: return
+    item(if (c.blocked) "Unblock" else "Block") { runCatching { a.setBlocked(c.index, !c.blocked) }; m.changed() }
 }
 
 /** ADR-046: all Notes needs, in its menu and on a long press in the list. */
@@ -822,23 +833,36 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
                 if (c.notes) NotesMenu(m, c, item, ask) else if (c.ai) AiMenu(m, c, item, ask) else {
+                    // One section open at a time; none when the menu opens again.
+                    var open by remember { mutableStateOf("") }
+                    val section = @Composable { label: String, color: Color, items: @Composable () -> Unit ->
+                        MenuSection(label, open == label, { open = if (open == label) "" else label }, color, items)
+                    }
                     item("Search") { ask("search") }
                     if (!c.request && !c.left && !c.blocked) item("Send once") { ask("once") }
-                    item("Export") { ask("export") }
-                    // ADR-097, rule 18: only with the setting on.
-                    if (c.carry) {
-                        item("Save messages to a file") { ask("carry-save") }
-                        item("Open a file with messages") { ask("carry-open") }
-                    }
-                    item("Clear history") { ask("clear") }
-                    if (!c.request) item("Introduce") { ask("introduce") }
+                    MuteItem(m, c)
                     item("Safety number") { ask("verify") }
-                    item("Rename") { ask("rename") }
-                    item("Disappearing: ${span(c.expiresIn)}") { runCatching { a.nextTimer(c.index) }; m.changed() }
-                    item("No history: ${if (c.noHistory) "on" else "off"}") { runCatching { a.setNoHistory(c.index, !c.noHistory) }; m.changed() }
-                    ContactToggles(m, c, item)
-                    item("Report to the relay operator") { ask("report") }
-                    item("Delete") { ask("delete") }
+                    section("History", Tc.text) {
+                        item("Disappearing: ${span(c.expiresIn)}") { runCatching { a.nextTimer(c.index) }; m.changed() }
+                        item("No history: ${if (c.noHistory) "on" else "off"}") { runCatching { a.setNoHistory(c.index, !c.noHistory) }; m.changed() }
+                        item("Export") { ask("export") }
+                        // ADR-097, rule 18: only with the setting on.
+                        if (c.carry) {
+                            item("Save messages to a file") { ask("carry-save") }
+                            item("Open a file with messages") { ask("carry-open") }
+                        }
+                        item("Clear history") { ask("clear") }
+                    }
+                    section("Contact", Tc.text) {
+                        item("Rename") { ask("rename") }
+                        ContactItems(m, c, item)
+                        if (!c.request) item("Introduce") { ask("introduce") }
+                    }
+                    section("Block or delete", Tc.danger) {
+                        BlockItem(m, c, item)
+                        item("Report to the relay operator") { ask("report") }
+                        item("Delete") { ask("delete") }
+                    }
                 }
             }
         }

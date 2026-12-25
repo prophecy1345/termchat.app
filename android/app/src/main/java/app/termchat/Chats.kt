@@ -124,7 +124,9 @@ fun Chats(m: Model) {
                             else if (c.ai) AiMenu(m, c, item) { m.screen = Screen.Chat(c.index, it) }
                             else {
                                 item("Rename") { dialog = c to "rename" }
-                                ContactToggles(m, c, item)
+                                MuteItem(m, c)
+                                ContactItems(m, c, item)
+                                BlockItem(m, c, item)
                                 item("Delete") { dialog = c to "delete" }
                             }
                         }

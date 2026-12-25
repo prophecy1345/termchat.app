@@ -14,7 +14,7 @@ English version: [desktop.md](desktop.md).
 ## Окно
 
 - **Слева:** архивные чаты, контакты и группы, каждый раздел под своим заголовком, который сворачивается щелчком (**+** рядом с Groups создаёт группу), под ними **Add**, **Invite**, **Settings** и **Lock**.
-- **Справа:** чат. В меню ⋮ сверху — **Search**, **Search all chats**, **Safety number**, **Rename**, **Icon**, **No history**, **Block**, **Report** и **Delete** (у запроса — **Reject request**).
+- **Справа:** чат. В меню ⋮ сверху — **Search**, **Search all chats**, **Mute**, **Safety number** и три раздела, которые раскрываются щелчком: **History** (**No history**, **Export**, **Clear history**), **Contact** (**Rename**, **Icon**, **Pin**, **Archive**, **Introduce**) и **Block or delete** (**Block**, **Report**, **Delete**; у запроса — **Block or reject** с **Reject request**).
 - **Внизу:** поле ввода, **SEND**, **File** и таймер исчезающих сообщений (**timer off**, затем 5m, 1h, 1d, 1w по каждому щелчку). **Enter** отправляет, **Shift+Enter** начинает новую строку.
 - **Строка состояния:** в сети или подключается, ваш ник, предупреждения.
 - **Клавиши:** **Cmd+K** (Ctrl+K на Linux и Windows) переходит в чат или группу по части названия; **Cmd+F** (Ctrl+F на Linux и Windows) ищет в открытом разговоре или по всем чатам, когда ни один не открыт; **F1** показывает все сочетания.

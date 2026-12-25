@@ -2391,11 +2391,17 @@ impl Chat {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Chat menu");
-                        egui::Popup::menu(&more).show(|ui| {
+                        // A press on a section leaves it open.
+                        let menu = egui::Popup::menu(&more)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        let shown = menu.show(|ui| {
                             let carry = self.engine.carry_with(&c.key);
                             next =
                                 chat_menu(ui, p, c, request, (self.engine.status_enabled(), carry))
                         });
+                        if shown.is_none() {
+                            ui.data_mut(|d| d.remove_temp::<&str>(open_section()));
+                        }
                         if self.engine.calls_with(&c.key) && self.engine.call().is_none() {
                             call = ui.button("Call").raised().clicked();
                         }
@@ -3182,7 +3188,41 @@ fn menu_heading(ui: &mut egui::Ui, p: &Pal, title: &str, first: bool) {
     ui.label(caps(title, p.dim));
 }
 
-/// The menu of the open chat, in sections; what would lose something last, in red.
+/// Which section of the contact's menu is open; one at a time.
+fn open_section() -> egui::Id {
+    egui::Id::unique("chat menu section")
+}
+
+/// A heading in a menu that unfolds its items, and folds the others'.
+fn menu_section(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    title: &'static str,
+    colour: Color32,
+    items: impl FnOnce(&mut egui::Ui),
+) {
+    let open = ui.data(|d| d.get_temp::<&str>(open_section())) == Some(title);
+    let icon = if open { Icon::Unfolded } else { Icon::Folded };
+    let head = sprites::lead(ui, icon, 1.0, p.dim, |ui| {
+        ui.button(RichText::new(title).color(colour)).raised()
+    });
+    head.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+    if head.clicked() {
+        ui.data_mut(|d| {
+            d.remove_temp::<&str>(open_section());
+            if !open {
+                d.insert_temp(open_section(), title);
+            }
+        });
+        ui.ctx().request_repaint();
+    }
+    if open {
+        ui.indent(title, items);
+    }
+}
+
+/// The menu of the open chat. A contact's is folded into sections; what would
+/// lose something is in red.
 fn chat_menu(
     ui: &mut egui::Ui,
     p: &Pal,
@@ -3190,12 +3230,8 @@ fn chat_menu(
     request: bool,
     (status_on, carry): (bool, bool),
 ) -> Option<Menu> {
-    let verified = if c.verified {
-        "verified"
-    } else {
-        "not verified"
-    };
     let red = |s: &str| RichText::new(s).color(p.danger);
+    let text = |s: &str| RichText::new(s);
     ui.set_min_width(180.0);
     let mut next = None;
     let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
@@ -3203,91 +3239,91 @@ fn chat_menu(
             next = Some(m);
         }
     };
-    menu_heading(ui, p, "CHAT", true);
-    pick(ui, RichText::new("Search"), Menu::Search);
-    pick(ui, RichText::new("Search all chats"), Menu::SearchAll);
-    pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
-    // ADR-097, rule 18: only with the setting on.
-    if carry {
-        let error = String::new;
-        let save = Dialog::CarrySave { error: error() };
-        pick(
-            ui,
-            RichText::new("Save messages to a file"),
-            Menu::Open(save),
-        );
-        let open = Dialog::CarryOpen { error: error() };
-        pick(
-            ui,
-            RichText::new("Open a file with messages"),
-            Menu::Open(open),
-        );
-    }
+    let mute = format!(
+        "Mute: {}",
+        termchat_engine::engine::mute_label(c.muted_until)
+    );
+    let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
     // ADR-046: Notes is no one to mute, name, pin, verify, block or delete.
-    if c.notes {
-        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
+    if c.notes || c.ai {
+        menu_heading(ui, p, "CHAT", true);
+        pick(ui, text("Search"), Menu::Search);
+        pick(ui, text("Search all chats"), Menu::SearchAll);
+        pick(ui, text("Export"), Menu::Open(Dialog::Export));
+        if c.ai {
+            menu_heading(ui, p, "AI", false);
+            pick(ui, text(&mute), Menu::Mute);
+            pick(ui, text("Rename"), Menu::Open(rename));
+        }
+        pick(ui, text("Icon"), Menu::Open(Dialog::Icon));
+        if c.ai {
+            pick(ui, text("AI settings"), Menu::Open(Dialog::Settings(4)));
+            ui.separator();
+        }
         pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
-    } else if c.ai {
-        menu_heading(ui, p, "AI", false);
-        let mute = termchat_engine::engine::mute_label(c.muted_until);
-        pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
-        let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
-        pick(ui, RichText::new("Rename"), Menu::Open(rename));
-        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
-        pick(
-            ui,
-            RichText::new("AI settings"),
-            Menu::Open(Dialog::Settings(4)),
-        );
-        ui.separator();
-        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
-        pick(ui, red("Delete"), Menu::Open(Dialog::Delete));
+        if c.ai {
+            pick(ui, red("Delete"), Menu::Open(Dialog::Delete));
+        }
     } else {
-        let history = if c.no_history {
-            "Keep history"
+        pick(ui, text("Search"), Menu::Search);
+        pick(ui, text("Search all chats"), Menu::SearchAll);
+        pick(ui, text(&mute), Menu::Mute);
+        let verified = if c.verified {
+            "verified"
         } else {
-            "No history"
+            "not verified"
         };
-        pick(ui, RichText::new(history), Menu::NoHistory);
-        menu_heading(ui, p, "CONTACT", false);
-        let mute = termchat_engine::engine::mute_label(c.muted_until);
-        pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
-        pick(
-            ui,
-            RichText::new(if c.pinned { "Unpin" } else { "Pin" }),
-            Menu::Pin,
-        );
-        let archive = if c.archived { "Unarchive" } else { "Archive" };
-        pick(ui, RichText::new(archive), Menu::Archive);
-        if status_on {
-            let notify = if c.dnd_notify {
-                "Notify during do not disturb: on"
-            } else {
-                "Notify during do not disturb: off"
-            };
-            pick(ui, RichText::new(notify), Menu::DndNotify);
-        }
-        let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
-        pick(ui, RichText::new("Rename"), Menu::Open(rename));
-        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
-        if !request {
-            pick(
-                ui,
-                RichText::new("Introduce"),
-                Menu::Open(Dialog::Introduce),
-            );
-        }
         let safety = format!("Safety number ({verified})");
-        pick(ui, RichText::new(safety), Menu::Open(Dialog::Verify));
+        pick(ui, text(&safety), Menu::Open(Dialog::Verify));
         ui.separator();
-        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
-        let block = if c.blocked { "Unblock" } else { "Block" };
-        pick(ui, red(block), Menu::Block);
-        pick(ui, red("Report"), Menu::Report);
+        menu_section(ui, p, "History", p.text, |ui| {
+            let history = if c.no_history {
+                "Keep history"
+            } else {
+                "No history"
+            };
+            pick(ui, text(history), Menu::NoHistory);
+            pick(ui, text("Export"), Menu::Open(Dialog::Export));
+            // ADR-097, rule 18: only with the setting on.
+            if carry {
+                let error = String::new;
+                let save = Dialog::CarrySave { error: error() };
+                pick(ui, text("Save messages to a file"), Menu::Open(save));
+                let open = Dialog::CarryOpen { error: error() };
+                pick(ui, text("Open a file with messages"), Menu::Open(open));
+            }
+            pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+        });
+        menu_section(ui, p, "Contact", p.text, |ui| {
+            pick(ui, text("Rename"), Menu::Open(rename));
+            pick(ui, text("Icon"), Menu::Open(Dialog::Icon));
+            pick(ui, text(if c.pinned { "Unpin" } else { "Pin" }), Menu::Pin);
+            let archive = if c.archived { "Unarchive" } else { "Archive" };
+            pick(ui, text(archive), Menu::Archive);
+            if status_on {
+                let on = if c.dnd_notify { "on" } else { "off" };
+                let notify = format!("Notify during do not disturb: {on}");
+                pick(ui, text(&notify), Menu::DndNotify);
+            }
+            if !request {
+                pick(ui, text("Introduce"), Menu::Open(Dialog::Introduce));
+            }
+        });
         let delete = if request { "Reject request" } else { "Delete" };
-        pick(ui, red(delete), Menu::Open(Dialog::Delete));
+        let title = if request {
+            "Block or reject"
+        } else {
+            "Block or delete"
+        };
+        menu_section(ui, p, title, p.danger, |ui| {
+            let block = if c.blocked { "Unblock" } else { "Block" };
+            pick(ui, red(block), Menu::Block);
+            pick(ui, red("Report"), Menu::Report);
+            pick(ui, red(delete), Menu::Open(Dialog::Delete));
+        });
     }
-    if next.is_some() {
+    // Each press of Mute takes the next span.
+    if next.as_ref().is_some_and(|m| !matches!(m, Menu::Mute)) {
         ui.close();
     }
     next
@@ -4676,6 +4712,59 @@ pub(crate) mod tests {
         assert!(!shown(&mut e[1]).contains("is calling"));
         assert!(e[1].call_rang.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A contact's menu: the sections start folded, and a press opens one and
+    /// folds the other. The items inside work.
+    #[test]
+    fn the_contact_menu_folds() {
+        let ctx = egui::Context::default();
+        let pal = Pal::named("termchat");
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        let c = Contact::default();
+        let frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut next = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                next = chat_menu(ui, &pal, &c, false, (false, false));
+            });
+            out.textures_delta.clear();
+            (out, next)
+        };
+        let press = |label: &str| {
+            let (out, _) = frame(vec![]);
+            let at = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            });
+            let pos = at.unwrap() + egui::vec2(3.0, 4.0);
+            let mut next = None;
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                next = frame(vec![egui::Event::PointerMoved(pos), button]).1;
+            }
+            (texts(&frame(vec![]).0), next)
+        };
+        let (shown, next) = press("Mute: off");
+        assert!(matches!(next, Some(Menu::Mute)));
+        assert!(shown.contains("Safety number (not verified)"), "{shown}");
+        assert!(!shown.contains("Export") && !shown.contains("Report"));
+        let (shown, _) = press("History");
+        assert!(shown.contains("Export") && !shown.contains("Rename"));
+        let (shown, _) = press("Block or delete");
+        assert!(shown.contains("Report") && !shown.contains("Export"));
+        assert!(matches!(press("Block").1, Some(Menu::Block)));
+        let (shown, _) = press("Block or delete");
+        assert!(!shown.contains("Report"), "{shown}");
     }
 
     pub(crate) fn texts(out: &egui::FullOutput) -> String {

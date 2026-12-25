@@ -161,7 +161,7 @@ From 0.97.0, experimental. You record up to five minutes and send it to a contac
 ## Disappearing messages and no history
 
 - **Disappearing messages** (**Ctrl+T** in the terminal, the timer button next to the field in the apps): off → 5 minutes → 1 hour → 1 day → 1 week. It applies to what you send from then on, and the message disappears on both sides when its time is up. The chat title shows `⏱`.
-- **No history** (**Ctrl+E** in the terminal, ⋮ → **No history** in the apps): this chat's history is never written to disk. It is gone when you lock or quit. A large document still passes through the encrypted spool folder while it arrives, and is cleared from it at the next start.
+- **No history** (**Ctrl+E** in the terminal, ⋮ → **History** → **No history** in the apps): this chat's history is never written to disk. It is gone when you lock or quit. A large document still passes through the encrypted spool folder while it arrives, and is cleared from it at the next start.
 
 ## Send once
 
@@ -175,7 +175,7 @@ Show once is a courtesy, not a lock: whoever opens it can read it aloud, photogr
 
 ## Pin and archive chats
 
-Archived chats sit above the others, under their own heading; pin a chat to keep it at the top of your contacts. In the desktop app and on Android the Archived, Contacts and Groups headings fold: click or tap one to hide or show its chats. An archived chat still receives messages and counts them as unread; mute it as well to keep it quiet. In the terminal: **Ctrl+P**, then **i** pin or **z** archive, or right-click the contact; in the desktop app and on Android, the chat menu → **Pin** or **Archive**. Groups keep their own place below the chats.
+Archived chats sit above the others, under their own heading; pin a chat to keep it at the top of your contacts. In the desktop app and on Android the Archived, Contacts and Groups headings fold: click or tap one to hide or show its chats. An archived chat still receives messages and counts them as unread; mute it as well to keep it quiet. In the terminal: **Ctrl+P**, then **i** pin or **z** archive, or right-click the contact; in the desktop app and on Android, the chat menu → **Contact** → **Pin** or **Archive**. Groups keep their own place below the chats.
 
 ## Your status
 
@@ -187,7 +187,7 @@ A status is a short line of text (up to 80 characters) and, if you want, **do no
 
 Pick an end of 1 hour, 8 hours, 1 day or 1 week, or no end; after the end the status clears by itself on both sides. It goes only to contacts who know your main identity, one-to-one inside the end-to-end encryption: never to groups, Notes, AI contacts or incognito contacts. It is not instant: it rides just before the next thing you send a contact, or goes by itself within about a minute.
 
-Your own **do not disturb** silences everything: no sound, notification or toast from any chat or group, mentions too. Unread counts still grow, a new contact request still alerts, and your own mark stays visible to you. For the few people who may always reach you, the contact's menu has **Notify during do not disturb**: a mark only your own device keeps, never sent anywhere, covering their direct messages.
+Your own **do not disturb** silences everything: no sound, notification or toast from any chat or group, mentions too. Unread counts still grow, a new contact request still alerts, and your own mark stays visible to you. For the few people who may always reach you, the contact's menu has **Notify during do not disturb** under **Contact**: a mark only your own device keeps, never sent anywhere, covering their direct messages.
 
 ## Mute a chat or group
 
@@ -216,14 +216,14 @@ In the terminal sidebar, use **Up/Down** to highlight a channel, **Enter** to op
 Save a chat or group as a plain text file: each message with its time in UTC and who wrote it, documents as their names. **The file is not encrypted.** Anyone who can read it reads the chat, disappearing messages included, so keep it somewhere safe and delete it when you are done.
 
 - **Terminal:** **Ctrl+P**, then **e**, and the folder (`~/Downloads` by default).
-- **Desktop:** ⋮ → **Export** in a chat, or **Export** in a group, then the folder.
-- **Android:** ⋮ → **Export**, then where to save it.
+- **Desktop:** ⋮ → **History** → **Export** in a chat, or **Export** in a group, then the folder.
+- **Android:** ⋮ → **History** → **Export** in a chat, or **Export** in a group, then where to save it.
 
 An existing file is never overwritten.
 
 ## Clear a chat's history
 
-Delete every message of a chat or group on this device: **Ctrl+P**, then **w** in the terminal; ⋮ → **Clear history** in a chat or **Clear history** in a group in the desktop app; ⋮ → **Clear history** on Android. The others, and your other devices, keep theirs; what is still on its way (a message not sent yet, a document still arriving) stays. The cleared messages are wiped from the state file. This cannot be undone.
+Delete every message of a chat or group on this device: **Ctrl+P**, then **w** in the terminal; ⋮ → **History** → **Clear history** in a chat or ⋮ → **Clear history** in a group in the desktop app and on Android. The others, and your other devices, keep theirs; what is still on its way (a message not sent yet, a document still arriving) stays. The cleared messages are wiped from the state file. This cannot be undone.
 
 To delete only some messages on this device, pick them: in the terminal **Shift+↑**, move with **↑/↓**, **Space** marks a message, **x** deletes the marked ones (or the picked one) after **y**; in the desktop app right-click a message → **Select**, click the others, then **Delete here**; on Android long-press a message → **Select**, tap the others, then **Delete here**. The same rules hold: the others and your other devices keep them, and what is still on its way stays.
 

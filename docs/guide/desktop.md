@@ -14,7 +14,7 @@ The terminal client and the desktop app open the same account (`~/.termchat`), b
 ## The window
 
 - **Left:** archived chats, your contacts and your groups, each under a heading that folds on a click (**+** beside Groups makes a new one), with **Add**, **Invite**, **Settings** and **Lock** below.
-- **Right:** the chat. ⋮ at the top holds **Search**, **Search all chats**, **Safety number**, **Rename**, **Icon**, **No history**, **Block**, **Report** and **Delete** (**Reject request** for a request).
+- **Right:** the chat. ⋮ at the top holds **Search**, **Search all chats**, **Mute**, **Safety number** and three sections that unfold with a click: **History** (**No history**, **Export**, **Clear history**), **Contact** (**Rename**, **Icon**, **Pin**, **Archive**, **Introduce**) and **Block or delete** (**Block**, **Report**, **Delete**; for a request **Block or reject**, with **Reject request**).
 - **Bottom:** the field, **SEND**, **File** and the disappearing-messages timer (**timer off**, then 5m, 1h, 1d, 1w with each click). **Enter** sends, **Shift+Enter** starts a new line.
 - **Status bar:** online or connecting, your nickname, warnings.
 - **Keys:** **Cmd+K** (Ctrl+K on Linux and Windows) goes to a chat or group by part of its name; **Cmd+F** (Ctrl+F on Linux and Windows) searches the open conversation, or all chats when none is open; **F1** lists all the shortcuts.

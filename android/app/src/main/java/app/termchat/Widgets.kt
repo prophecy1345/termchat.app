@@ -40,12 +40,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import app.termchat.engine.icons
 import app.termchat.engine.PinView
 import app.termchat.engine.MarkdownBlock
@@ -435,6 +437,18 @@ internal fun MenuItem(label: String, dot: Boolean = false, go: () -> Unit) {
         { Text(label, style = Tc.mono) }, go,
         trailingIcon = if (dot) ({ PixelIcon("dot", Tc.lime, 12.dp) }) else null,
     )
+}
+
+/** A heading in a menu that unfolds its [items]; the menu stays open. */
+@Composable
+internal fun MenuSection(label: String, open: Boolean, flip: () -> Unit, color: Color = Tc.text, items: @Composable () -> Unit) {
+    DropdownMenuItem(
+        { Text(label, style = Tc.mono.copy(color = color)) }, flip,
+        // As wide as the longest item, so that the menu does not jump.
+        Modifier.widthIn(min = 290.dp).semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
+        trailingIcon = { PixelIcon(if (open) "unfolded" else "folded", Tc.dim, 10.dp) },
+    )
+    if (open) Column(Modifier.padding(start = 16.dp)) { items() }
 }
 
 /** A chat's timer: "off", or as the engine writes it. */

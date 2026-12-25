@@ -47,7 +47,7 @@ If both of you add each other's invites, neither is a request.
 
 When two of your contacts should meet, introduce them instead of copying an invite around.
 
-- **Start:** in the chat with Bob, **Introduce** (desktop and Android: the chat menu; terminal: **Ctrl+P**, then **o**) and pick Carol.
+- **Start:** in the chat with Bob, **Introduce** (desktop and Android: the chat menu, **Contact**; terminal: **Ctrl+P**, then **o**) and pick Carol.
 - **Carol is asked first.** Her chat with you shows "wants to introduce you to Bob·12345": **Allow**, **Allow incognito** (Bob meets a new identity of hers, not her main one) or **Decline**. She sees Bob's nickname and fingerprint; Bob hears nothing unless she allows it.
 - **Then Bob decides.** His chat with you shows "introduces Carol·67890": **Add** or **Ignore**. Add opens the new chat; Carol's app accepts him by itself, since she already said yes.
 - In the terminal the answers are in the chat menu too: **Ctrl+P**, then **a** (allow or add), **c** (allow incognito), **n** (decline or ignore).
