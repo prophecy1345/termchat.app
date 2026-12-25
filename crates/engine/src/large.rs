@@ -521,6 +521,7 @@ impl Engine {
                         size,
                         done: 0,
                         picture: false,
+                        voice: Default::default(),
                         data: None,
                         large: Some(Large::default()),
                         carry: None,
@@ -817,7 +818,7 @@ impl Engine {
         Ok(())
     }
 
-    fn received_file(&self, i: usize, m: usize) -> Option<&FileMsg> {
+    pub(super) fn received_file(&self, i: usize, m: usize) -> Option<&FileMsg> {
         let msg = self.data.contacts.get(i)?.messages.get(m)?;
         msg.file.as_ref().filter(|f| !msg.mine && f.complete())
     }
@@ -911,6 +912,7 @@ mod tests {
                 size: 2 << 20,
                 done,
                 picture: false,
+                voice: Default::default(),
                 data: None,
                 large: Some(Large {
                     held,

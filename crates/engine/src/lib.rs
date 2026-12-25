@@ -24,6 +24,7 @@ pub mod settings;
 pub mod ssh;
 pub mod themes;
 mod voice;
+pub mod voice_file;
 
 pub use engine::{
     DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked, clean,

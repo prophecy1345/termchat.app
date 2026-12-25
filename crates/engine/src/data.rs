@@ -2250,6 +2250,26 @@ impl Drop for FileMsg {
     }
 }
 
+/// ADR-099: what became of a received voice message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceMark {
+    /// Not one; or one in the state file that nobody played, which its bytes
+    /// tell.
+    #[default]
+    No,
+    /// One in the spool, where its bytes are not at hand.
+    New,
+    Heard,
+    /// Heard, and its sound made room for a newer document.
+    Gone,
+}
+
+impl VoiceMark {
+    fn is_no(&self) -> bool {
+        *self == Self::No
+    }
+}
+
 /// A document in a chat (ADR-017).
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct FileMsg {
@@ -2268,6 +2288,8 @@ pub struct FileMsg {
     /// ADR-044: received, and it starts with an image signature.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picture: bool,
+    #[serde(default, skip_serializing_if = "VoiceMark::is_no")]
+    pub voice: VoiceMark,
     /// ADR-097 amendment 2: ours, for a contact it can reach in a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<CarryDoc>,
@@ -2352,6 +2374,7 @@ impl FileMsg {
             size,
             done: 0,
             picture: false,
+            voice: Default::default(),
             data,
             large,
             carry: None,
@@ -2396,6 +2419,18 @@ impl FileMsg {
         image && self.complete() && self.held()
     }
 
+    /// ADR-099: the packets of a received voice message that can be played
+    /// now: whole and held. Checked as for `viewable`.
+    pub fn playable(&self) -> Option<usize> {
+        let size = self.size as usize;
+        let packets = match &self.data {
+            Some(bytes) => crate::voice_file::packets(bytes, size),
+            None if self.voice == VoiceMark::No => None,
+            None => crate::voice_file::packets_in(size),
+        };
+        packets.filter(|_| self.complete() && self.held())
+    }
+
     /// ADR-043: an offer the receiver has not answered yet.
     pub fn offered(&self) -> bool {
         self.large.as_ref().is_some_and(|l| !l.wanted && !l.stopped)
@@ -2410,6 +2445,9 @@ impl FileMsg {
                 format!("{} · {size} · not taken", self.name)
             }
             Some(_) if self.offered() => format!("{} · {size} · offered", self.name),
+            _ if self.voice == VoiceMark::Gone => {
+                format!("{} · {size} · no longer here", self.name)
+            }
             _ if self.complete() => format!("{} · {size}", self.name),
             _ => format!("{} · {size} · {}/{total}", self.name, self.done),
         }
@@ -2680,7 +2718,7 @@ impl Data {
     /// One received chunk for contact `i` (ADR-017): in order, one file per
     /// contact at a time. `true` once the file is whole.
     pub fn take_chunk(&mut self, i: usize, chunk: Body, at: u64) -> bool {
-        let unsaved = self.unsaved();
+        let unsaved = self.make_room(&chunk);
         match self.contacts.get_mut(i) {
             Some(c) => take_into(
                 &mut c.messages,
@@ -2704,7 +2742,7 @@ impl Data {
         chunk: Body,
         at: u64,
     ) -> bool {
-        let unsaved = self.unsaved();
+        let unsaved = self.make_room(&chunk);
         match self.groups.get_mut(g) {
             Some(group) => take_into(
                 &mut group.messages,
@@ -2716,6 +2754,65 @@ impl Data {
             ),
             None => false,
         }
+    }
+
+    /// ADR-099: before `chunk` is dropped for want of room, the oldest voice
+    /// messages already heard lose their sound, if that is enough. Returns
+    /// the bytes held then.
+    fn make_room(&mut self, chunk: &Body) -> usize {
+        let mut unsaved = self.unsaved();
+        let Body::File {
+            id,
+            size,
+            index,
+            data,
+            ..
+        } = chunk
+        else {
+            return unsaved;
+        };
+        let chats = self.contacts.iter().flat_map(|c| &c.messages);
+        let groups = self.groups.iter().flat_map(|g| &g.messages);
+        let mut files = (chats.chain(groups))
+            .filter(|m| !m.mine)
+            .filter_map(|m| m.file.as_ref())
+            .filter(|f| f.id == *id);
+        // The rest of a document dropped before still comes, and is ignored.
+        let need = match index {
+            0 if files.next().is_none() => *size as usize,
+            1.. if files.any(|f| f.data.is_some() && !f.complete()) => data.len(),
+            _ => 0,
+        };
+        if unsaved + need <= MAX_UNSAVED {
+            return unsaved;
+        }
+        let chats = self.contacts.iter_mut().flat_map(|c| &mut c.messages);
+        let groups = self.groups.iter_mut().flat_map(|g| &mut g.messages);
+        let sound = |m: &Msg| {
+            let f = m.file.as_ref().filter(|f| f.voice == VoiceMark::Heard)?;
+            Some(f.data.as_ref()?.len())
+        };
+        let mut heard: Vec<_> = (chats.chain(groups))
+            .filter_map(|m| Some((sound(m)?, m)))
+            .collect();
+        let most: usize = heard.iter().map(|(len, _)| len).sum();
+        if unsaved + need > MAX_UNSAVED + most {
+            return unsaved;
+        }
+        heard.sort_by_key(|(_, m)| m.at);
+        for (len, m) in heard {
+            if unsaved + need <= MAX_UNSAVED {
+                break;
+            }
+            unsaved -= len;
+            // As for a discarded one: nothing is left to write.
+            (m.unfetched, m.kept) = (false, false);
+            if let Some(f) = &mut m.file {
+                f.data.zeroize();
+                (f.data, f.voice) = (None, VoiceMark::Gone);
+            }
+        }
+        unsaved
     }
 
     /// Bytes of received files not saved or discarded yet, chats and groups.
@@ -2850,6 +2947,7 @@ fn take_into(
         data: Some(data),
         large: None,
         picture: false,
+        voice: Default::default(),
         carry: None,
     };
     let whole = file.complete();
@@ -4687,6 +4785,7 @@ mod tests {
             size: bytes.len() as u32,
             done: 0,
             picture: false,
+            voice: Default::default(),
             data: Some(bytes),
             large: None,
             carry: None,
@@ -4840,6 +4939,79 @@ mod tests {
             data.contacts[0].messages.last().unwrap().status,
             Status::Received
         );
+    }
+
+    /// ADR-099, section 4.
+    #[test]
+    fn the_oldest_heard_voice_makes_room() {
+        let voice = crate::voice_file::pack(&[[7; 180]; 5_000]).unwrap();
+        let file = |id: u32, bytes: &[u8]| {
+            let mut f = outgoing(bytes.to_vec());
+            f.id = id;
+            chunks(f)
+        };
+        let mut data = one_contact();
+        data.groups.push(Group::default());
+        // Nine of five minutes fit, and little more; the third is the oldest.
+        for id in 0..9 {
+            let at = if id == 2 { 1 } else { 10 + u64::from(id) };
+            for c in file(id, &voice) {
+                match id {
+                    2 => data.take_group_chunk(0, [9; 32], None, c, at),
+                    _ => data.take_chunk(0, c, at),
+                };
+            }
+        }
+        let state = |data: &Data, id: u32| {
+            let all = data.contacts[0].messages.iter();
+            let mut all = all.chain(&data.groups[0].messages);
+            let f = all.find_map(|m| m.file.as_ref().filter(|f| f.id == id));
+            let f = f.unwrap();
+            (f.voice, f.playable(), f.label().contains("no longer here"))
+        };
+        let there = |mark| (mark, Some(5_000), false);
+        // None heard: the new one does not come in, as for any document.
+        assert!(!data.take_chunk(0, file(20, &voice)[0].clone(), 50));
+        let note = |data: &Data| data.contacts[0].messages.last().unwrap().text.clone();
+        assert!(note(&data).contains("too many unsaved files"));
+
+        let hear = |data: &mut Data, id: u32| {
+            let all = data.contacts[0].messages.iter_mut();
+            let all = all.chain(&mut data.groups[0].messages);
+            for f in all.filter_map(|m| m.file.as_mut()).filter(|f| f.id == id) {
+                f.voice = VoiceMark::Heard;
+            }
+        };
+        hear(&mut data, 1);
+        hear(&mut data, 2);
+        for c in file(21, &voice) {
+            data.take_chunk(0, c, 51);
+        }
+        assert_eq!(state(&data, 2), (VoiceMark::Gone, None, true));
+        assert_eq!(state(&data, 1), there(VoiceMark::Heard));
+        assert_eq!(state(&data, 0), there(VoiceMark::No));
+        assert_eq!(state(&data, 21), there(VoiceMark::No));
+        // The one left is not enough for a larger document: nothing goes.
+        let large = vec![0; termchat_proto::MAX_FILE_BYTES as usize];
+        for c in file(22, &large) {
+            data.take_chunk(0, c, 52);
+        }
+        assert!(note(&data).contains("too many unsaved files"));
+        assert_eq!(state(&data, 1), there(VoiceMark::Heard));
+        // With no room for one more piece, those of a dropped document and of
+        // one that is here already cost nothing.
+        let left = MAX_UNSAVED - data.unsaved();
+        for c in file(23, &vec![0; left - 100]) {
+            data.take_chunk(0, c, 53);
+        }
+        for id in [22, 1] {
+            for c in file(id, &large) {
+                data.take_chunk(0, c, 54);
+            }
+            assert_eq!(state(&data, 1), there(VoiceMark::Heard), "{id}");
+        }
+        let back: Data = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(state(&back, 2), (VoiceMark::Gone, None, true));
     }
 
     /// Audit 2026-12-24 (before 0.95.0), finding 5.
@@ -5105,6 +5277,7 @@ mod tests {
                 size: 2,
                 done: 1,
                 picture: false,
+                voice: Default::default(),
                 data,
                 large: None,
                 carry: None,

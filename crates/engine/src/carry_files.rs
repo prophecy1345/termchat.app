@@ -190,6 +190,9 @@ impl<R: Read> CarryIn<R> {
                 }
                 if let Some(c) = &mut coming {
                     c.doc.picture = crate::picture::is_image(&first);
+                    if crate::voice_file::packets(&first, c.doc.key.size as usize).is_some() {
+                        c.doc.voice = VoiceMark::New;
+                    }
                     if let Err(e) = c.keep(&keys.seal, 0, &first) {
                         out.notes.push(e);
                         coming = None;
@@ -294,6 +297,7 @@ impl Coming {
                 spool,
                 path: Some(path),
                 picture: false,
+                voice: VoiceMark::No,
             },
         })
     }
@@ -315,6 +319,7 @@ struct Arrived {
     spool: String,
     path: Option<PathBuf>,
     picture: bool,
+    voice: VoiceMark,
 }
 
 impl Drop for Arrived {
@@ -636,6 +641,7 @@ impl Engine {
                 }),
             )?;
             (file.id, file.done, file.picture) = (id, parts, doc.picture);
+            file.voice = doc.voice;
             // Offered, or begun over the relay: the same row goes on.
             let c = &mut self.data.contacts[i];
             let begun = |m: &&mut Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id);

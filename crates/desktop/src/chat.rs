@@ -4740,6 +4740,7 @@ mod tests {
                         id: 0,
                         large: None,
                         picture: false,
+                        voice: Default::default(),
                         carry: None,
                     });
                     m

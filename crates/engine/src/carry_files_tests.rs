@@ -789,3 +789,40 @@ async fn no_more_documents_wait_than_a_file_holds() {
     assert!(e[0].send_file(0, "extra", bytes(1)).is_err());
     erase([&e[0], &e[1]]);
 }
+
+/// ADR-099: a voice message is a document, on this way too.
+#[tokio::test]
+async fn a_voice_message_goes_by_file_and_plays() {
+    let mut e = two("doc-voice");
+    let voice = vec![[5; termchat_core::CALL_VOICE]; 400];
+    let good = voice_file::pack(&voice).unwrap();
+    let mut bad = good.clone();
+    bad[1_000] ^= 1;
+    e[0].send_file(0, voice_file::NAME, good).unwrap();
+    // Only its start and its size look right.
+    e[0].send_file(0, "bad", bad).unwrap();
+    e[0].send_file(0, "voice-message.ogg.txt", bytes(500))
+        .unwrap();
+    let first = file(&mut e[0]);
+    read(&mut e[1], &first);
+    let row = |x: &Engine, name: &str| {
+        let rows = &x.data.contacts[0].messages;
+        let of = |m: &Msg| m.file.as_ref().is_some_and(|f| f.name == name);
+        rows.iter().position(of).unwrap()
+    };
+    let playable = |x: &Engine| files(x).iter().map(|f| f.playable()).collect::<Vec<_>>();
+    assert_eq!(playable(&e[1]), [Some(400), Some(400), None]);
+    let at = row(&e[1], voice_file::NAME);
+    assert_eq!(*e[1].play_voice(0, at).unwrap(), voice);
+    assert_eq!(files(&e[1])[0].voice, VoiceMark::Heard);
+    assert_eq!(*e[1].play_voice(0, at).unwrap(), voice, "again");
+    for name in ["bad", "voice-message.ogg.txt"] {
+        let at = row(&e[1], name);
+        assert!(e[1].play_voice(0, at).is_err(), "{name}");
+    }
+    let mine = row(&e[0], voice_file::NAME);
+    assert!(e[0].play_voice(0, mine).is_err(), "our own");
+    e[1].discard_file(0, at);
+    assert!(e[1].play_voice(0, at).is_err());
+    assert_eq!(playable(&e[1])[0], None);
+}

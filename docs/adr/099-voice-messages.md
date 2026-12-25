@@ -76,6 +76,15 @@ A spoken sample, on a Mac with an M-series processor:
 
 `ffmpeg` decodes the files without a warning, with the right length and loudness, and macOS recognises them. Not measured: phones, other players, how it sounds to a person.
 
+## Built in stage 1
+
+- `crates/engine/src/voice_file.rs` writes the file and reads it. The layout follows entirely from the number of packets, so reading is: take the voice out, build the file again, compare every byte. There is no parser to trick.
+- **Play** is offered by the start and the size of the file, which is cheap. The full comparison comes on the tap, so a damaged file can show **Play** and then refuse.
+- Sound is dropped only if that is enough for the new document. Pieces of a document that was refused earlier cost nothing.
+- Fuzz target `voice_file`, run every night with the others.
+
+Checked: lengths from 60 ms to 5 minutes through `ffmpeg` without a warning, and one through macOS; by carried file and in groups. There is no interface yet.
+
 ## Rejected
 
 - **A message type of its own:** older versions would show "a message could not be decrypted", and every rule for documents would have to be built again. It would gain only a tidier line in the chat.

@@ -1320,6 +1320,7 @@ impl Engine {
                         size,
                         done: total,
                         picture: false,
+                        voice: Default::default(),
                         data: None,
                         large: None,
                         carry: None,

@@ -1737,6 +1737,19 @@ impl Engine {
         Ok(self.group_file_bytes(g, m).ok_or("no image to show")?.1)
     }
 
+    /// `play_voice` for message `m` of group `g` (ADR-099).
+    pub fn play_group_voice(&mut self, g: usize, m: usize) -> Result<VoicePackets, String> {
+        let msg = self.data.groups.get_mut(g);
+        let msg = msg.and_then(|g| g.messages.get_mut(m)).filter(|m| !m.mine);
+        let f = msg.and_then(|m| m.file.as_mut()).ok_or(NO_VOICE)?;
+        f.playable().ok_or(NO_VOICE)?;
+        let voice = f.data.as_deref().and_then(voice_file::open);
+        let voice = voice.ok_or(NO_VOICE)?;
+        f.voice = VoiceMark::Heard;
+        self.persist();
+        Ok(voice)
+    }
+
     /// The newest received document of group `g` that waits to be saved.
     pub fn unsaved_group_file(&self, g: usize) -> Option<usize> {
         let group = self.data.groups.get(g)?;

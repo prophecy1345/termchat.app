@@ -18,7 +18,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio_tungstenite::tungstenite::http::Uri;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status};
+use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status, VoiceMark};
 
 #[path = "device_state.rs"]
 mod device_state;
@@ -89,6 +89,7 @@ mod search;
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
+use crate::voice_file::{self, VoicePackets};
 use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
@@ -133,6 +134,7 @@ pub(crate) const PIN_CLOCK_AHEAD: u64 = 24 * 3600;
 const CONTACT_KEYS: u32 = 2;
 /// ADR-007: what a not-yet-accepted request may leave behind.
 const MAX_HIDDEN: usize = 5;
+const NO_VOICE: &str = "this voice message cannot be played";
 const REQUEST_LINE: &str = "contact request: accept it, or delete to reject";
 const REPORTED: &str =
     "blocked; the report went to the relay, which does not confirm the operator keeps it";
@@ -5198,6 +5200,23 @@ impl Engine {
         Ok(self.document_read(i, m).ok_or("no image to show")?.1)
     }
 
+    /// ADR-099: the sound of received voice message `m` of contact `i`, for
+    /// the codec, on a press of Play and never before. From here on it counts
+    /// as heard.
+    pub fn play_voice(&mut self, i: usize, m: usize) -> Result<VoicePackets, String> {
+        let playable = |f: &FileMsg| f.playable().is_some();
+        if !self.received_file(i, m).is_some_and(playable) {
+            return Err(NO_VOICE.into());
+        }
+        let file = self.document_read(i, m).and_then(|(_, mut d)| d.read());
+        let voice = file.and_then(|f| voice_file::open(&f)).ok_or(NO_VOICE)?;
+        if let Some(f) = &mut self.data.contacts[i].messages[m].file {
+            f.voice = VoiceMark::Heard;
+        }
+        self.persist();
+        Ok(voice)
+    }
+
     /// The newest received file of contact `i` that waits to be saved.
     pub fn unsaved_file(&self, i: usize) -> Option<usize> {
         let c = self.data.contacts.get(i)?;
@@ -6530,6 +6549,33 @@ mod tests {
         }
     }
 
+    /// ADR-099: in a group as in a chat.
+    #[tokio::test]
+    async fn a_voice_message_in_a_group_plays() {
+        let (mut e, dir) = offline("group-voice");
+        let voice = vec![[5; termchat_core::CALL_VOICE]; 20];
+        let bytes = voice_file::pack(&voice).unwrap();
+        e.data.groups.push(data::Group::default());
+        let mut file = FileMsg::new("a.txt", bytes.len() as u32, Some(bytes), None).unwrap();
+        let send = |file: &FileMsg| file.next_chunk(None).unwrap();
+        assert!(e.play_group_voice(0, 0).is_err(), "nothing there");
+        assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));
+        assert_eq!(*e.play_group_voice(0, 0).unwrap(), voice);
+        let mark = |d: &Data| d.groups[0].messages[0].file.as_ref().unwrap().voice;
+        assert_eq!(mark(&e.data), VoiceMark::Heard);
+        // Our own, and one damaged.
+        e.data.groups[0].messages[0].mine = true;
+        assert!(e.play_group_voice(0, 0).is_err());
+        (file.id, file.data.as_mut().unwrap()[200]) = (1, 0);
+        assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));
+        assert!(e.play_group_voice(0, 1).is_err());
+        assert_eq!(
+            e.data.groups[0].messages[1].file.as_ref().unwrap().voice,
+            VoiceMark::No
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Review 2026-12-21c: the user hears that a report did not go out.
     #[tokio::test]
     async fn a_report_without_a_connection_says_so() {
@@ -6907,6 +6953,7 @@ mod tests {
             size: 40_000,
             done: 1,
             picture: false,
+            voice: Default::default(),
             data: Some(vec![1; 16_000]),
             large: None,
             carry: None,
@@ -8515,6 +8562,7 @@ mod tests {
             size: 32_000,
             done: 1,
             picture: false,
+            voice: Default::default(),
             data: Some(vec![0; 16_000]),
             large: None,
             carry: None,
@@ -8559,6 +8607,7 @@ mod tests {
             size: 10,
             done: 0,
             picture: false,
+            voice: Default::default(),
             data: Some(vec![0; 10]),
             large: None,
             carry: None,
