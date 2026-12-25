@@ -25,10 +25,12 @@ below are strict on purpose.
    with `cargo deny` and `cargo vet`.
 8. **No `unwrap()` or `expect()`** in code that handles outside input. Errors go
    through `Result` and `thiserror`.
-9. **Text, documents and voice (ADR-017, ADR-044, ADR-048, ADR-098).**
+9. **Text, documents and voice (ADR-017, ADR-044, ADR-048, ADR-098, ADR-099).**
    Documents travel as opaque bytes. A call's voice is decoded only after the
    answer, only from packets Megolm accepted, only by the Rust codec, and is
-   never recorded. On the desktop and Android a received image may be viewed on
+   never recorded. A voice message is recorded only on an explicit press, and
+   sent only on another. A received one is decoded only on an explicit press, by
+   the same codec, with limits. On the desktop and Android a received image may be viewed on
    an explicit tap, decoded only by the engine's Rust decoder with its limits.
    Text may carry Markdown from the ADR-048 subset, parsed only by the engine.
    No HTML, images by URL, previews, thumbnails, opening of files or

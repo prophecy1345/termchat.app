@@ -1,6 +1,6 @@
 # ADR-099: voice messages
 
-Status: **accepted** 2026-12-25 (owner: all five questions as proposed), being built. Русская версия: [099-voice-messages.ru.md](099-voice-messages.ru.md). PLAN.md W14. Builds on [ADR-017](017-documents.md) (documents), [ADR-044](044-viewing-images.md) (View on a tap) and [ADR-098](098-voice-calls.md) (the codec). Changes rule 9.
+Status: **accepted** 2026-12-25 (owner: all five questions as proposed), all four stages built. Русская версия: [099-voice-messages.ru.md](099-voice-messages.ru.md). PLAN.md W14. Builds on [ADR-017](017-documents.md) (documents), [ADR-044](044-viewing-images.md) (View on a tap) and [ADR-098](098-voice-calls.md) (the codec). Changes rule 9.
 
 ## Context
 
@@ -103,6 +103,12 @@ Checked: the rules in a window without a screen, the look of it on macOS, and th
 - Another app that takes the sound, such as a phone call, stops the recording and pauses the playing.
 - On both: pressing **Play** on a received message stops a recording, so that it does not record the speaker.
 - Playing goes to the loudspeaker or the headset, not to the ear.
+
+## Built in stage 4
+
+- The terminal line says how long a received voice message is, also with `--plain`. **Ctrl+G** saves it like any document.
+- Guide, threat model, privacy page, site and rule 9 in the wording above.
+- A review of all stages found five faults, fixed here. On the desktop the microphone closed in the very frame it was pressed. A message counted as heard before the speaker had any of it, so one that failed to play could lose its sound; now it counts from the first sound taken. Room was made for pieces that were then refused. A recording was out of reach in a group where one may no longer write; it can still be heard and deleted there. Hearing a message again saved the state again.
 
 ## Rejected
 

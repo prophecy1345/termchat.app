@@ -89,6 +89,10 @@ Whoever finds the file sees that it is from termchat.app, how many messages and 
 
 Experimental and off by default. Where the switch is on each app, and what a call reveals: [Voice calls](calls.md).
 
+## Voice messages
+
+Recording is experimental and off by default; listening to a received one always works: [Voice messages](messages.md#voice-messages).
+
 ## Where data lives
 
 | | |

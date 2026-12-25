@@ -404,6 +404,18 @@ that shows when someone was active, for as long as Prometheus keeps it.
   further. It runs beside the engine, not in a process of its own. Accepted contacts learn that you take calls. The
   operating system knows that termchat.app uses the microphone. The other side can always record. The
   plain settings file says whether calls are on.
+- **Voice messages (ADR-099).** Recording is off by default, experimental. A voice
+  message is a document (ADR-017), so the relay sees its size to about 16 KB. If
+  it guesses that this is voice, it knows the length to about 5 seconds; the
+  bitrate is constant, so the size tells nothing of the words. **Unlike in a
+  call, the contact has a file:** they can save it, pass it on and publish it,
+  and a voice identifies a person better than a nickname. No wipe reaches a
+  saved file. The recording stays in memory until **Send**, and locking wipes
+  it. A received one is decoded only on **Play**, by the same Rust decoder as in
+  a call and not in a process of its own, and only if the file is byte for byte
+  of the kind our recorder writes. Sound that was played can stay in memory
+  until the system uses that memory again. The contact is not told that you
+  listened. The plain settings file says whether recording is on.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

@@ -7,7 +7,7 @@ description: "Experimental end-to-end encrypted voice calls between two contacts
 
 Русская версия: [calls.ru.md](calls.ru.md).
 
-From 0.96.0 two contacts can talk by voice. Calls are experimental and off by default: until you turn them on, nothing about them shows and nobody can call you. There are no group calls, no video and no voice messages.
+From 0.96.0 two contacts can talk by voice. Calls are experimental and off by default: until you turn them on, nothing about them shows and nobody can call you. There are no group calls and no video. To leave a message instead: [Voice messages](messages.md#voice-messages).
 
 ## Turn them on, both of you
 
@@ -33,7 +33,7 @@ Your accepted contacts are told that you take calls, nobody else. This goes alon
 - **No sound on macOS:** the system asks for the microphone at the first call. Allow it, or turn it on later under **Privacy & Security → Microphone**.
 - **Linux:** the desktop app needs `libasound.so.2` to start, with calls off too. Nearly every desktop has it; the package is `libasound2` (`libasound2t64` on newer Debian and Ubuntu) or `alsa-lib`.
 - **The voice stutters:** it goes over TCP, so a poor mobile connection is heard at once. About 3% of lost packets is audible, at 8% a call is no use.
-- **Over Tor** a call works, about half a second late. With Tor on, a call never goes around it. Turning Tor on or off during a call ends the call.
+- **Over Tor** a call works, about half a second late. With Tor on, a call never goes around it. Now and then a Tor circuit gets stuck and the call ends with **no connection**: call again. Turning Tor on or off during a call ends the call.
 - **"no connection":** the relay of the one who calls has to carry calls. Your own relay needs 0.96.0 or later, and its operator can [turn calls off](../self-host.md).
 - **Only missed calls, never a ring:** check the clocks of both devices. If they differ by over a minute, a call does not ring.
 

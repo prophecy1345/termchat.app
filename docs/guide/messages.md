@@ -146,6 +146,18 @@ Files of up to 25 MiB, end-to-end encrypted like messages. Up to 1 MiB a file go
 
 Apart from that, termchat.app never opens, previews or renders a file, and never overwrites one when saving. Files from contacts can be harmful: check before you open them. A saved file lives outside termchat.app, and wiping does not erase it.
 
+## Voice messages
+
+From 0.97.0, experimental. You record up to five minutes and send it to a contact or a group. It is an ordinary document named `voice-message.ogg`, so what holds for documents holds for it: the timer, forwarding, **No history**.
+
+**Record.** It is off by default. Turn on **Record voice messages** (desktop: settings, **Contacts and devices**; Android: ⋮ → **Settings → Security**), and a microphone appears by the message box. Press it to begin and **Stop** to end, then **Play**, **Send** or **Delete**. Nothing goes out before **Send**. If you open another chat or leave the app, the recording stops and waits for you in its chat. Locking or quitting the app erases what you have not sent. While you are in a call you cannot record.
+
+**Listen.** **Play** is there on a received message with recording off too. Nothing plays by itself, and the other person is not told that you listened. If a phone or the desktop app runs out of room for unsaved documents, the oldest voice messages you have already heard lose their sound first: save one you want to keep.
+
+**In the terminal** there is no sound. The line shows how long the message is, and **Ctrl+G** saves the file for any player. A contact with an older version gets the same file.
+
+**A voice stays.** Unlike in a call, the other person has a file. They can save it and pass it on, and a voice tells who you are better than a nickname does.
+
 ## Disappearing messages and no history
 
 - **Disappearing messages** (**Ctrl+T** in the terminal, the timer button next to the field in the apps): off → 5 minutes → 1 hour → 1 day → 1 week. It applies to what you send from then on, and the message disappears on both sides when its time is up. The chat title shows `⏱`.
