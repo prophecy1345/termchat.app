@@ -90,7 +90,8 @@ async fn main() {
     .await;
     e[0].start_call(&b).unwrap();
     until(&mut e, "ringing", |e| e[1].call().is_some()).await;
-    e[1].answer_call().unwrap();
+    let id = e[1].call_id().unwrap();
+    e[1].answer_call(id).unwrap();
     until(&mut e, "from the answer to the first word", |e| {
         e.iter()
             .all(|x| x.call().is_some_and(|c| c.1 == CallStage::Talking))

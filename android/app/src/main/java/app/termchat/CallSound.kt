@@ -39,7 +39,12 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
     private val size = voice.bytes().toInt()
 
     @Volatile private var over = false
-    @Volatile var muted = false
+    /** How often the microphone went off and on: odd is off. Changed on the main thread only. */
+    @Volatile private var turns = 0
+
+    fun mute(on: Boolean) {
+        if (on != (turns % 2 == 1)) turns += 1
+    }
 
     @SuppressLint("WakelockTimeout") // stop() lets go of it, and the relay ends any call after 4 hours
     fun start() {
@@ -109,6 +114,10 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
             effects.forEach { it.enabled = true }
             mic.startRecording()
             val pcm = ByteArray(size)
+            // After a turn the recorder still holds what was said before it.
+            val held = mic.bufferSizeInFrames * 2 / size + 1
+            var turn = turns
+            var stale = 0
             while (!over) {
                 var n = 0
                 while (n < size && !over) {
@@ -116,7 +125,13 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
                     check(got > 0) { "it stopped ($got)" }
                     n += got
                 }
-                if (!over && !muted && !voice.say(pcm)) return
+                val now = turns
+                if (now != turn) {
+                    turn = now
+                    stale = held
+                } else if (now % 2 == 0 && stale > 0) {
+                    stale--
+                } else if (now % 2 == 0 && !over && !voice.say(pcm)) return
             }
         } finally {
             effects.forEach { it.release() }

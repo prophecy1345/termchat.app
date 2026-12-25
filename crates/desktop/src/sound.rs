@@ -17,30 +17,36 @@ use termchat_voice::{Encoder, PACKET, Player, RATE};
 
 /// 10 ms, what `sonora` takes at once.
 const STEP: usize = RATE as usize / 100;
+/// Steps thrown away after the microphone is back on: the sound card and the
+/// echo canceller still hold what was said before.
+const STALE: usize = 10;
 /// A sound card that breaks again so soon is not opened a third time.
 const STEADY: Duration = Duration::from_secs(3);
 
 /// The sound of one call. The thread ends with the call.
 pub struct Sound {
-    muted: Arc<AtomicBool>,
+    /// How often the microphone went off and on: odd is off.
+    turns: Arc<AtomicUsize>,
     thread: JoinHandle<Result<(), String>>,
 }
 
 impl Sound {
     /// Opens the microphone: only after Call or Answer.
     pub fn start(audio: CallAudio) -> Self {
-        let muted = Arc::new(AtomicBool::new(false));
-        let quiet = Arc::clone(&muted);
-        let thread = std::thread::spawn(move || run(audio, &quiet));
-        Self { muted, thread }
+        let turns = Arc::new(AtomicUsize::new(0));
+        let theirs = Arc::clone(&turns);
+        let thread = std::thread::spawn(move || run(audio, &theirs));
+        Self { turns, thread }
     }
 
     pub fn muted(&self) -> bool {
-        self.muted.load(Relaxed)
+        self.turns.load(Relaxed) % 2 == 1
     }
 
     pub fn mute(&self, on: bool) {
-        self.muted.store(on, Relaxed);
+        if on != self.muted() {
+            self.turns.fetch_add(1, Relaxed);
+        }
     }
 
     pub fn over(&self) -> bool {
@@ -61,7 +67,7 @@ fn lock(q: &Queue) -> MutexGuard<'_, VecDeque<f32>> {
     q.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn run(mut audio: CallAudio, muted: &AtomicBool) -> Result<(), String> {
+fn run(mut audio: CallAudio, turns: &AtomicUsize) -> Result<(), String> {
     let mut voice = Voice::new()?;
     loop {
         let opened = Instant::now();
@@ -82,16 +88,18 @@ fn run(mut audio: CallAudio, muted: &AtomicBool) -> Result<(), String> {
             }
             let step = card.mic_rate as usize / 100;
             loop {
+                let turn = turns.load(Relaxed);
                 let mut mic = lock(&card.mic);
+                if turn != voice.turn {
+                    mic.clear();
+                }
                 if mic.len() < step {
                     break;
                 }
                 let said: Vec<f32> = mic.drain(..step).collect();
                 drop(mic);
-                if let Some(packet) = voice.say(&said, card.mic_rate)?
-                    // The engine fills the silence, so the relay sees no pause.
-                    && !muted.load(Relaxed)
-                {
+                // The engine fills the silence, so the relay sees no pause.
+                if let Some(packet) = voice.say(&said, card.mic_rate, turn)? {
                     let _ = audio.mic.try_send(packet.into());
                 }
             }
@@ -112,6 +120,9 @@ struct Voice {
     /// Ours until a packet is full, theirs until it is played.
     said: Vec<f32>,
     heard: VecDeque<f32>,
+    /// `Sound::turns` as last seen, and the steps still to throw away.
+    turn: usize,
+    stale: usize,
 }
 
 impl Voice {
@@ -132,6 +143,8 @@ impl Voice {
             player: Player::new().map_err(codec)?,
             said: Vec::new(),
             heard: VecDeque::new(),
+            turn: 0,
+            stale: 0,
         })
     }
 
@@ -159,13 +172,25 @@ impl Voice {
         Ok(out)
     }
 
-    /// The same, and a packet each time 60 ms are full.
+    /// The same, and a packet each time 60 ms are full. None has a sound from
+    /// while the microphone was off.
     fn say(
         &mut self,
         mic: &[f32],
         rate: u32,
+        turn: usize,
     ) -> Result<Option<[u8; termchat_core::CALL_VOICE]>, String> {
         let clean = self.cleaned(mic, rate)?;
+        if turn != self.turn {
+            (self.turn, self.stale) = (turn, STALE);
+        }
+        if turn % 2 == 1 || self.stale > 0 {
+            self.stale = self
+                .stale
+                .saturating_sub(usize::from(turn.is_multiple_of(2)));
+            self.said.clear();
+            return Ok(None);
+        }
         self.said.extend(clean);
         let Some(pcm) = self.said.first_chunk::<PACKET>() else {
             return Ok(None);
@@ -357,9 +382,46 @@ mod tests {
             let mut packets = 0;
             for _ in 0..60 {
                 assert_eq!(voice.hear(rate).unwrap().len(), mic.len(), "{rate}");
-                packets += usize::from(voice.say(&mic, rate).unwrap().is_some());
+                packets += usize::from(voice.say(&mic, rate, 0).unwrap().is_some());
             }
             assert_eq!(packets, 10, "{rate}");
+        }
+    }
+
+    /// Off in the middle of a packet and on again: what was said meanwhile
+    /// is in no packet, not even its last steps still on their way.
+    #[test]
+    fn nothing_said_while_muted_gets_out() {
+        let mut voice = Voice::new().unwrap();
+        let mut theirs = Player::new().unwrap();
+        let hum = |step: usize| -> Vec<f32> {
+            let t = |i: usize| (step * STEP + i) as f32 / RATE as f32;
+            (0..STEP)
+                .map(|i| 0.5 * (t(i) * 400.0 * std::f32::consts::TAU).sin())
+                .collect()
+        };
+        let mut say = |mic: &[f32], turn| voice.say(mic, RATE, turn).unwrap();
+        for step in 0..3 {
+            assert!(say(&vec![0.0; STEP], 0).is_none(), "{step}");
+        }
+        for step in 0..25 {
+            assert!(say(&hum(step), 1).is_none());
+        }
+        // On again; the sound card still had 50 ms of before.
+        let mut packets = Vec::new();
+        for step in 25..80 {
+            let mic = if step < 30 {
+                hum(step)
+            } else {
+                vec![0.0; STEP]
+            };
+            packets.extend(say(&mic, 2));
+        }
+        assert!(packets.len() >= 6, "{}", packets.len());
+        for packet in packets {
+            theirs.push(packet);
+            theirs.push(packet);
+            assert!(loud(&theirs.pull()) < 0.001);
         }
     }
 

@@ -1701,7 +1701,8 @@ async fn a_call_rings_on_both_devices_and_one_takes_it() {
 
     e[2].start_call(&alice).unwrap();
     pump(&mut e, |e| stage(&e[0]) == ring && stage(&e[1]) == ring).await;
-    e[1].answer_call().unwrap();
+    let id = e[1].call_id().unwrap();
+    e[1].answer_call(id).unwrap();
     let talk = Some(CallStage::Talking);
     pump(&mut e, |e| {
         stage(&e[0]).is_none() && stage(&e[1]) == talk && stage(&e[2]) == talk
@@ -1724,7 +1725,8 @@ async fn a_call_rings_on_both_devices_and_one_takes_it() {
     // The linked device calls too, and bob's answer finds it.
     e[1].start_call(&bob).unwrap();
     pump(&mut e, |e| stage(&e[2]) == ring).await;
-    e[2].answer_call().unwrap();
+    let id = e[2].call_id().unwrap();
+    e[2].answer_call(id).unwrap();
     pump(&mut e, |e| stage(&e[1]) == talk && stage(&e[2]) == talk).await;
     assert!(e[0].call().is_none());
     std::fs::remove_dir_all(&dir).unwrap();

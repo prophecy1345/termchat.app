@@ -34,6 +34,10 @@ async fn talking(e: &mut [Box<Engine>]) {
     .await;
 }
 
+fn answer(x: &mut Engine) -> Result<(), String> {
+    x.answer_call(x.call_id().unwrap())
+}
+
 fn voice(n: u8) -> Voice {
     Zeroizing::new([n; 180])
 }
@@ -48,7 +52,7 @@ async fn a_call_from_ring_to_hang_up() {
     assert_eq!(e[1].call(), Some((a, CallStage::Ringing)));
     // No microphone before the answer.
     assert!(e[0].call_audio().is_none() && e[1].call_audio().is_none());
-    e[1].answer_call().unwrap();
+    answer(&mut e[1]).unwrap();
     talking(&mut e).await;
     let (mut at_a, mut at_b) = (e[0].call_audio().unwrap(), e[1].call_audio().unwrap());
     assert!(e[0].call_audio().is_none());
@@ -105,7 +109,7 @@ async fn the_sound_going_away_ends_the_call() {
     let (mut e, [a, b]) = callers(&net).await;
     e[0].start_call(&b).unwrap();
     pump(&mut e, |e| stage(&e[1]) == Some(CallStage::Ringing)).await;
-    e[1].answer_call().unwrap();
+    answer(&mut e[1]).unwrap();
     talking(&mut e).await;
     // As when the codec panics: its thread drops both ends.
     drop(e[1].call_audio());
@@ -188,11 +192,14 @@ async fn a_call_nobody_takes() {
         key: proto::SecretBytes(key.clone()),
     };
     e[1].call_heard(i, a, offer(now() - LATE - 1));
-    assert_eq!((e[1].call(), missed(&e[1])), (None, before + 2));
+    // From the future: it would ring at any hour it is read.
+    e[1].call_heard(i, a, offer(u64::MAX));
+    e[1].call_heard(i, a, offer(now() + LATE + 5));
+    assert_eq!((e[1].call(), missed(&e[1])), (None, before + 4));
     // Off: nothing rings and nothing is said.
     e[1].set_calls(false);
     e[1].call_heard(i, a, offer(now()));
-    assert_eq!((e[1].call(), missed(&e[1])), (None, before + 2));
+    assert_eq!((e[1].call(), missed(&e[1])), (None, before + 4));
     pump(&mut e, |e| !e[0].calls_with(&b)).await;
     assert!(e[0].start_call(&b).is_err());
 }
@@ -254,4 +261,115 @@ async fn off_is_told_too_and_on_again() {
     e[1].data.contacts[i].calls = data::Calls::default();
     e[1].set_calls(true);
     pump(&mut e, |e| e[0].calls_with(&b) && e[1].calls_with(&a)).await;
+}
+
+/// Audit 2026-12-25, 1: with Tor turned on no voice stays on the direct way.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_tor_on_ends_the_call() {
+    let net = Net::new("calltor").await;
+    let (mut e, [_, b]) = callers(&net).await;
+    e[0].start_call(&b).unwrap();
+    pump(&mut e, |e| stage(&e[1]) == Some(CallStage::Ringing)).await;
+    answer(&mut e[1]).unwrap();
+    talking(&mut e).await;
+    let at_a = e[0].call_audio().unwrap();
+    e[0].data.onion_url = Some(format!("ws://{}.onion/", "a".repeat(56)));
+    let says = e[0].toggle_tor();
+    assert!(e[0].data.tor, "{says}");
+    assert!(e[0].call().is_none());
+    // Bob's side ends with the room; ours takes no more voice.
+    let start = Instant::now();
+    while !at_a.mic.is_closed() || e[1].call().is_some() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        while let Ok(ev) = e[1].events.try_recv() {
+            e[1].on_relay(ev);
+        }
+        e[1].tick();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Audit 2026-12-25, 3: a button for a call that is over does nothing to the
+/// next one, and calls that crossed keep their name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_is_for_its_own_call() {
+    let net = Net::new("callid").await;
+    let (mut e, [a, b]) = callers(&net).await;
+    e[0].start_call(&b).unwrap();
+    pump(&mut e, |e| stage(&e[1]) == Some(CallStage::Ringing)).await;
+    let first = e[1].call_id().unwrap();
+    e[0].hang_up();
+    pump(&mut e, |e| e[1].call().is_none()).await;
+    e[0].start_call(&b).unwrap();
+    pump(&mut e, |e| stage(&e[1]) == Some(CallStage::Ringing)).await;
+    assert!(e[1].answer_call(first).is_err());
+    e[1].hang_up_call(first);
+    assert_eq!(stage(&e[1]), Some(CallStage::Ringing));
+    let second = e[1].call_id().unwrap();
+    e[1].hang_up_call(second);
+    pump(&mut e, |e| e.iter().all(|x| x.call().is_none())).await;
+    e[0].start_call(&b).unwrap();
+    e[1].start_call(&a).unwrap();
+    let ids = [e[0].call_id(), e[1].call_id()];
+    talking(&mut e).await;
+    assert_eq!([e[0].call_id(), e[1].call_id()], ids);
+}
+
+/// Audit 2026-12-25, 4: no way to their relay, so nothing is encrypted or
+/// saved for it, tick after tick; it goes once there is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setting_waits_for_a_way() {
+    let net = Net::new("callway").await;
+    let (mut e, [a, b]) = callers(&net).await;
+    settle(&mut e).await;
+    let i = e[0].index(&b).unwrap();
+    let links = std::mem::take(&mut e[0].links);
+    e[0].set_calls(false);
+    let before = e[0].data.contacts[i].next_client_id;
+    for _ in 0..5 {
+        e[0].calls.due.insert(b, 0);
+        e[0].call_tick();
+    }
+    assert_eq!(e[0].data.contacts[i].next_client_id, before);
+    e[0].links = links;
+    pump(&mut e, |e| !e[1].calls_with(&a)).await;
+}
+
+/// Audit 2026-12-25, 5: refused for good, it goes again, but not at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_setting_goes_again_later() {
+    let net = Net::new("callrefused").await;
+    let (mut e, [a, b]) = callers(&net).await;
+    settle(&mut e).await;
+    let i = e[0].index(&b).unwrap();
+    let right = e[0].data.contacts[i].theirs.clone();
+    e[0].data.contacts[i].theirs.as_mut().unwrap().send_id = [9; 16];
+    e[0].set_calls(false);
+    e[0].calls_tell(i).unwrap();
+    assert!(!e[0].calls.telling.is_empty());
+    pump(&mut e, |e| e[0].calls.telling.is_empty()).await;
+    assert!(e[0].calls.due[&b] > now());
+    e[0].data.contacts[i].theirs = right;
+    e[0].calls.due.insert(b, 0);
+    pump(&mut e, |e| !e[1].calls_with(&a)).await;
+}
+
+/// Audit 2026-12-25, 6: bob turns his on while alice turns hers off. He was
+/// told before that she takes calls, so he has to hear that she does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_and_off_at_once_agree() {
+    let net = Net::new("callrace").await;
+    let (mut e, [a, b]) = callers(&net).await;
+    e[1].set_calls(false);
+    pump(&mut e, |e| !chat(&e[0], b).calls.theirs).await;
+    settle(&mut e).await;
+    e[0].set_calls(false);
+    e[1].set_calls(true);
+    let i = e[0].index(&b).unwrap();
+    e[0].call_heard(i, b, Body::Calls { on: true });
+    pump(&mut e, |e| !chat(&e[1], a).calls.theirs).await;
+    // One who never heard of our calls is told nothing.
+    e[0].data.contacts[i].calls = data::Calls::default();
+    e[0].call_heard(i, b, Body::Calls { on: true });
+    assert!(!e[0].owes_calls(i));
 }

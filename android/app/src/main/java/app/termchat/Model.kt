@@ -203,15 +203,15 @@ class Model(private val context: Context) : Listener {
         changed()
     }
 
-    fun answerCall() {
+    fun answerCall(id: ULong) {
         val a = account ?: return
-        runCatching { a.answerCall() }.onSuccess { callKeeps() }.onFailure { note = it.message ?: "$it" }
+        runCatching { a.answerCall(id) }.onSuccess { callKeeps() }.onFailure { note = it.message ?: "$it" }
         changed()
     }
 
-    fun hangUp() { account?.hangUp(); changed() }
+    fun hangUp(id: ULong) { account?.hangUp(id); changed() }
 
-    fun muteCall(on: Boolean) { callMuted = on; sound?.muted = on }
+    fun muteCall(on: Boolean) { callMuted = on; sound?.mute(on) }
 
     fun loudCall(on: Boolean) { callLoud = on; sound?.loud(on) }
 
@@ -229,27 +229,29 @@ class Model(private val context: Context) : Listener {
         val rings = now?.state == CallState.RINGING
         if (rings && was?.state != CallState.RINGING) ring(context, visible)
         if (!rings && was?.state == CallState.RINGING) quiet(context)
+        // Two events at once can go from one call straight to the next.
+        if (was != null && now?.id != was.id) {
+            sound?.stop()
+            sound = null
+            callHasSound = false
+            // A call of ours has started the service again for itself.
+            if (now == null || rings) CallService.stop(context)
+        }
         runCatching { a?.callVoice() }.onFailure { note = "the call ended: ${it.message ?: it}" }.getOrNull()?.let { voice ->
             sound?.stop()
-            sound = CallSound(context, voice) { why -> main.post { note = "the call ended: $why"; hangUp() } }.also { it.start() }
+            sound = CallSound(context, voice) { why -> main.post { note = "the call ended: $why"; now?.let { hangUp(it.id) } } }.also { it.start() }
             callHasSound = true
             // A new call starts open and at the ear, whatever the last one was.
             callMuted = false
             callLoud = false
         }
-        if (now == null && was != null) {
-            sound?.stop()
-            sound = null
-            callHasSound = false
-            CallService.stop(context)
-            // The time counts again from the end of the call.
-            if (!visible) armLock()
-        }
+        // The time counts again from the end of the call.
+        if (now == null && was != null && !visible) armLock()
     }
 
     /** Before the account goes. One that rings may still be answered on another device. */
     private fun callEnd() {
-        if (call != null && call?.state != CallState.RINGING) account?.hangUp()
+        account?.let { a -> a.call()?.let { if (it.state != CallState.RINGING) a.hangUp(it.id) } }
     }
 
     /** Announced and looking only while the app can answer: in front, or staying connected. */

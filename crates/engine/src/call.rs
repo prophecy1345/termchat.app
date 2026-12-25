@@ -7,7 +7,8 @@ use termchat_core::{CallOpener, CallSealer};
 
 /// How long it rings.
 const RING: Duration = Duration::from_secs(45);
-/// An offer older than this, in seconds, does not ring any more.
+/// An offer further than this from now, in seconds, does not ring: it came
+/// late, or says a time to come so as to ring whenever it is read.
 const LATE: u64 = 60;
 
 /// Calls in this run. No `Debug`: a call holds keys.
@@ -18,6 +19,7 @@ pub(super) struct Calls {
     telling: BTreeMap<u64, (Ed25519Key, data::CallsTold)>,
     /// When a contact is told, if nothing goes to them before.
     due: BTreeMap<Ed25519Key, u64>,
+    last_id: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub enum CallStage {
 }
 
 struct Call {
+    /// A button pressed for one call must not act on the next.
+    id: u64,
     who: Ed25519Key,
     stage: CallStage,
     /// The devices of theirs it is with, each with a room of its own, so that
@@ -63,6 +67,7 @@ impl Calls {
             now: None,
             telling: BTreeMap::new(),
             due: BTreeMap::new(),
+            last_id: 0,
         }
     }
 }
@@ -113,6 +118,16 @@ impl Engine {
         self.calls.now.as_ref().map(|c| (c.who, c.stage))
     }
 
+    /// Names the call of now in this run; calls that crossed stay one.
+    pub fn call_id(&self) -> Option<u64> {
+        self.calls.now.as_ref().map(|c| c.id)
+    }
+
+    fn new_call_id(&mut self) -> u64 {
+        self.calls.last_id += 1;
+        self.calls.last_id
+    }
+
     /// Since both hear each other.
     pub fn call_time(&self) -> Option<Duration> {
         self.calls.now.as_ref()?.since.map(|t| t.elapsed())
@@ -154,6 +169,7 @@ impl Engine {
             return Err(why);
         }
         self.calls.now = Some(Call {
+            id: self.new_call_id(),
             who: *key,
             stage: CallStage::Calling,
             rooms,
@@ -167,7 +183,11 @@ impl Engine {
         Ok(())
     }
 
-    pub fn answer_call(&mut self) -> Result<(), String> {
+    /// Answers call `id`, and no other that came meanwhile.
+    pub fn answer_call(&mut self, id: u64) -> Result<(), String> {
+        if self.call_id() != Some(id) {
+            return Err("that call is over".into());
+        }
         let Some(call) = (self.calls.now.as_mut()).filter(|c| c.stage == CallStage::Ringing) else {
             return Err("nobody is calling".into());
         };
@@ -185,6 +205,13 @@ impl Engine {
         self.call_say(&who, &device, answer)?;
         self.join_room(room, &to.relay_url, to.onion_url.as_deref());
         Ok(())
+    }
+
+    /// The same for call `id` alone.
+    pub fn hang_up_call(&mut self, id: u64) {
+        if self.call_id() == Some(id) {
+            self.hang_up();
+        }
     }
 
     /// Ends the call of now, or declines it while it rings.
@@ -295,12 +322,11 @@ impl Engine {
         }
         match body {
             Body::Calls { on } => {
-                let c = &mut self.data.contacts[i].calls;
-                if on && !c.theirs {
+                if on && !self.data.contacts[i].calls.theirs {
                     // New to them, or they started over: they may not have ours.
-                    c.told = data::CallsTold::default();
+                    self.calls_unsure(i);
                 }
-                c.theirs = on;
+                self.data.contacts[i].calls.theirs = on;
             }
             Body::CallOffer { room, at, key } if self.calls.on => {
                 self.offered(i, device, room, at, &key.0);
@@ -361,7 +387,7 @@ impl Engine {
         let Ok(theirs) = CallOpener::new(key) else {
             return;
         };
-        if now() > at.saturating_add(LATE) {
+        if now().abs_diff(at) > LATE {
             return self.missed_call(i);
         }
         let mut crossed = false;
@@ -383,13 +409,16 @@ impl Engine {
         if quiet && !crossed {
             return self.missed_call(i);
         }
+        let crossed_id = self.calls.now.as_ref().map(|c| c.id);
         if let Some(ours) = self.calls.now.take() {
             for (d, room) in ours.rooms {
                 let why = CallEnd::Elsewhere;
                 let _ = self.call_say(&who, &d, Body::CallEnd { room, why });
             }
         }
+        let id = crossed_id.unwrap_or_else(|| self.new_call_id());
         self.calls.now = Some(Call {
+            id,
             who,
             stage: CallStage::Ringing,
             rooms: vec![(device, room)],
@@ -401,7 +430,7 @@ impl Engine {
             line: None,
         });
         // Whoever pressed Call wants to talk.
-        if crossed && let Err(e) = self.answer_call() {
+        if crossed && let Err(e) = self.answer_call(id) {
             self.note(e);
         }
     }
@@ -500,6 +529,7 @@ impl Engine {
                 && self.has_session(&key)
                 && let Err(e) = self.calls_tell(i)
             {
+                self.calls.due.insert(key, clock + near::REFUSED_WAIT);
                 self.note(e);
             }
         }
@@ -519,10 +549,32 @@ impl Engine {
         let c = &self.data.contacts[i];
         let word = self.calls_word(i);
         c.understands >= CALLS_LEVEL
-            && c.calls.told != word
+            && c.calls.told.unwrap_or_default() != word
             && !(self.calls.telling.values()).any(|(k, w)| *k == c.key && *w == word)
             && self.callable(i)
             && self.is_primary()
+            // With Tor on, a relay without an onion address has no link:
+            // nothing is encrypted for it.
+            && (self.out_addr(i)).is_some_and(|a| self.live(&c.key, &a.relay_url).is_some())
+    }
+
+    /// Contact `i` may not have what we told them. One who never heard of
+    /// our calls hears nothing now either.
+    pub(super) fn calls_unsure(&mut self, i: usize) {
+        let c = &mut self.data.contacts[i];
+        if let Some(told) = &mut c.calls.told {
+            // No list has this number, so any word is owed again.
+            told.devices = u64::MAX;
+        }
+        let key = c.key;
+        self.calls.telling.retain(|_, (k, _)| *k != key);
+    }
+
+    /// The relay refused `client_id` for good: later again.
+    pub(super) fn calls_refused(&mut self, client_id: u64) {
+        if let Some((key, _)) = self.calls.telling.remove(&client_id) {
+            self.calls.due.insert(key, now() + near::REFUSED_WAIT);
+        }
     }
 
     /// Tells contact `i` whether we take calls, if they have not heard it.
@@ -531,6 +583,12 @@ impl Engine {
             return Ok(());
         }
         let (key, word) = (self.data.contacts[i].key, self.calls_word(i));
+        // From here they may know it, whether or not we hear so.
+        self.data.contacts[i]
+            .calls
+            .told
+            .get_or_insert_default()
+            .devices = u64::MAX;
         let id = self.transmit_each(&key, Body::Calls { on: word.on }, false)?;
         self.calls.telling.retain(|_, (k, _)| *k != key);
         self.calls.telling.insert(id, (key, word));
@@ -541,7 +599,7 @@ impl Engine {
         if let Some((key, word)) = self.calls.telling.remove(&client_id)
             && let Some(i) = self.index(&key)
         {
-            self.data.contacts[i].calls.told = word;
+            self.data.contacts[i].calls.told = Some(word);
             self.persist();
         }
     }

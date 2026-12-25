@@ -340,6 +340,8 @@ pub struct Chat {
     call_sound: Option<Sound>,
     /// When it last rang for the call that rings now.
     call_rang: Option<Instant>,
+    /// The call whose buttons were drawn last: a click is meant for it.
+    call_drawn: Option<u64>,
 }
 
 /// Our message `id`, unless it was deleted.
@@ -443,6 +445,7 @@ impl Chat {
             picked: None,
             call_sound: None,
             call_rang: None,
+            call_drawn: None,
         };
         chat.engine.resort();
         // ADR-094.
@@ -711,6 +714,8 @@ impl Chat {
 
     /// The call of now, over every chat; nothing without one.
     fn call_bar(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let id = self.engine.call_id();
+        let same = std::mem::replace(&mut self.call_drawn, id) == id;
         let Some((key, stage)) = self.engine.call() else {
             return;
         };
@@ -753,9 +758,12 @@ impl Chat {
                 });
             });
         });
+        if !same {
+            return;
+        }
         if end {
             self.engine.hang_up();
-        } else if answer && let Err(e) = self.engine.answer_call() {
+        } else if answer && let Err(e) = self.engine.answer_call(id.unwrap_or_default()) {
             self.status = e;
         }
     }

@@ -2708,6 +2708,7 @@ impl Engine {
                 self.acks_out.remove(&id);
                 self.status_out.remove(&id);
                 self.near_refused(id);
+                self.calls_refused(id);
                 if let Some((key, file)) = self.chunks.remove(&id) {
                     self.file_failed(&key, file, why(code));
                 }
@@ -3283,7 +3284,7 @@ impl Engine {
                 "⚠ they restarted the conversation (restored a backup?); messages may be lost",
             );
             // They may have forgotten that we take calls.
-            self.data.contacts[i].calls.told = data::CallsTold::default();
+            self.calls_unsure(i);
         }
         let c = &mut self.data.contacts[i];
         show_unreadable_in(&mut c.messages, &mut c.unreadable, got.unreadable);
@@ -5253,6 +5254,8 @@ impl Engine {
             self.data.tor = !self.data.tor;
             return e;
         }
+        // Its voice would stay on the old way.
+        self.hang_up();
         self.persist();
         match self.data.tor {
             true => {
@@ -5376,6 +5379,9 @@ impl Engine {
                 self.data.bridges = old;
                 self.relink()?;
                 return Err(e);
+            }
+            if self.data.tor {
+                self.hang_up();
             }
         }
         self.persist();

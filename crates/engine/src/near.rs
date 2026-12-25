@@ -35,7 +35,7 @@ const SECOND_CALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 
 const WAIT_MIN: u64 = 10;
 const WAIT_MAX: u64 = 60;
 /// Seconds before one the relay refused goes again.
-const REFUSED_WAIT: u64 = 600;
+pub(super) const REFUSED_WAIT: u64 = 600;
 
 /// Nearby in this run; what must last is in `data::Near`.
 pub(super) struct Nearby {

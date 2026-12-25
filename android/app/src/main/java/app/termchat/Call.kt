@@ -70,10 +70,10 @@ internal fun CallBar(m: Model, named: Boolean = true) {
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (call.state == CallState.RINGING) {
-                Flat("Answer") { mic { m.answerCall() } }
-                Flat("Decline", color = Tc.danger) { m.hangUp() }
+                Flat("Answer") { mic { m.answerCall(call.id) } }
+                Flat("Decline", color = Tc.danger) { m.hangUp(call.id) }
             } else {
-                Flat("Hang up", color = Tc.danger) { m.hangUp() }
+                Flat("Hang up", color = Tc.danger) { m.hangUp(call.id) }
                 if (m.callHasSound) {
                     Flat(if (m.callMuted) "Unmute" else "Mute") { m.muteCall(!m.callMuted) }
                     Flat(if (m.callLoud) "Speaker off" else "Speaker") { m.loudCall(!m.callLoud) }
@@ -88,6 +88,19 @@ internal fun CallBar(m: Model, named: Boolean = true) {
  * unlocked app never show there; nor does the name (ADR-008).
  */
 class CallActivity : ComponentActivity() {
+    /** Until Android says otherwise: a call on screen when the phone locks must lose its name. */
+    private var locked by mutableStateOf(true)
+
+    override fun onResume() {
+        super.onResume()
+        locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    }
+
+    override fun onStop() {
+        super.onStop()
+        locked = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) {
@@ -96,13 +109,13 @@ class CallActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         val model = (application as TermchatApp).model
-        val guard = getSystemService(KeyguardManager::class.java)
         setContent {
             TermchatTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        CallBar(model, named = !guard.isKeyguardLocked)
-                        if (model.note.isNotEmpty()) Text(model.note, style = Tc.small, modifier = Modifier.padding(12.dp))
+                        CallBar(model, named = !locked)
+                        // A note can say more than a stranger may read.
+                        if (!locked && model.note.isNotEmpty()) Text(model.note, style = Tc.small, modifier = Modifier.padding(12.dp))
                     }
                 }
             }

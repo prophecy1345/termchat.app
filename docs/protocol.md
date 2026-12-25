@@ -424,7 +424,7 @@ document has over the relay.
 For voice calls (ADR-098, `Understands` level 29), one to one: `Calls { on: bool }`
 from the primary device, whether the sender takes calls; `CallOffer { room, at: u64,
 key }` to each device of the contact with a room of its own, where `key` is the
-Megolm session of the caller's voice and an offer over 60 seconds old does not
+Megolm session of the caller's voice and an offer over 60 seconds old, or ahead, does not
 ring; `CallAnswer { room, key }`; and `CallEnd { room, why }`, where `why` is
 `Over`, `Declined`, `Busy` or `Elsewhere`. The last three never go by LoRa or in a
 carried file.

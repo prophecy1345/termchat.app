@@ -221,8 +221,9 @@ pub struct Calls {
     /// They take calls.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub theirs: bool,
-    /// What they last heard about ours.
-    pub told: CallsTold,
+    /// What they last heard about ours; `None`: never a word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told: Option<CallsTold>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

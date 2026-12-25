@@ -48,7 +48,7 @@ Our plan of 2026-12-04 was WebRTC with SFrame and a TURN server. WebRTC exists f
 
 - `CallOffer`, `CallAnswer` and `CallEnd` are ordinary messages in the encrypted chat, behind a new level. They look to the relay like any other short message.
 - It rings for 45 seconds on all devices of the contact. The first to answer wins, and the caller's app stops the others.
-- An offer that arrives more than 60 seconds late does not ring. The chat shows a missed call.
+- An offer that arrives more than 60 seconds late, or names a time more than 60 seconds ahead, does not ring. The chat shows a missed call.
 - Do not disturb and the contact's own mute hold for calls too: no sound, only a missed call.
 - If both call each other at once, the call of the smaller identity key goes on. On a linked device that is the key of the main one.
 - Call signals never go by LoRa or in a carried file. The chat keeps one line, such as "call, 4 min".

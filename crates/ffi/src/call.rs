@@ -24,6 +24,8 @@ pub enum CallState {
 /// The call of now.
 #[derive(uniffi::Record)]
 pub struct CallView {
+    /// For the buttons: they act on this call only.
+    pub id: u64,
     pub name: String,
     pub state: CallState,
     /// Since both hear each other.
@@ -49,6 +51,7 @@ impl Account {
         let (key, stage) = e.call()?;
         let who = e.index(&key).map(|i| e.name(&e.data.contacts[i]));
         Some(CallView {
+            id: e.call_id()?,
             name: who.unwrap_or_default(),
             state: match stage {
                 CallStage::Calling => CallState::Calling,
@@ -67,15 +70,15 @@ impl Account {
         })
     }
 
-    pub fn answer_call(&self) -> Result<()> {
+    pub fn answer_call(&self, id: u64) -> Result<()> {
         let _rt = runtime().enter();
-        Ok(self.lock().answer_call()?)
+        Ok(self.lock().answer_call(id)?)
     }
 
     /// Ends the call, or declines it while it rings.
-    pub fn hang_up(&self) {
+    pub fn hang_up(&self, id: u64) {
         let _rt = runtime().enter();
-        self.lock().hang_up();
+        self.lock().hang_up_call(id);
     }
 
     /// The sound of the call of now, given once, when it connects.
