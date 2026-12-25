@@ -230,19 +230,7 @@ pub async fn serve_with_metrics(
     config: Config,
 ) -> std::io::Result<()> {
     let db = db::Db::open(config.db.as_deref()).map_err(std::io::Error::other)?;
-    let relay = Relay {
-        db,
-        online: HashMap::new(),
-        mem: HashMap::new(),
-        connections: HashMap::new(),
-        onion: BTreeMap::new(),
-        creations: HashMap::new(),
-        reporters: HashMap::new(),
-        ingress: HashMap::new(),
-        puzzles: Puzzles::default(),
-        next_conn: 0,
-        stats: Stats::default(),
-    };
+    let relay = Relay::new(db);
     let shared = Arc::new(Shared {
         config,
         relay: Mutex::new(relay),
@@ -647,6 +635,22 @@ async fn talk(
 }
 
 impl Relay {
+    fn new(db: db::Db) -> Self {
+        Self {
+            db,
+            online: HashMap::new(),
+            mem: HashMap::new(),
+            connections: HashMap::new(),
+            onion: BTreeMap::new(),
+            creations: HashMap::new(),
+            reporters: HashMap::new(),
+            ingress: HashMap::new(),
+            puzzles: Puzzles::default(),
+            next_conn: 0,
+            stats: Stats::default(),
+        }
+    }
+
     /// A place for a new connection, or `None`: refused.
     fn let_in(
         &mut self,
@@ -1344,10 +1348,14 @@ fn notify(
     // Not here, or asleep (ADR-012): wake it, if it asked for that.
     let wake = match relay.online.get(&to) {
         Some(owner) => {
+            let asleep = owner.asleep.load(Ordering::Relaxed);
             if owner.tx.try_send(deliver).is_err() {
                 owner.kill.notify_one();
+                // Room may free up before it ends: a later envelope must not
+                // get ahead of this one.
+                relay.online.remove(&to);
             }
-            owner.asleep.load(Ordering::Relaxed)
+            asleep
         }
         None => true,
     };
@@ -1616,6 +1624,33 @@ mod tests {
         };
         assert_eq!(client_ip(&off, local, &headers), local.ip());
         assert_eq!(client_ip(&off, caddy, &headers), caddy.ip());
+    }
+
+    /// One lost to a full channel, then room again before the connection
+    /// ends: the next must not get ahead (it broke documents under way).
+    #[test]
+    fn nothing_gets_ahead_of_what_a_full_channel_lost() {
+        let mut relay = Relay::new(db::Db::open(None).unwrap());
+        let (tx, mut rx) = mpsc::channel(1);
+        let conn = relay.let_in(&Limits::default(), Origin::Onion, tx);
+        let to = [7; 16];
+        relay.online.insert(to, conn.unwrap());
+        let mut notify = |id| {
+            let envelope = Envelope {
+                version: 1,
+                olm_type: 1,
+                body: Vec::new(),
+            };
+            super::notify(&mut relay, to, id, envelope, Instant::now()).unwrap();
+        };
+        notify(1);
+        notify(2);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ServerFrame::Deliver { relay_id: 1, .. })
+        ));
+        notify(3);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
