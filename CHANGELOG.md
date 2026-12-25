@@ -3,6 +3,32 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.97.0
+
+- **Voice messages**, experimental, in the desktop app and on Android
+  (ADR-099). Record up to five minutes, listen to it, then send it to a contact
+  or a group. Recording is off by default: desktop, settings → Contacts and
+  devices → Record voice messages; Android, Settings → Security. Those you
+  receive can be played without it. https://termchat.app/docs/messages/
+- A voice message is an ordinary end-to-end encrypted document. The other side
+  can save it and pass it on, unlike a call. An older version gets a file,
+  `voice-message.ogg`, that any player opens. The terminal shows how long it is
+  and saves it.
+- The microphone is open only while you record. On Windows and Linux it also
+  closes when you click into another window.
+- **Shorter menus:** the ⋮ menus of a contact and of a group are folded into
+  sections that open with a click.
+- **Calls over Tor** get through a bad start: the app looks for your contact's
+  relay at its own onion address, and tries again for up to a minute. A call can
+  still end after 20 seconds when a Tor circuit is stuck; call again then.
+- **Documents in memory:** the bytes of a document that is sent, saved,
+  discarded or refused are wiped, not only let go.
+- **Introduce** no longer offers Notes and AI contacts.
+
+What the audit before this release found is in
+`docs/security/review-2026-12-25b.md`. Not tried yet: a real phone, and a real
+microphone on Windows and Linux.
+
 ## 0.96.0
 
 - **Voice calls**, experimental and off by default (ADR-098). Two contacts who
