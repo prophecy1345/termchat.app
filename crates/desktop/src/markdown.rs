@@ -31,7 +31,12 @@ pub fn add_bold_font(fonts: &mut egui::FontDefinitions) {
 }
 
 /// The format buttons, then the emoji button: (format picked, emoji button).
-pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, egui::Response) {
+/// `more`: what else goes in the row.
+pub fn toolbar(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    more: impl FnOnce(&mut egui::Ui),
+) -> (Option<Icon>, egui::Response) {
     ui.horizontal_wrapped(|ui| {
         let mut picked = None;
         for (icon, hint) in [
@@ -48,7 +53,9 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, egui::Response) {
                 picked = Some(icon);
             }
         }
-        (picked, sprites::emoji_button(ui, p))
+        let emoji = sprites::emoji_button(ui, p);
+        more(ui);
+        (picked, emoji)
     })
     .inner
 }

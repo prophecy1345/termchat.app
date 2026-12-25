@@ -85,6 +85,16 @@ A spoken sample, on a Mac with an M-series processor:
 
 Checked: lengths from 60 ms to 5 minutes through `ffmpeg` without a warning, and one through macOS; by carried file and in groups. There is no interface yet.
 
+## Built in stage 2
+
+- `crates/desktop/src/sound.rs` opens the microphone and the speaker apart: recording never opens the speaker, playing never opens the microphone. Each runs in a thread of its own, so a broken codec or card ends the sound, not the app.
+- The sound is decoded packet by packet as it is played. Moving along the bar starts the decoder anew from that place.
+- `crates/desktop/src/voice_message.rs` holds the rules. The microphone closes as soon as its buttons are not on the screen: another chat, another row in place of the message box, a window that is minimized, in the tray or covered by others. What was said waits in its own chat.
+- One recording at a time. It goes only to the chat, or the group and channel, it was begun in. It is gone if that chat is deleted or recording is turned off.
+- Known gap: on Wayland a window covered by others may not be told so. Recording then goes on, up to the five minutes.
+
+Checked: the rules in a window without a screen, the look of it on macOS, and the real speaker with silence. Not checked: a real voice through a real microphone, Linux, Windows.
+
 ## Rejected
 
 - **A message type of its own:** older versions would show "a message could not be decrypted", and every rule for documents would have to be built again. It would gain only a tidier line in the chat.

@@ -53,7 +53,7 @@ case $target in
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>For voice calls, if you turn them on. The microphone is open only during a call.</string>
+  <key>NSMicrophoneUsageDescription</key><string>For voice calls and voice messages, if you turn them on. The microphone is open only during a call or while you record.</string>
   <key>NSLocalNetworkUsageDescription</key><string>With Nearby on, termchat.app sends messages straight to your contacts' devices on the same network.</string>
 </dict>
 </plist>

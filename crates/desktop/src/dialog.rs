@@ -45,6 +45,8 @@ pub enum Dialog {
     Carry,
     /// ADR-098: what turning calls on means.
     Calls,
+    /// ADR-099: what recording means, before it is on.
+    VoiceMessages,
     /// ADR-097: what waits for the open contact, into a file.
     CarrySave {
         error: String,
@@ -3307,6 +3309,22 @@ impl Chat {
                                 false => "They ring here if your main device has calls on too.",
                             },
                         );
+                        // ADR-099.
+                        let mut voice = s.voice_messages;
+                        if ui
+                            .checkbox(&mut voice, "Record voice messages (experimental)")
+                            .changed()
+                        {
+                            match voice {
+                                true => next = Some(Dialog::VoiceMessages),
+                                false => s.voice_messages = false,
+                            }
+                        }
+                        hint(
+                            ui,
+                            p,
+                            "A microphone over the message box. Those you receive can be played anyway.",
+                        );
                         section(ui, p, "Devices");
                         let e = &self.engine;
                         let linkable =
@@ -3952,6 +3970,16 @@ impl Chat {
                 if go {
                     s.calls = true;
                     self.engine.set_calls(true);
+                    return false;
+                }
+                stay
+            }
+            Dialog::VoiceMessages => {
+                ui.heading("Turn on voice messages?");
+                ui.label(termchat_engine::voice_file::NOTICE);
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    s.voice_messages = true;
                     return false;
                 }
                 stay

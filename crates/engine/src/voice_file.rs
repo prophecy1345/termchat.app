@@ -12,6 +12,8 @@ use crate::voice::PACKET_TIME;
 pub type VoicePackets = Zeroizing<Vec<[u8; CALL_VOICE]>>;
 
 pub const NAME: &str = "voice-message.ogg";
+/// What a person reads before turning recording on.
+pub const NOTICE: &str = "Experimental. You can record up to five minutes and send it to a contact or a group. It goes as an end-to-end encrypted document, and only when you press Send. The microphone is open only while you record.\n\nUnlike in a call, your voice stays with whoever gets it. They can save it and pass it on, and a voice tells who you are better than a nickname does.";
 /// Five minutes.
 pub const MAX_PACKETS: usize = 5_000;
 

@@ -12,6 +12,7 @@ mod sprites;
 mod synth;
 mod tray;
 mod viewer;
+mod voice_message;
 
 use crate::synth::Raised;
 use std::path::PathBuf;
@@ -150,6 +151,8 @@ impl App {
     /// Gives the relay a moment to answer, and saves.
     fn finish(&mut self) {
         if let Screen::Main(chat) = &mut self.screen {
+            // ADR-099: not a second longer, and what was not sent is wiped.
+            chat.voices = Default::default();
             // One that rings may still be answered on another device.
             if !chat.ringing() {
                 chat.engine.hang_up();
@@ -206,8 +209,8 @@ impl eframe::App for App {
         let Screen::Main(chat) = &mut self.screen else {
             return;
         };
-        // Whoever talks is there, without a key or the mouse.
-        if chat.engine.call_time().is_some() {
+        // Whoever talks or listens is there, without a key or the mouse.
+        if chat.engine.call_time().is_some() || chat.voices.busy() {
             self.idle.touch(self.settings.lock_after());
         }
         if self.idle.elapsed() >= self.settings.lock_after() {
@@ -223,10 +226,14 @@ impl eframe::App for App {
         if chat.notify {
             badge::allow();
         }
+        chat.voices.on = self.settings.voice_messages;
         let rang = chat.ringing();
         if let Some(note) = chat.step(focused, self.settings.sound, hidden) {
             return self.wiped(note);
         }
+        // Minimized, or covered by other windows.
+        let unseen = ctx.input(|i| i.viewport().visible() == Some(false));
+        chat.voice_step(hidden || unseen);
         if chat.ringing() && !rang && !focused {
             let look = egui::UserAttentionType::Critical;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(look));

@@ -22,9 +22,10 @@ use termchat_engine::{Engine, Happened, reactions, themes};
 
 use crate::dialog::{Dialog, LINK_CONFIRMED, ai_notice};
 use crate::sound::Sound;
+use crate::voice_message::{self, Press, Voices};
 use crate::{markdown, sprites};
 
-type Key = [u8; 32];
+pub(crate) type Key = [u8; 32];
 
 /// What the right side shows: a chat or a group (ADR-027), by index.
 #[derive(Clone, Copy)]
@@ -336,6 +337,8 @@ pub struct Chat {
     /// Messages picked to delete on this device, by id: rows move as older
     /// messages expire. `None`: not picking.
     picked: Option<Vec<MsgKey>>,
+    /// ADR-099: the voice message being recorded or played.
+    pub(crate) voices: Voices,
     /// ADR-098: the microphone and the speaker, while a call has them.
     call_sound: Option<Sound>,
     /// When it last rang for the call that rings now.
@@ -372,6 +375,8 @@ enum Act {
     Star(usize),
     /// ADR-044: open a received image.
     View(usize),
+    /// ADR-099: a received voice message.
+    Voice(usize, Press),
     Forward(usize),
     Reply(usize),
     OpenThread(usize),
@@ -443,6 +448,7 @@ impl Chat {
             notify: false,
             sound_file: None,
             picked: None,
+            voices: Voices::default(),
             call_sound: None,
             call_rang: None,
             call_drawn: None,
@@ -837,6 +843,7 @@ impl Chat {
         if !self.status_waits() {
             self.status.clear();
         }
+        self.voices.silence();
         self.compose = Compose::New;
         self.picked = None;
         self.search = None;
@@ -892,7 +899,7 @@ impl Chat {
         self.engine.data.groups.iter().position(|g| g.id == id)
     }
 
-    fn msgs(&self, at: Open) -> &[Msg] {
+    pub(crate) fn msgs(&self, at: Open) -> &[Msg] {
         match at {
             Open::Chat(i) => &self.engine.data.contacts[i].messages,
             Open::Group(g) => &self.engine.data.groups[g].messages,
@@ -902,6 +909,7 @@ impl Chat {
     /// Draws the window. True: the user asked to lock.
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) -> bool {
         let mut lock = false;
+        self.voice_frame(false);
         // ADR-077: an opened secret goes when the window loses focus.
         if matches!(self.dialog, Some(Dialog::ShowOnce(_))) && !ui.input(|i| i.focused) {
             self.dialog = None;
@@ -974,6 +982,7 @@ impl Chat {
         self.toasts(ui.ctx(), p);
         self.dialogs(ui.ctx(), p, s);
         self.viewer(ui.ctx(), p);
+        self.voice_frame(true);
         lock
     }
 
@@ -1399,6 +1408,7 @@ impl Chat {
                             picked: self.picked.as_deref(),
                             threads: self.threads.as_ref(),
                             rows: None,
+                            voices: &self.voices,
                             can_pin,
                             ssh: match at {
                                 Open::Chat(i) => Some((&self.engine, i)),
@@ -1713,7 +1723,7 @@ impl Chat {
                 if std::mem::take(&mut self.focus_thread) {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
-                let (format, emoji) = markdown::toolbar(ui, p);
+                let (format, emoji) = markdown::toolbar(ui, p, |_| {});
                 let ctrl_j = ui.memory(|m| m.has_focus(id))
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
                 if emoji.clicked() || ctrl_j {
@@ -1762,6 +1772,7 @@ impl Chat {
                     picked: None,
                     threads: self.threads.as_ref(),
                     rows: Some(&rows),
+                    voices: &self.voices,
                     can_pin: self.engine.can_pin_group(g),
                     ssh: None,
                     feed: None,
@@ -1924,6 +1935,7 @@ impl Chat {
                     Err(e) => self.status = e,
                 }
             }
+            Act::Voice(n, press) => self.play_message(at, n, press),
             Act::Star(n) => {
                 if let Err(e) = self.engine.toggle_star(n) {
                     self.status = e;
@@ -2833,7 +2845,17 @@ impl Chat {
         }
         // The channel too: Undo is kept by id (audit 2026-12-23, finding 8).
         let id = ui.make_persistent_id(("composer", self.open, self.group, self.feed));
-        let (format, emoji) = markdown::toolbar(ui, p);
+        self.voice_bar(ui, p, at);
+        // ADR-099: not where a document cannot go.
+        let voice = match at {
+            Open::Chat(_) => contact_chat,
+            Open::Group(g) => self.write_channel(g).is_ok(),
+        };
+        let (format, emoji) = markdown::toolbar(ui, p, |ui| {
+            if voice {
+                self.mic_button(ui, p);
+            }
+        });
         let ctrl_j = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
         if emoji.clicked() || ctrl_j {
             self.toggle_emoji(false);
@@ -3396,6 +3418,8 @@ struct View<'a> {
     /// The thread panel: only these rows, in this order, with no quote and
     /// no way into a thread (audit 2026-12-06b, finding 8).
     rows: Option<&'a [usize]>,
+    /// ADR-099: what plays now.
+    voices: &'a Voices,
     /// ADR-064: the menu offers Pin, and Unpin on the pinned message.
     can_pin: bool,
     /// ADR-082: a 1:1 chat or Notes, where an SSH key may be offered.
@@ -3866,8 +3890,17 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             // ADR-044: decoded only on this click. One row, right under the file.
             let image = m.file.as_ref().is_some_and(|f| !m.mine && f.viewable());
             let offered = m.file.as_ref().is_some_and(|f| !m.mine && f.offered());
+            // ADR-099: the same, whether recording is on or not.
+            let voice = m.file.as_ref().filter(|_| !m.mine);
+            let voice = voice.and_then(|f| Some((f.id, f.playable()?)));
             if image || unsaved || offered {
                 ui.horizontal(|ui| {
+                    if let Some((id, packets)) = voice
+                        && let Some(press) =
+                            voice_message::controls(ui, p, packets, v.voices.plays(id))
+                    {
+                        act = Some(Act::Voice(n, press));
+                    }
                     if image && ui.link(RichText::new("View").color(p.accent)).clicked() {
                         act = Some(Act::View(n));
                     }
@@ -4245,7 +4278,7 @@ fn shift_enter(e: &egui::Event) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
     use termchat_core::proto::Ref;
@@ -4643,7 +4676,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn texts(out: &egui::FullOutput) -> String {
+    pub(crate) fn texts(out: &egui::FullOutput) -> String {
         fn walk(s: &egui::Shape, acc: &mut String) {
             match s {
                 egui::Shape::Text(t) => {
@@ -4880,6 +4913,7 @@ mod tests {
             (Dialog::Export, "Export this chat"),
             (Dialog::Carry, "Carry messages by hand?"),
             (Dialog::Calls, "Turn on voice calls?"),
+            (Dialog::VoiceMessages, "Turn on voice messages?"),
             (
                 Dialog::CarrySave {
                     error: String::new(),
