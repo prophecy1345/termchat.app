@@ -82,6 +82,7 @@ Start a line with `/` to see commands. Press **Tab** to complete a command or a 
 | `/search text` | Search this direct chat or Notes. From a group, search all chats. |
 | `/mute 1d` | Mute the chat, the whole group in #general, or the current channel elsewhere. Choose `1h`, `1d`, `always` or `off`. |
 | `/help` | Show the commands and their arguments. |
+| `/decline` | Decline the [call](calls.md) that rings. Known only while it rings; **F12** does the same. |
 
 A slash followed by a letter starts a command. Unknown commands stay local. To send a literal slash, double it. For example, `//usr/bin` sends `/usr/bin`. A line starting with `/1` or `/ ` is ordinary text.
 

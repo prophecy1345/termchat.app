@@ -385,6 +385,25 @@ that shows when someone was active, for as long as Prometheus keeps it.
   deleted file can often be recovered from a stick, and a wipe does not reach
   it. The plain settings file says whether this is on. The relay learns nothing
   of a message confirmed by a file.
+- **Voice calls (ADR-098).** Off by default, experimental. The voice goes through
+  the home relay of the one who calls, on a connection of its own from each
+  side, never directly: neither side learns the other's IP address from it. The
+  relay learns more than from messages: that two connections share a room, so
+  that **two addresses had a call, for certain**, when it began and how long it
+  lasted, with both IP addresses unless Tor is on. It keeps none of this in its
+  database or logs. It does not learn who they are, their keys, a word of it,
+  or who speaks when: packets have one size and one pace, in silence and with
+  the microphone muted too. Whoever watches the network of both sees two steady
+  streams that begin and end together. The voice is encrypted with Megolm, from
+  keys made for the one call and sent inside Olm; they stay in memory and are
+  wiped at the end, but do not change within the call, so whoever takes one from
+  memory hears that call to its end. Until its safety number is compared, a
+  contact may be someone in the middle, in a call as in a chat. The voice of a contact is decoded by a young
+  Rust decoder without `unsafe`, only after the answer and only from packets
+  that passed Megolm: a hostile contact can end the call, and we know of no way
+  further. It runs beside the engine, not in a process of its own. Accepted contacts learn that you take calls. The
+  operating system knows that termchat.app uses the microphone. The other side can always record. The
+  plain settings file says whether calls are on.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

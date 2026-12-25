@@ -68,6 +68,10 @@ Android 17 asks for access to nearby devices when you turn it on. termchat.app n
 
 No Wi-Fi in reach at all? [Messages carried by hand](settings.md#messages-carried-by-hand), in a file on a USB stick.
 
+## Voice calls
+
+Experimental and off by default: [Voice calls](calls.md). The phone rings only while termchat.app is unlocked and connected.
+
 ## Privacy on the phone
 
 - The app's screen cannot be captured: screenshots and the recent-apps preview stay blank.

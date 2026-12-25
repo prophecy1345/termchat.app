@@ -1,6 +1,6 @@
 # ADR-098: voice calls between two people
 
-Status: **accepted** 2026-12-25 (owner: all five questions as proposed), stages 1 to 3 built (relay, engine, desktop, Android). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
+Status: **accepted** 2026-12-25 (owner: all five questions as proposed), all four stages built (relay, engine, desktop, Android, terminal). Русская версия: [098-voice-calls.ru.md](098-voice-calls.ru.md). PLAN.md V1. Builds on [ADR-004](004-tor.md), [ADR-023](023-anonymous-queues.md), [ADR-027](027-small-private-groups.md) (Megolm) and [ADR-060](060-relay-ingress-budget.md). Video, group calls and voice messages are not decided here.
 
 ## Context
 
@@ -50,7 +50,7 @@ Our plan of 2026-12-04 was WebRTC with SFrame and a TURN server. WebRTC exists f
 - It rings for 45 seconds on all devices of the contact. The first to answer wins, and the caller's app stops the others.
 - An offer that arrives more than 60 seconds late does not ring. The chat shows a missed call.
 - Do not disturb and the contact's own mute hold for calls too: no sound, only a missed call.
-- If both call each other at once, the call of the smaller identity key goes on.
+- If both call each other at once, the call of the smaller identity key goes on. On a linked device that is the key of the main one.
 - Call signals never go by LoRa or in a carried file. The chat keeps one line, such as "call, 4 min".
 
 ### 7. Tor
@@ -130,6 +130,12 @@ Not tested yet: a call between two people with real microphones, echo in a real 
 - For Google Play the owner has to declare: the full-screen intent, the microphone foreground service, and the microphone in the data safety form.
 
 Checked on an emulator against a real relay: calls both ways, mute, background, lock screen, declining. Not tested: a real phone, how it sounds, echo, Bluetooth, Android before 12, a push wake-up.
+
+## Built in stage 4
+
+- Terminal: a card with the caller's name; **F12**, a click or `/decline` declines. The command exists only while it rings. With `--plain` a line announces the call. The switch is here too: the main device tells the contacts about calls, and that can be a terminal.
+- A page of the guide, the threat model, the privacy policy, the FAQ, the comparison and rule 9.
+- [A review of the call code](../security/review-2026-12-25.md).
 
 ## Rejected
 

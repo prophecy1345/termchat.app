@@ -85,6 +85,10 @@ From 0.94.0 messages, and from 0.95.0 documents too, can go to a contact in a fi
 
 Whoever finds the file sees that it is from termchat.app, how many messages and documents are in it and about how large they are. If they find two files with the same document, they can tell. The text, the names and the keys stay hidden. A deleted file can often be recovered from a stick, so keep it out of the wrong hands or destroy it.
 
+## Voice calls
+
+Experimental and off by default. Where the switch is on each app, and what a call reveals: [Voice calls](calls.md).
+
 ## Where data lives
 
 | | |

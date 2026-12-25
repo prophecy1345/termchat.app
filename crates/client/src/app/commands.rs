@@ -94,6 +94,12 @@ impl Main {
             return false;
         }
         let line = self.input.take();
+        // ADR-098: a command only while somebody calls.
+        if line.trim() == "/decline" && self.caller().is_some() {
+            self.engine.hang_up();
+            self.status = "call declined".into();
+            return true;
+        }
         self.status = match parse(&line).and_then(|(action, arg)| self.execute(action, arg)) {
             Ok(done) => done,
             Err(e) => {

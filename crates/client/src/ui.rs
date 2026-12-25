@@ -16,9 +16,9 @@ use termchat_core::proto::Invite;
 use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
-    AI_TAB, AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup,
-    ROW_KEY, SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock, VimMode,
-    VimTarget,
+    AI_TAB, AdminChange, App, Compose, DECLINE, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget,
+    Popup, ROW_KEY, SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
+    VimMode, VimTarget,
 };
 use crate::data::{Contact, MsgKey, Status, reaction_buckets};
 use crate::engine;
@@ -179,34 +179,41 @@ pub fn render(f: &mut Frame, app: &App) {
         Screen::Unlock(u) => unlock(f, t, &mut h, u),
         Screen::Main(m) => {
             main(f, t, &mut h, m, &app.settings);
-            toasts(f, t, &mut h, &app.toasts, m.popup.is_none());
+            toasts(f, t, &mut h, &app.toasts, m);
         }
     }
 }
 
-/// New-message cards stacked in the bottom-right corner, newest lowest.
+/// New-message cards stacked in the bottom-right corner, newest lowest, and
+/// under them the call that rings.
 /// Clickable only when no window is open, so a click cannot switch the
 /// contact under a window (delete, report) that acts on it.
-fn toasts(f: &mut Frame, t: &Palette, h: &mut Hits, toasts: &[Toast], clickable: bool) {
+fn toasts(f: &mut Frame, t: &Palette, h: &mut Hits, toasts: &[Toast], m: &Main) {
+    let bold = Style::new().fg(t.text).add_modifier(Modifier::BOLD);
+    let ringing = m.caller().map(|name| {
+        let more = Line::styled("  F12 decline · answer on another device", bold);
+        (format!("{name} is calling"), Some(more), DECLINE)
+    });
+    let cards = (0..TOAST_KEY).zip(toasts);
+    let cards = cards.map(|(i, c)| (c.text.clone(), None, KeyCode::F(TOAST_KEY + i)));
     let area = f.area();
-    let w = area.width.min(44);
+    let w = area.width.min(46);
     let mut y = area.bottom().saturating_sub(2);
-    for (i, toast) in (0..TOAST_KEY).zip(toasts).rev() {
-        if y < area.y + 3 {
+    for (text, more, code) in ringing.into_iter().chain(cards.rev()) {
+        let rows = if more.is_some() { 4 } else { 3 };
+        if y < area.y + rows {
             break;
         }
-        y -= 3;
-        let card = Rect::new(area.right().saturating_sub(w + 1), y, w, 3);
+        y -= rows;
+        let card = Rect::new(area.right().saturating_sub(w + 1), y, w, rows);
         f.render_widget(Clear, card);
-        let line = Line::from(vec![
+        let first = Line::from(vec![
             Span::styled("● ", Style::new().fg(t.accent)),
-            Span::styled(
-                fit(&toast.text, usize::from(w).saturating_sub(6)),
-                Style::new().fg(t.text).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(fit(&text, usize::from(w).saturating_sub(6)), bold),
         ]);
+        let lines: Vec<_> = std::iter::once(first).chain(more).collect();
         f.render_widget(
-            Paragraph::new(line).block(
+            Paragraph::new(lines).block(
                 Block::bordered()
                     .border_style(Style::new().fg(t.overlay0))
                     .padding(Padding::horizontal(1))
@@ -214,8 +221,8 @@ fn toasts(f: &mut Frame, t: &Palette, h: &mut Hits, toasts: &[Toast], clickable:
             ),
             card,
         );
-        if clickable {
-            h.keys.push((card, key(KeyCode::F(TOAST_KEY + i))));
+        if m.popup.is_none() {
+            h.keys.push((card, key(code)));
         }
     }
 }
@@ -2010,6 +2017,7 @@ fn manual() -> &'static str {
             include_str!("../../../docs/guide/first-run.md"),
             include_str!("../../../docs/guide/contacts.md"),
             include_str!("../../../docs/guide/messages.md"),
+            include_str!("../../../docs/guide/calls.md"),
             include_str!("../../../docs/guide/devices.md"),
             include_str!("../../../docs/guide/terminal.md"),
             include_str!("../../../docs/guide/safety.md"),
@@ -4037,6 +4045,14 @@ no keys, no names. They get blocked in your groups either way.
             let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
             let lines = plain(&m.engine.nearby_notice());
             window(f, t, h, "turn on nearby?", lines, &buttons, 70, false);
+        }
+        Popup::Calls => {
+            let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
+            let lines = plain(&format!(
+                "{}\n\nThe terminal app has no sound: it shows who calls and can decline. Talk in the desktop app or on Android.",
+                engine::Engine::calls_notice()
+            ));
+            window(f, t, h, "turn on voice calls?", lines, &buttons, 70, false);
         }
         Popup::Carry => {
             let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];

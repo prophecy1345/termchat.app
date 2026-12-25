@@ -106,6 +106,7 @@ async fn every_window_works_on_a_small_screen() {
         (bob, Popup::Nearby),
         (bob, Popup::Lora(input(), "no such place".into())),
         (bob, Popup::Carry),
+        (bob, Popup::Calls),
         (bob, Popup::CarryGap(long.clone(), "/tmp/x".into())),
         (bob, Popup::Form(Form::new(Kind::CarrySave))),
         (bob, Popup::Form(Form::new(Kind::CarryOpen))),
@@ -247,7 +248,8 @@ async fn nearby_asks_before_it_turns_on() {
     assert!(label(&mut app, 8).starts_with("nearby"));
     assert!(label(&mut app, 9).starts_with("LoRa radio"));
     assert!(label(&mut app, 10).starts_with("carry messages"));
-    assert!(label(&mut app, 11).starts_with("wipe"));
+    assert!(label(&mut app, 11).starts_with("voice calls"));
+    assert!(label(&mut app, 12).starts_with("wipe"));
     let choose = |app: &mut App, at| {
         main(app).popup = Some(Popup::Settings { tab: 3, at });
         press(app, KeyCode::Enter);
@@ -271,16 +273,21 @@ async fn nearby_asks_before_it_turns_on() {
     choose(&mut app, 8);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
     assert!(!Settings::load(&path).nearby);
-    choose(&mut app, 11);
+    choose(&mut app, 12);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
-    // A linked device has no such row, and the wipe stays the last one.
+    // A linked device has only the calls, and the wipe stays the last one.
     main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
         ed25519: [1; 32],
         curve25519: [2; 32],
         signature: [3; 64],
     });
-    assert!(label(&mut app, 8).starts_with("wipe"));
+    assert!(label(&mut app, 8).starts_with("voice calls"));
     choose(&mut app, 8);
+    press(&mut app, KeyCode::Esc);
+    let back = &main(&mut app).popup;
+    assert!(matches!(back, Some(Popup::Settings { tab: 3, at: 8 })));
+    assert!(label(&mut app, 9).starts_with("wipe"));
+    choose(&mut app, 9);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -553,5 +560,148 @@ async fn a_channel_keeps_its_marks_and_takes_its_forms_along() {
     // The text goes where the person says.
     m.switch_feed(engine::GroupFeed::default());
     assert_eq!(&*m.input, "for dev only!");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// ADR-098: calls ask before they turn on; a call that rings shows who it is
+/// and is declined with F12 over any window, or with a command that exists
+/// only then. Never a microphone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_shows_who_and_is_declined() {
+    use termchat_core::proto::CALLS_LEVEL;
+    use termchat_relay::{Config, Limits, serve};
+    let dir = std::env::temp_dir().join(format!("termchat-tui-call-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let config = Config {
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        db: None,
+        reports: None,
+        limits: Limits::default(),
+    };
+    tokio::spawn(serve(listener, None, config));
+    let [ours, mut alice] = ["bob", "alice"].map(|nickname| {
+        let setup = Setup {
+            relay_url: &url,
+            onion_url: None,
+            tor: false,
+            nickname,
+            password: "correct horse battery staple violin",
+        };
+        Engine::setup(&dir.join(nickname).join("state"), &setup).unwrap()
+    });
+    let mut app = App::new(dir.join("none"));
+    app.settings.sound = false;
+    app.screen = Screen::Main(Main::new(ours, &dir.join("bob").join("state")));
+    async fn until(app: &mut App, alice: &mut Engine, done: impl Fn(&mut App, &Engine) -> bool) {
+        let start = Instant::now();
+        while !done(app, alice) {
+            assert!(start.elapsed() < Duration::from_secs(60), "too long");
+            while let Ok(ev) = main(app).engine.events.try_recv() {
+                app.on_relay(ev);
+            }
+            while let Ok(ev) = alice.events.try_recv() {
+                alice.on_relay(ev);
+            }
+            app.on_tick();
+            alice.tick();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    fn person(e: &Engine) -> Option<&Contact> {
+        e.data.contacts.iter().find(|c| !c.notes)
+    }
+    until(&mut app, &mut alice, |app, _| {
+        main(app).engine.data.invite_queue.is_some()
+    })
+    .await;
+    let invite = main(&mut app).engine.invite().unwrap();
+    alice.add(&invite, false).unwrap();
+    until(&mut app, &mut alice, |app, _| {
+        person(&main(app).engine).is_some()
+    })
+    .await;
+    let m = main(&mut app);
+    let key = person(&m.engine).unwrap().key;
+    m.engine.accept(m.engine.index(&key).unwrap());
+    until(&mut app, &mut alice, |app, alice| {
+        let knows = |e: &Engine| person(e).is_some_and(|c| c.understands >= CALLS_LEVEL);
+        knows(alice) && knows(&main(app).engine)
+    })
+    .await;
+
+    // Off: nothing to see, and no command.
+    main(&mut app).input = Input::from("/decline");
+    press(&mut app, KeyCode::Enter);
+    assert!(main(&mut app).status.starts_with("unknown command"));
+    main(&mut app).input = Input::default();
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 11 });
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.settings.calls);
+    let shot = draw(&app, (80, 30)).all();
+    assert!(
+        shot.contains("turn on voice calls?") && shot.contains("no sound"),
+        "{shot}"
+    );
+    press(&mut app, KeyCode::Char('y'));
+    let path = settings::path(&main(&mut app).path);
+    assert!(app.settings.calls && Settings::load(&path).calls);
+    main(&mut app).popup = None;
+
+    alice.set_calls(true);
+    let bob = person(&alice).unwrap().key;
+    let i = alice.index(&bob).unwrap();
+    alice.send(i, "hello").unwrap();
+    let m = main(&mut app);
+    let i = m.engine.index(&key).unwrap();
+    m.engine.send(i, "hello").unwrap();
+    let ringing = |app: &mut App, _: &Engine| main(app).caller().is_some();
+    let over =
+        |app: &mut App, alice: &Engine| main(app).engine.call().is_none() && alice.call().is_none();
+    for command in [false, true] {
+        until(&mut app, &mut alice, |_, alice| alice.calls_with(&bob)).await;
+        alice.start_call(&bob).unwrap();
+        until(&mut app, &mut alice, ringing).await;
+        until(&mut app, &mut alice, |app, _| app.call_rang.is_some()).await;
+        let shot = draw(&app, (80, 24));
+        let all = shot.all();
+        assert!(
+            all.contains("alice") && all.contains("is calling") && all.contains("F12 decline"),
+            "{all}"
+        );
+        for size in SIZES {
+            assert!(draw(&app, size).all().contains("F12 decline"), "{size:?}");
+        }
+        assert!(shot.hits.keys.iter().any(|(_, k)| k.code == DECLINE));
+        assert!(main(&mut app).engine.call_audio().is_none());
+        if command {
+            // As `--plain` does it.
+            let mut s = plain::Session::default();
+            let m = main(&mut app);
+            s.refresh(m);
+            assert!(s.out[0].contains("is calling. /decline declines"));
+            s.submit(m, "/decline").unwrap();
+            s.refresh(m);
+            assert!(s.out.iter().any(|l| l == "call declined"));
+            assert!(s.out.iter().any(|l| l.contains("no longer rings")));
+        } else {
+            // A window takes the click away, not the key.
+            main(&mut app).popup = Some(Popup::Commands);
+            let keys = draw(&app, (80, 24)).hits.keys;
+            assert!(keys.iter().all(|(_, k)| k.code != DECLINE));
+            press(&mut app, DECLINE);
+            assert!(matches!(main(&mut app).popup, Some(Popup::Commands)));
+            main(&mut app).popup = None;
+        }
+        until(&mut app, &mut alice, over).await;
+        app.on_tick();
+        assert!(app.call_rang.is_none());
+        assert!(!draw(&app, (80, 24)).all().contains("is calling"));
+        let told = person(&alice).unwrap().messages.last().unwrap();
+        assert_eq!(told.text, "call, declined");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

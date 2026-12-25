@@ -77,7 +77,7 @@ fn key(msg: &Msg) -> Key {
     )
 }
 #[derive(Default)]
-struct Session {
+pub(super) struct Session {
     chats: Vec<HitChat>,
     channels: Vec<(usize, GroupFeed)>,
     active: Option<(usize, GroupFeed)>,
@@ -88,8 +88,9 @@ struct Session {
     unread: HashMap<usize, (usize, bool)>,
     before: Option<Key>,
     day: String,
-    out: Vec<String>,
+    pub(super) out: Vec<String>,
     once: bool,
+    caller: Option<String>,
 }
 impl Session {
     fn say(&mut self, text: impl AsRef<str>) {
@@ -238,7 +239,17 @@ impl Session {
         }
     }
     // Compare after a relay event, tick or submission, never on each keystroke.
-    fn refresh(&mut self, m: &Main) {
+    pub(super) fn refresh(&mut self, m: &Main) {
+        let caller = (m.caller()).map(|name| name.replace('·', ", fingerprint starts "));
+        if caller != self.caller {
+            match &caller {
+                Some(name) => self.say(format!(
+                    "{name} is calling. /decline declines, answer on another device"
+                )),
+                None => self.say("The call no longer rings here"),
+            }
+            self.caller = caller;
+        }
         self.list(m, "");
         let current = chat(m, m.selected).map(|c| (number(&mut self.chats, c), m.feed));
         let changed = current != self.active;
@@ -329,7 +340,7 @@ impl Session {
         });
     }
 
-    fn submit(&mut self, m: &mut Main, text: &str) -> Result<(), String> {
+    pub(super) fn submit(&mut self, m: &mut Main, text: &str) -> Result<(), String> {
         if self.once {
             self.once = false;
             return m.engine.send_once(m.selected, text);

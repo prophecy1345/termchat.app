@@ -72,6 +72,8 @@ pub struct App {
     /// New-message cards, oldest first.
     pub toasts: Vec<Toast>,
     last_sound: Option<Instant>,
+    /// ADR-098: when a call last sounded, while it rings.
+    call_rang: Option<Instant>,
     pub quit: bool,
 }
 
@@ -160,6 +162,8 @@ pub enum Popup {
     Lora(Input, String),
     /// ADR-097: what turning files carried by hand on means.
     Carry,
+    /// ADR-098: what turning calls on tells, and to whom.
+    Calls,
     /// ADR-097: earlier messages have not come; the file, to open anyway.
     CarryGap(String, PathBuf),
     /// Ctrl+P, with the highlighted row.
@@ -487,6 +491,10 @@ const MAX_TOASTS: usize = 4;
 const TOAST_FOR: Duration = Duration::from_secs(5);
 /// A click on card `i` is `F(TOAST_KEY + i)`.
 pub const TOAST_KEY: u8 = 150;
+/// ADR-098: declines the call that rings, over any window.
+pub const DECLINE: KeyCode = KeyCode::F(12);
+/// Between two sounds of a call that rings.
+const RING_EVERY: Duration = Duration::from_secs(3);
 
 pub struct Main {
     pub engine: Box<Engine>,
@@ -561,6 +569,7 @@ impl App {
             focused: None,
             toasts: Vec::new(),
             last_sound: None,
+            call_rang: None,
             path,
             quit: false,
         }
@@ -671,6 +680,20 @@ impl App {
                 }
             }
         }
+        self.ring();
+    }
+
+    /// The system notification of a call comes once, the sound until it ends.
+    fn ring(&mut self) {
+        if !matches!(&self.screen, Screen::Main(m) if m.caller().is_some()) {
+            self.call_rang = None;
+        } else if self.call_rang.is_none_or(|t| t.elapsed() >= RING_EVERY) {
+            let again = self.call_rang.replace(Instant::now()).is_some();
+            // Even right after a message.
+            self.last_sound = None;
+            let focused = if again { Some(true) } else { self.focused };
+            chime(&mut self.last_sound, &self.settings, focused);
+        }
     }
 
     /// Input in an unlocked app: `true` if it came too late, and the app locked.
@@ -759,6 +782,9 @@ impl App {
                 };
                 if ctrl && k.code == KeyCode::Char('k') {
                     self.lock();
+                } else if k.code == DECLINE && m.caller().is_some() {
+                    m.engine.hang_up();
+                    m.absorb();
                 } else if let KeyCode::F(f) = k.code
                     && (TOAST_KEY..TOAST_KEY + 10).contains(&f)
                 {
@@ -1096,6 +1122,19 @@ impl Main {
             main.status = e;
         }
         main
+    }
+
+    /// ADR-098: who calls us and waits for an answer.
+    pub fn caller(&self) -> Option<String> {
+        let (key, stage) = self.engine.call()?;
+        let i = self.engine.index(&key)?;
+        (stage == engine::CallStage::Ringing)
+            .then(|| crate::ui::name(self, &self.engine.data.contacts[i]))
+    }
+
+    /// Where voice calls are in the settings: after what only a main device has.
+    fn calls_row(&self) -> usize {
+        if self.engine.is_primary() { 11 } else { 8 }
     }
 
     fn public_invite(&mut self, renew: bool) -> Option<Popup> {
@@ -2995,7 +3034,11 @@ impl Main {
                     s.carry,
                 )
             }))
-            .chain([row("wipe everything from this device", false)])
+            // ADR-098.
+            .chain([
+                row("voice calls (experimental): see who calls", s.calls),
+                row("wipe everything from this device", false),
+            ])
             .collect(),
             _ => self
                 .ai_rows()
@@ -3118,6 +3161,13 @@ impl Main {
                 }
                 s.carry = false;
                 self.engine.set_carry(false);
+            }
+            (3, n) if n == self.calls_row() => {
+                if !s.calls {
+                    return Some(Popup::Calls);
+                }
+                s.calls = false;
+                self.engine.set_calls(false);
             }
             (3, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
             (0, _) => {
@@ -3602,6 +3652,21 @@ impl Main {
                 KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 10 }),
                 _ => Some(Popup::Carry),
             },
+            Popup::Calls => {
+                let at = self.calls_row();
+                match k.code {
+                    KeyCode::Char('y') => {
+                        settings.calls = true;
+                        self.engine.set_calls(true);
+                        if let Err(e) = settings.save(&settings::path(&self.path)) {
+                            self.status = format!("cannot save settings: {e}");
+                        }
+                        Some(Popup::Settings { tab: 3, at })
+                    }
+                    KeyCode::Esc => Some(Popup::Settings { tab: 3, at }),
+                    _ => Some(Popup::Calls),
+                }
+            }
             Popup::CarryGap(why, file) => match k.code {
                 KeyCode::Char('y') => match self.engine.carry_open(&file, true) {
                     Ok(gap) => gap.map(|why| Popup::CarryGap(why, file)),

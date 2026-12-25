@@ -13,6 +13,7 @@ These pages say how to use it, step by step. Each section stands on its own; the
 
 - New here: [Install](install.md), then [First run](first-run.md), then [Contacts](contacts.md).
 - Moving to a new device, or worried about losing it: [Backups, locking, wiping](safety.md).
+- Talking by voice, experimental and off by default: [Voice calls](calls.md).
 - A trip where your phone may be searched: [Travelling](travel.md).
 - A small screen or a home-made device: [Raspberry Pi and cyberdecks](raspberry-pi.md).
 - Messages from a server or a script: [Scripts and servers](scripts.md).
