@@ -2611,6 +2611,8 @@ impl Chat {
                         for (k, c) in self.engine.data.contacts.iter().enumerate() {
                             if k == i
                                 || c.own
+                                || c.notes
+                                || c.ai
                                 || c.blocked
                                 || c.left
                                 || self.engine.is_request(&c.key)

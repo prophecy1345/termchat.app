@@ -1314,7 +1314,7 @@ internal fun RemindIn(m: Model, place: Place, key: MessageKey, done: () -> Unit)
 @Composable
 internal fun Introduce(m: Model, index: UInt, done: () -> Unit) {
     val a = m.account ?: return done()
-    val others = a.contacts().filter { it.index != index && !it.request && !it.blocked && !it.left && !it.needsInvite }
+    val others = a.contacts().filter { it.index != index && !it.notes && !it.ai && !it.request && !it.blocked && !it.left && !it.needsInvite }
     AlertDialog(
         onDismissRequest = done,
         containerColor = Tc.surface,
