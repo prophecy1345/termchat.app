@@ -116,3 +116,7 @@ doc = false
 [[bin]]
 name = "voice"
 path = "fuzz_targets/voice.rs"
+
+# Without its debug log and a panic: vendor/opus-decoder/README.md.
+[patch.crates-io]
+opus-decoder = { path = "../vendor/opus-decoder" }

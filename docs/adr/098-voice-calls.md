@@ -42,7 +42,7 @@ Our plan of 2026-12-04 was WebRTC with SFrame and a TURN server. WebRTC exists f
 - **Decoding**, the part that reads the other side's bytes: `opus-decoder`, which forbids `unsafe` for the whole crate. A malformed packet can make it stop, not corrupt memory.
 - **Encoding** our own microphone: `opus-rs`. It has `unsafe` for speed, but never sees data from the network.
 - Decoding starts only after **Answer**, and only for packets that Megolm has verified.
-- The prototype found a crash: 2 in 97,420 damaged packets (`opus-decoder` 0.1.1, `lib.rs:676`, an index below zero). We report it with a fix. Whatever the codec does, it runs apart from the engine: a crash ends the call, not the app. A fuzz target runs before every release.
+- The prototype found a crash: 2 in 97,420 damaged packets (`opus-decoder` 0.1.1, `lib.rs:676`, an index below zero). termchat uses a patched copy in `vendor/opus-decoder`: without this crash, and without a debug log that the original opens as a file for every frame. Whatever the codec does, it runs apart from the engine: a crash ends the call, not the app. A fuzz target runs before every release.
 
 ### 6. Ringing
 

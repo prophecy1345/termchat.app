@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.95.1"
@@ -30,3 +31,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# Without its debug log and a panic: vendor/opus-decoder/README.md.
+[patch.crates-io]
+opus-decoder = { path = "vendor/opus-decoder" }

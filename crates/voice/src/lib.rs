@@ -68,7 +68,8 @@ impl Decoder {
                 return Err(CodecError);
             }
             let decoder = &mut self.0;
-            // opus-decoder 0.1.1 panics on some damaged frames.
+            // No panic is known in our copy (vendor/), but these are a
+            // contact's bytes.
             let done = catch_unwind(AssertUnwindSafe(|| decoder.decode_float(frame, out, false)));
             match done {
                 Ok(Ok(FRAME)) => {}

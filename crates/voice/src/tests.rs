@@ -97,6 +97,20 @@ fn damaged_packets_do_no_harm() {
     assert!(good.iter().all(|p| decoder.decode(p).is_ok()));
 }
 
+/// It names more redundancy bytes than it has: opus-decoder 0.1.1 panicked,
+/// ours in vendor/ must not, so this goes around `catch_unwind`.
+#[test]
+fn a_frame_shorter_than_it_says_is_an_error() {
+    let frame = [
+        104, 47, 11, 83, 13, 173, 178, 95, 211, 128, 209, 162, 75, 77, 137, 50, 240, 139, 90, 206,
+        219, 24, 2, 202, 109, 49, 35, 61, 31, 119, 199, 134, 73, 181, 28, 222, 149, 226, 181, 158,
+        137, 36, 70, 64, 46, 26, 76, 16, 102, 32, 188, 53, 113, 121, 67, 255, 70, 196, 247, 132,
+    ];
+    let mut decoder = Decoder::new().unwrap();
+    let mut out = [0.0; FRAME];
+    assert!(decoder.0.decode_float(&frame, &mut out, false).is_err());
+}
+
 #[test]
 fn the_player_waits_a_little_and_never_long() {
     let good = packets(30);

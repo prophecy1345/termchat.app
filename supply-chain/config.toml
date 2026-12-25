@@ -25,6 +25,10 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy.opus-decoder]
+audit-as-crates-io = false
+notes = "ADR-098: our patched copy in vendor/, see its README.md. Reads Opus a contact sent, the riskiest crate of calls. Forbids unsafe, no build script, no files or network outside its tests. Not read line by line."
+
 [[exemptions.accesskit]]
 version = "0.25.2"
 criteria = "safe-to-deploy"
@@ -1361,11 +1365,6 @@ criteria = "safe-to-deploy"
 [[exemptions.oneshot-fused-workaround]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.opus-decoder]]
-version = "0.1.1"
-criteria = "safe-to-deploy"
-notes = "ADR-098: reads Opus a contact sent, the riskiest crate of calls. Forbids unsafe, no build script. Not read line by line. Young: it panics on some damaged frames, which termchat-voice catches and fuzz/fuzz_targets/voice.rs runs into on purpose. It still has the author's debug log: for every frame it tries to append to /Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log (celt/mod.rs:930 and 954; pitch and gain numbers and the time, no sound). Without that folder nothing is written. To be removed before calls are released, see docs/security/review-2026-12-25.md."
 
 [[exemptions.opus-rs]]
 version = "0.1.42"

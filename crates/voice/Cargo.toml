@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# ADR-098: reads what a contact sent; forbids unsafe.
+# ADR-098: reads what a contact sent; forbids unsafe. Patched in vendor/.
 opus-decoder = "0.1.1"
 # ADR-098: our own microphone only; its unsafe never sees network data.
 opus-rs = "0.1.42"
