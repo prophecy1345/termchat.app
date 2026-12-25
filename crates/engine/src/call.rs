@@ -368,10 +368,10 @@ impl Engine {
         if let Some(call) = &self.calls.now {
             // We called each other: the smaller key's call goes on.
             crossed = call.who == who && call.stage == CallStage::Calling;
-            let me = self
-                .slot_for(&who)
-                .map(|s| self.core_at(s).identity().ed25519);
-            if crossed && me.is_some_and(|me| me < who) {
+            // Ours as they know it: on a linked device, the main one's.
+            let main = self.data.primary.as_ref().map(|p| p.ed25519);
+            let me = c.profile.or(main).unwrap_or_else(|| self.me());
+            if crossed && me < who {
                 return;
             }
             if !crossed {

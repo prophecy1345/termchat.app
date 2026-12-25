@@ -125,6 +125,29 @@ async fn crossed_calls_become_one() {
     assert!(e.iter().all(|x| stage(x) == Some(CallStage::Talking)));
 }
 
+/// On a linked device it is the main device's key that decides: the contact
+/// knows no other, and both sides have to choose the same call.
+#[tokio::test(flavor = "multi_thread")]
+async fn crossed_calls_go_by_the_main_key() {
+    let net = Net::new("callcrossdev").await;
+    let (mut e, [_, b]) = callers(&net).await;
+    let i = e[0].index(&b).unwrap();
+    e[0].start_call(&b).unwrap();
+    let key = CallSealer::new().key().to_vec();
+    for (main, then) in [(0, CallStage::Calling), (255, CallStage::Connecting)] {
+        let mut primary = e[0].core().identity();
+        primary.ed25519 = [main; 32];
+        e[0].data.primary = Some(primary);
+        let offer = Body::CallOffer {
+            room: [5; 32],
+            at: now(),
+            key: proto::SecretBytes(key.clone()),
+        };
+        e[0].call_heard(i, b, offer);
+        assert_eq!(stage(&e[0]), Some(then), "{main}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_nobody_takes() {
     let net = Net::new("callmiss").await;
