@@ -133,8 +133,11 @@ pub(super) fn message(m: &Main, row: usize, n: usize, time: &str, reply: Option<
         return format!("Message {n} no longer available");
     }
     if let Some(f) = &msg.file {
+        let voice = f.playable().map(termchat_engine::voice_file::clock);
         let kind = if f.offered() {
             "File offer"
+        } else if voice.is_some() {
+            "Voice message"
         } else if f.picture {
             "Image file"
         } else {
@@ -150,7 +153,8 @@ pub(super) fn message(m: &Main, row: usize, n: usize, time: &str, reply: Option<
         } else {
             ", save it in termchat"
         };
-        return format!("{kind} {from}: {}, {size}{save}", f.name);
+        let long = voice.map_or_else(String::new, |t| format!(", {t} long"));
+        return format!("{kind} {from}: {}, {size}{long}{save}", f.name);
     }
     if let Some(g) = m.group_index() {
         if msg.poll.is_some()

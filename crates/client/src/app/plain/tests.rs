@@ -135,6 +135,15 @@ async fn spoken_events_and_stable_numbers() {
         lines::message(&m, 2, 4, "09:04", None),
         "File offer 4 from bob at 09:04: map.png, 120 KiB, save it in termchat"
     );
+    // ADR-099: no sound here, but the line says how long it is.
+    let voice = termchat_engine::voice_file::pack(&[[7; 180]; 700]).unwrap();
+    let mut file = data::FileMsg::new("x.ogg", voice.len() as u32, Some(voice), None).unwrap();
+    file.done = file.parts() as _;
+    m.engine.data.contacts[i].messages[2].file = Some(file);
+    assert_eq!(
+        lines::message(&m, 2, 4, "09:04", None),
+        "Voice message 4 from bob at 09:04: x.ogg, 127 KiB, 0:42 long, save it in termchat"
+    );
     m.engine.data.contacts[i]
         .messages
         .extend((5..17).map(received));

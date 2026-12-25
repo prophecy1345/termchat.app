@@ -1269,7 +1269,10 @@ fn chat_pane(
         }
         let file = match &msg.file {
             Some(f) if !msg.mine && f.complete() && f.held() => {
-                Some(clean(&format!("▤ {} · unsaved, Ctrl+G", f.label())))
+                // ADR-099: no sound here, but how long it is.
+                let long = f.playable().map(termchat_engine::voice_file::clock);
+                let long = long.map_or_else(String::new, |t| format!(" · voice {t}"));
+                Some(clean(&format!("▤ {}{long} · unsaved, Ctrl+G", f.label())))
             }
             Some(f) if !msg.mine && f.offered() => Some(clean(&format!("▤ {}, Ctrl+G", f.label()))),
             // A text mark for a document: the terminal draws no sprites.
