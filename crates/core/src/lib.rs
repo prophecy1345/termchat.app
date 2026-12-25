@@ -295,16 +295,16 @@ impl Client {
             .and_then(|c| c.sessions.last_mut())
             .ok_or(Error::NoSession)?;
         let seq = s.sent + 1;
-        let padded = Inner {
+        let inner = Inner {
             sender,
             recipient: *to,
             seq,
             body,
-        }
-        .to_padded()?;
+        };
+        let padded = Zeroizing::new(inner.to_padded()?);
         let (olm_type, body) = s
             .session
-            .encrypt(&padded)
+            .encrypt(&*padded)
             .map_err(|_| Error::Olm)?
             .to_parts();
         s.sent = seq;
@@ -382,6 +382,7 @@ impl Client {
                     }
                     continue;
                 };
+                let plain = Zeroizing::new(plain);
                 // ADR-030 amendment 1: authentic but unreadable counts its
                 // `seq`, apart, and goes on as a body of unknown kind.
                 let (inner, unreadable) = match open_inner(&plain, &sender, &me) {
@@ -449,6 +450,7 @@ impl Client {
             .account
             .create_inbound_session(SessionConfig::version_1(), their_curve, pre)
             .map_err(|_| Error::DecryptFailed)?;
+        let plain = Zeroizing::new(created.plaintext);
         // At once, whatever the checks below say: refused once, refused again.
         // Counted under the key Olm vouches for, not the one the relay names.
         self.remember(id, their_curve.to_bytes());
@@ -457,14 +459,14 @@ impl Client {
             None => {
                 // From the invite queue, by someone with no contact under this
                 // Curve25519 key: it may not name a contact we have.
-                let named = Inner::from_padded(&created.plaintext)?.sender;
+                let named = Inner::from_padded(&plain)?.sender;
                 if self.contacts.get(&named).is_some_and(|c| !c.member) {
                     return Err(Error::SenderMismatch);
                 }
                 named
             }
         };
-        let inner = open_inner(&created.plaintext, &sender, &me)?;
+        let inner = open_inner(&plain, &sender, &me)?;
 
         // Unknown, or on the invite queue known only by someone else's word.
         let stranger = match self.contacts.get(&sender) {

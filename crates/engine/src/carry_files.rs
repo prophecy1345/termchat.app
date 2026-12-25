@@ -534,12 +534,12 @@ impl Engine {
             name,
             size,
             expires_in,
-            key,
+            mut key,
         } = body
         else {
             return;
         };
-        let key = Zeroizing::new(key.0);
+        let key = Zeroizing::new(std::mem::take(&mut key.0));
         let c = &mut self.data.contacts[i];
         let done = |f: &FileMsg| f.complete() || f.large.as_ref().is_some_and(|l| l.declined);
         let here = |m: &Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id && done(f));

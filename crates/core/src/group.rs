@@ -200,13 +200,13 @@ impl Groups {
         body: Body,
     ) -> Result<Vec<u8>, Error> {
         let g = self.0.get_mut(&group).ok_or(Error::NoSession)?;
-        let plain = GroupInner {
+        let inner = GroupInner {
             sender: me,
             group,
             body,
-        }
-        .to_padded()?;
-        let message = g.outbound.encrypt(&plain);
+        };
+        let plain = Zeroizing::new(inner.to_padded()?);
+        let message = g.outbound.encrypt(&*plain);
         g.sent = g.sent.saturating_add(1);
         Ok(GroupCiphertext {
             session_id: g.outbound.session_id(),

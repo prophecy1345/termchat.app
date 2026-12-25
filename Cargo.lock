@@ -7329,6 +7329,7 @@ dependencies = [
  "postcard",
  "serde",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 /// Anonymous queues (ADR-023). Version 1 had accounts and is not supported.
 pub const VERSION: u16 = 2;
@@ -1895,9 +1896,16 @@ pub const MAX_GROUP_NAME_BYTES: usize = 64;
 /// A Megolm session key: 229 bytes; room to spare, no more.
 const MAX_GROUP_KEY_BYTES: usize = 512;
 
-/// Bytes that must not show in logs: `Debug` prints their length only.
+/// Bytes that must not show in logs: `Debug` prints their length only. Wiped
+/// when dropped.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretBytes(pub Vec<u8>);
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl std::fmt::Debug for SecretBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2173,6 +2181,12 @@ struct GroupInnerHead {
 }
 
 /// Pads to the smallest bucket (ISO/IEC 7816-4: 0x80, then zeros).
+/// The bytes of `value`, with room for `largest`: a buffer that grows leaves
+/// copies of what it held, keys among them, in freed memory.
+fn plain(value: &impl Serialize, largest: usize) -> Result<Vec<u8>, Error> {
+    postcard::to_extend(value, Vec::with_capacity(largest)).map_err(|_| Error::Malformed)
+}
+
 fn pad(mut buf: Vec<u8>, largest: usize) -> Result<Vec<u8>, Error> {
     let bucket = *BUCKETS
         .iter()
@@ -2206,10 +2220,7 @@ impl Inner {
             Body::FilePart { .. } => LARGE_BUCKET,
             _ => SMALL_BUCKET,
         };
-        pad(
-            postcard::to_allocvec(self).map_err(|_| Error::Malformed)?,
-            largest,
-        )
+        pad(plain(self, largest)?, largest)
     }
 
     pub fn from_padded(bytes: &[u8]) -> Result<Self, Error> {
@@ -2281,10 +2292,7 @@ pub struct GroupInner {
 impl GroupInner {
     pub fn to_padded(&self) -> Result<Vec<u8>, Error> {
         self.check_body()?;
-        pad(
-            postcard::to_allocvec(self).map_err(|_| Error::Malformed)?,
-            SMALL_BUCKET,
-        )
+        pad(plain(self, SMALL_BUCKET)?, SMALL_BUCKET)
     }
 
     pub fn from_padded(bytes: &[u8]) -> Result<Self, Error> {
@@ -3031,6 +3039,21 @@ mod tests {
             seq: 7,
             body,
         }
+    }
+
+    /// A buffer that grew would have left a copy of the key behind.
+    #[test]
+    fn a_key_is_written_once() {
+        let body = Body::CallOffer {
+            room: [1; 32],
+            at: 1,
+            key: SecretBytes(vec![9; 229]),
+        };
+        let raw = plain(&with(body), SMALL_BUCKET).unwrap();
+        let (at, room) = (raw.as_ptr(), raw.capacity());
+        let padded = super::pad(raw, SMALL_BUCKET).unwrap();
+        assert_eq!((padded.as_ptr(), padded.capacity()), (at, room));
+        assert!(std::mem::needs_drop::<SecretBytes>());
     }
 
     /// Pads raw `Inner` bytes the way `to_padded` does.
