@@ -3450,7 +3450,7 @@ impl Engine {
             Body::Note { body } if self.data.contacts[i].own && self.lists(&sender) => {
                 return self.own_note(*body, observe);
             }
-            Body::Note { .. } => return self.persist(),
+            Body::Note { .. } | Body::NoteEdit { .. } => return self.persist(),
             // ADR-045: introductions, between accepted contacts only.
             Body::IntroAsk { .. }
             | Body::IntroGrant { .. }
@@ -3539,7 +3539,7 @@ impl Engine {
             }
             Body::NoVoice { on } => {
                 if !got.request {
-                    self.data.contacts[i].no_voice.theirs = on;
+                    self.no_voice_heard(i, on);
                 }
                 return self.persist();
             }
@@ -4726,13 +4726,19 @@ impl Engine {
             return Err("an edit cannot be empty; delete the message instead".into());
         }
         let id = self.target(i, m)?.id;
-        let body = Body::Edit {
-            id,
-            text: text.to_string(),
-        };
         let was = self.data.contacts[i].clone();
+        // ADR-046, amendment 5: after all we have seen, and by the clock after
+        // what we have not.
+        let version = now().max(was.messages[m].version.saturating_add(1));
+        let body = match (was.notes, text.to_string()) {
+            (true, text) => Body::NoteEdit { id, text, version },
+            (false, text) => Body::Edit { id, text },
+        };
         self.own_change(i, m, body)?;
         let msg = &mut self.data.contacts[i].messages[m];
+        if was.notes {
+            msg.version = version;
+        }
         // Still queued: it goes out with the new text, as a first version.
         msg.edited = msg.status != Status::Queued;
         msg.replace_text(text.to_string());

@@ -78,14 +78,27 @@ impl Engine {
         (self.data.contacts.get(i)).is_some_and(|c| c.no_voice.theirs)
     }
 
+    /// On a linked device, the word of the main one (ADR-100, amendment 1).
     pub(super) fn takes_no_voice(&self) -> bool {
-        self.choices.no_voice
+        match self.data.primary.as_ref().map(|p| self.index(&p.ed25519)) {
+            Some(main) => main.is_some_and(|i| self.refuses_voice(i)),
+            None => self.choices.no_voice,
+        }
+    }
+
+    /// Contact `i`, or our main device, says whether to send voice messages.
+    pub(super) fn no_voice_heard(&mut self, i: usize, on: bool) {
+        let c = &self.data.contacts[i];
+        if !c.own || self.data.primary.as_ref().map(|p| p.ed25519) == Some(c.key) {
+            self.data.contacts[i].no_voice.theirs = on;
+        }
     }
 
     /// Document `id` from contact `i` is whole: no Play if we take none.
     pub(super) fn unwanted_voice(&mut self, i: usize, id: u32) {
+        let unwanted = self.takes_no_voice();
         let msgs = &mut self.data.contacts[i].messages;
-        if self.choices.no_voice
+        if unwanted
             && let Some(m) = file_row(msgs, id)
             && let Some(f) = &mut msgs[m].file
         {
@@ -138,7 +151,7 @@ impl Engine {
         c.understands >= about.level()
             && about.of(c).told.unwrap_or_default() != word
             && !(self.choices.telling.values()).any(|t| *t == (c.key, about, word))
-            && self.callable(i)
+            && (self.callable(i) || about == About::NoVoice && c.own && self.lists(&c.key))
             && self.is_primary()
             // With Tor on, a relay without an onion address has no link:
             // nothing is encrypted for it.

@@ -1772,3 +1772,92 @@ async fn a_device_linked_later_hears_of_no_voice_messages() {
     pump(&mut e, |e| refuses(&e[3])).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-046, amendment 5: edits that cross leave one text on every device, and
+/// one made later wins even where the other never came.
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_note_that_cross_end_the_same() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-x-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let ready = |x: &Engine| x.notes_reach_a_device().is_some();
+    pump(&mut e, |e| ready(&e[0]) && ready(&e[1])).await;
+    let list = "- [ ] a\n- [ ] b";
+    let i = [e[0].notes().unwrap(), e[1].notes().unwrap()];
+    e[0].send(i[0], list).unwrap();
+    pump(&mut e, |e| notes(&e[1]) == [list]).await;
+    let row = |x: &Engine, i: usize| {
+        let all = &x.data.contacts[i].messages;
+        all.iter().position(|m| m.id.is_some()).unwrap()
+    };
+    let m = [row(&e[0], i[0]), row(&e[1], i[1])];
+    e[0].switch_task(i[0], m[0], 0, list).unwrap();
+    e[1].switch_task(i[1], m[1], 1, list).unwrap();
+    assert_ne!(notes(&e[0]), notes(&e[1]));
+    settle(&mut e, 1500).await;
+    assert_eq!(notes(&e[0]), notes(&e[1]));
+    // The laptop answers what it saw: later, whatever the clocks say.
+    e[1].edit_message(i[1], m[1], "!").unwrap();
+    pump(&mut e, |e| notes(&e[0]) == ["!"]).await;
+    // An older version takes a plain edit, and its own is taken.
+    let level = termchat_core::proto::NOTE_EDIT_LEVEL - 1;
+    let laptop = e[0].data.contacts.iter().position(|c| c.own).unwrap();
+    e[0].data.contacts[laptop].understands = level;
+    e[0].edit_message(i[0], m[0], "plain").unwrap();
+    pump(&mut e, |e| notes(&e[1]) == ["plain"]).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ADR-100, amendment 1: the linked devices do as the main one was told, and
+/// only the main one is heard.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_voice_messages_holds_on_every_device_of_ours() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-nv2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (phone, laptop, bob) = (e[0].me(), e[1].me(), e[2].me());
+    pump(&mut e, |e| has_bob_and_queue(&e[1], &bob)).await;
+    let voice = [[5; termchat_core::CALL_VOICE]; 40];
+    let voice = termchat_engine::voice_file::pack(&voice).unwrap().to_vec();
+    let refuses = |x: &Engine, who| x.index(who).is_some_and(|i| x.refuses_voice(i));
+    let play = |x: &Engine, name: &str| {
+        let i = x.index(&bob).unwrap();
+        let file = x.data.contacts[i]
+            .messages
+            .iter()
+            .filter_map(|m| m.file.as_ref());
+        let mut file = file.filter(|f| f.complete() && f.name == name);
+        file.next().map(|f| f.playable().is_some())
+    };
+    let to = e[2].index(&phone).unwrap();
+    pump(&mut e, |e| e[2].data.contacts[to].their_devices.is_some()).await;
+    settle(&mut e, 500).await;
+    e[2].send_file(to, "before.ogg", voice.clone()).unwrap();
+    pump(&mut e, |e| {
+        e[..2].iter().all(|x| play(x, "before.ogg") == Some(true))
+    })
+    .await;
+    // A linked device has no say.
+    e[1].set_no_voice(true);
+    settle(&mut e, 500).await;
+    assert!(!refuses(&e[0], &laptop) && !refuses(&e[2], &phone));
+    e[0].set_no_voice(true);
+    pump(&mut e, |e| refuses(&e[1], &phone) && refuses(&e[2], &phone)).await;
+    // As an older version of theirs would.
+    e[2].data.contacts[to].no_voice.theirs = false;
+    e[2].send_file(to, "after.ogg", voice).unwrap();
+    pump(&mut e, |e| {
+        e[..2].iter().all(|x| play(x, "after.ogg") == Some(false))
+    })
+    .await;
+    e[0].set_no_voice(false);
+    pump(&mut e, |e| !refuses(&e[1], &phone)).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn has_bob_and_queue(x: &Engine, bob: &[u8; 32]) -> bool {
+    x.index(bob)
+        .is_some_and(|i| x.data.contacts[i].mine.is_some())
+}

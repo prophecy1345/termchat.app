@@ -1494,6 +1494,13 @@ pub enum Body {
     NoVoice {
         on: bool,
     },
+    /// ADR-046, amendment 5: `Edit` inside a `Note`, with its place among the
+    /// edits of that note.
+    NoteEdit {
+        id: u64,
+        text: String,
+        version: u64,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1538,7 +1545,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 75;
+const KNOWN_KINDS: u32 = 77;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1574,6 +1581,8 @@ pub const CARRY_FILES_LEVEL: u16 = 28;
 pub const CALLS_LEVEL: u16 = 29;
 /// ADR-100: the level from which a contact takes `NoVoice`.
 pub const NO_VOICE_LEVEL: u16 = 30;
+/// ADR-046, amendment 5: the level from which our own device takes `NoteEdit`.
+pub const NOTE_EDIT_LEVEL: u16 = 31;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1736,8 +1745,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// prove their key (ADR-084), 25 = nearby without the internet (ADR-091),
 /// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097),
 /// 28 = documents with them (ADR-097, amendment 2), 29 = voice calls
-/// (ADR-098), 30 = who does not take voice messages (ADR-100).
-pub const UNDERSTANDS: u16 = NO_VOICE_LEVEL;
+/// (ADR-098), 30 = who does not take voice messages (ADR-100), 31 = edits of
+/// notes in order (ADR-046, amendment 5).
+pub const UNDERSTANDS: u16 = NOTE_EDIT_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2418,6 +2428,7 @@ fn direct_only(body: &Body) -> bool {
             | Body::CallEnd { .. }
             // ADR-100: a word to one contact.
             | Body::NoVoice { .. }
+            | Body::NoteEdit { .. }
     )
 }
 
@@ -2762,8 +2773,12 @@ fn check_body(body: &Body) -> Result<(), Error> {
             | Body::Delete { .. }
             | Body::File { .. }
             | Body::React { .. } => check_body(body),
+            Body::NoteEdit { ref text, .. } if text.len() > MAX_TEXT_BYTES => Err(Error::TooLarge),
+            Body::NoteEdit { .. } => Ok(()),
             _ => Err(Error::Malformed),
         },
+        // Only in a note.
+        Body::NoteEdit { .. } => Err(Error::Malformed),
         Body::IntroAsk { nickname, .. } => check_nickname(nickname),
         Body::IntroGrant { invite, .. } => invite.check(),
         Body::IntroOffer {
@@ -3245,6 +3260,15 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(end)).unwrap();
         assert_eq!(raw[head.len()], 74);
+        let raw = postcard::to_allocvec(&with(Body::NoVoice { on: true })).unwrap();
+        assert_eq!(raw[head.len()], 75);
+        let edit = Body::NoteEdit {
+            id: 1,
+            text: "x".into(),
+            version: 1,
+        };
+        let raw = postcard::to_allocvec(&with(edit)).unwrap();
+        assert_eq!(raw[head.len()], 76);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -5367,6 +5391,11 @@ mod tests {
                 text: "x".into(),
             },
             Body::Delete { id: 1 },
+            Body::NoteEdit {
+                id: 1,
+                text: "a".repeat(MAX_TEXT_BYTES),
+                version: u64::MAX,
+            },
         ] {
             let note = with(Body::Note {
                 body: Box::new(inner),
@@ -5394,6 +5423,19 @@ mod tests {
             },
             Body::Note {
                 body: Box::new(long),
+            },
+            Body::Note {
+                body: Box::new(Body::NoteEdit {
+                    id: 1,
+                    text: "a".repeat(MAX_TEXT_BYTES + 1),
+                    version: 1,
+                }),
+            },
+            // Only in a note.
+            Body::NoteEdit {
+                id: 1,
+                text: "x".into(),
+                version: 1,
             },
         ] {
             assert!(with(bad.clone()).to_padded().is_err());

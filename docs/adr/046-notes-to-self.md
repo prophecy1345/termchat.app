@@ -117,13 +117,15 @@ UI only: nothing on the wire or in storage changes.
 **Decision.**
 
 - A new body at the end of `Body`, only inside `Note`: `NoteEdit { id, text, version }`, behind a new level, 31. A device of ours below it gets `Edit`, as today.
-- Each note keeps the `version` of its text and the key of the device that wrote it. An edit made here takes the highest version seen for this note, plus one. An edit that comes is taken only if its version is higher or, with equal versions, if the key of its device is larger. So all devices end with the same text, in whatever order the edits come.
+- Each note keeps the `version` of its text. An edit made here takes the time in seconds, or the version seen here plus one if that is more. An edit that comes is taken only if its version is higher or, with equal versions, if its text is larger as bytes. So all devices end with the same text, in whatever order the edits come.
 - The catch-up of amendment 2 sends the version of an edited note along.
 - A plain `Edit` from an older device is taken as today and counts as one version more. A delete still wins over everything.
 
-**Limits.** The whole text wins, not one box: of two boxes switched at the same moment on two devices, one switch is lost, the same one on both. Stars that cross can still end up different.
+**Changed while building (2026-12-26).** The accepted text had a bare counter, and the device key for equal versions. With a bare counter, a device that missed three edits (offline for long, or just updated) would make a new one that the others refuse as old; the time puts it after them. The text decides instead of the key because the catch-up can bring an edit that a third device wrote, without its key.
 
-**Rejected.** The time of the edit as the order: the clocks of two devices differ. The main device repeating every edit to all: more messages, and with three devices a late edit can still win on one. Joining two edits box by box: a merge of texts for a rare case.
+**Limits.** An edit that comes before its note is lost, as today: this takes three devices. A clock that is far ahead makes its edits win over those of a device that has not seen them. The whole text wins, not one box: of two boxes switched at the same moment on two devices, one switch is lost, the same one on both. Stars that cross can still end up different.
+
+**Rejected.** The time alone as the order: the clocks of two devices differ, and an answer to a seen edit could lose to it. The main device repeating every edit to all: more messages, and with three devices a late edit can still win on one. Joining two edits box by box: a merge of texts for a rare case.
 
 ## Implementation notes (2026-11-24)
 

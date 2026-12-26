@@ -1937,6 +1937,9 @@ pub struct Msg {
     pub reply_author: Option<QuoteAuthor>,
     #[serde(default)]
     pub edited: bool,
+    /// ADR-046, amendment 5: the place of a note's text among its edits.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub version: u64,
     /// Wiped by its author or a verified moderator action: the text is gone,
     /// a line stays.
     #[serde(default)]
@@ -3771,6 +3774,7 @@ impl Msg {
         self.event = None;
         self.deleted = true;
         self.edited = false;
+        self.version = 0;
         self.reply_to = None;
         self.my_reaction = None;
         self.their_reaction = None;

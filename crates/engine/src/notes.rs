@@ -4,7 +4,7 @@
 //! taken only from one of our own devices.
 
 use super::*;
-use termchat_core::proto::NOTES_LEVEL;
+use termchat_core::proto::{NOTE_EDIT_LEVEL, NOTES_LEVEL};
 
 /// ADR-046 amendment 1: which notes to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +119,20 @@ impl Engine {
         self.notes().filter(|_| !self.note_devices().is_empty())
     }
 
+    /// `body` as a note for device `d` of ours; an older one takes an edit
+    /// without its version.
+    fn note_for(&self, d: &Ed25519Key, body: Body) -> Body {
+        let body = match body {
+            Body::NoteEdit { id, text, .. } if self.own_device_level(d) < NOTE_EDIT_LEVEL => {
+                Body::Edit { id, text }
+            }
+            body => body,
+        };
+        Body::Note {
+            body: Box::new(body),
+        }
+    }
+
     /// Our own devices that take notes now.
     fn note_devices(&self) -> Vec<Ed25519Key> {
         let c = self.data.contacts.iter();
@@ -150,9 +164,7 @@ impl Engine {
         }
         for body in out {
             for d in &devices {
-                let note = Body::Note {
-                    body: Box::new(body.clone()),
-                };
+                let note = self.note_for(d, body.clone());
                 if let Err(e) = self.transmit(d, note.clone()) {
                     self.note(e);
                     // Audit 2026-12-13, finding 6: kept for that device, whose
@@ -175,7 +187,8 @@ impl Engine {
             self.data.contacts[d].added_at,
             now(),
         );
-        let mut kept: Vec<(Body, Option<Body>)> = Vec::new();
+        // Each with its edit and its star, which come after all the notes.
+        let mut kept: Vec<(Body, [Option<Body>; 2])> = Vec::new();
         let mut count = 0;
         // Newest first while counting, so the cap drops the oldest.
         for m in self.data.contacts[i].messages.iter().rev() {
@@ -191,21 +204,28 @@ impl Engine {
                 target: Ref { id, theirs: false },
                 reaction: Some(r),
             });
-            count += 1 + usize::from(star.is_some());
+            // It may hold the note already, with an older text.
+            let edit = (m.version > 0).then(|| Body::NoteEdit {
+                id,
+                text: m.text.clone(),
+                version: m.version,
+            });
+            count += 1 + usize::from(star.is_some()) + usize::from(edit.is_some());
             if count > CATCH_UP_NOTES {
                 break;
             }
             let expires_in = m
                 .expires_at
                 .map(|end| u32::try_from(end - now).unwrap_or(u32::MAX));
-            kept.push((m.message_body(id, expires_in), star));
+            kept.push((m.message_body(id, expires_in), [edit, star]));
         }
         kept.reverse();
-        let (notes, stars): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
-        for body in notes.into_iter().chain(stars.into_iter().flatten()) {
-            let note = Body::Note {
-                body: Box::new(body),
-            };
+        let (notes, more): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+        for body in notes
+            .into_iter()
+            .chain(more.into_iter().flatten().flatten())
+        {
+            let note = self.note_for(&key, body);
             if let Err(e) = self.transmit(&key, note) {
                 return self.note(e);
             }
@@ -238,6 +258,18 @@ impl Engine {
                 if let Some(m) = live(msgs, id) {
                     msgs[m].replace_text(text);
                     msgs[m].edited = true;
+                    msgs[m].version = msgs[m].version.saturating_add(1);
+                }
+            }
+            // Amendment 5: the same text on every device, in whatever order
+            // the edits come.
+            Body::NoteEdit { id, text, version } => {
+                if let Some(m) = live(msgs, id)
+                    && (version, &text) > (msgs[m].version, &msgs[m].text)
+                {
+                    msgs[m].replace_text(text);
+                    msgs[m].edited = true;
+                    msgs[m].version = version;
                 }
             }
             Body::Delete { id } => {
@@ -365,6 +397,23 @@ mod tests {
             text: "#a #b secret #a".into(),
         });
         assert_eq!(e.note_tags(), [("a".to_string(), 1), ("b".to_string(), 1)]);
+        // Amendment 5: whatever the order they come in, the same text stays.
+        let i = e.notes().unwrap();
+        for (version, new, stays) in [
+            (5, "b", "b"),
+            (4, "z", "b"),
+            (5, "a", "b"),
+            (5, "c", "c"),
+            (6, "a", "a"),
+        ] {
+            let text = new.into();
+            e.note_in(Body::NoteEdit {
+                id: 1,
+                text,
+                version,
+            });
+            assert_eq!(e.data.contacts[i].messages[0].text, stays);
+        }
         e.note_in(Body::Delete { id: 1 });
         e.note_in(Body::Edit {
             id: 1,

@@ -12,7 +12,7 @@ the desktop app.
   Contacts and devices; Android, Settings → Security; terminal, settings,
   security. Your contacts are told, and a press on their microphone shows a hint
   in place of recording. Both of you need this version. One that comes from an
-  older version is a document without Play. Groups stay as they are.
+  older version is a document without Play, on your linked devices too. Groups stay as they are.
   https://termchat.app/docs/messages/#voice-messages
 - **Tasks** (ADR-101): a line `- [ ] text` shows as a task with a box. In Notes a
   click on the box switches it, on your other devices too; in the terminal pick
@@ -22,6 +22,9 @@ the desktop app.
   x. A new folder with one `.md` file for each note, which Obsidian opens as it
   is. The files are not encrypted, and a wipe does not reach them. Notes with a
   timer are left out. https://termchat.app/docs/messages/#notes-as-markdown-files
+- **Notes on two devices:** if both change one note at the same moment, both end
+  with the same text, one of the two. Before, each ended with the text of the
+  other. All your devices need this version (ADR-046, amendment 5).
 - A contact's device linked later now always hears that you take calls.
 
 What the audits before this release found is in

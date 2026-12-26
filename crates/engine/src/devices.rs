@@ -1058,7 +1058,7 @@ impl Engine {
 
     /// What a device of ours said it reads; 0 until known, which keeps new
     /// kinds off it.
-    fn own_device_level(&self, device: &Ed25519Key) -> u16 {
+    pub(super) fn own_device_level(&self, device: &Ed25519Key) -> u16 {
         self.data
             .contacts
             .iter()
