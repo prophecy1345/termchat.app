@@ -385,7 +385,7 @@ that shows when someone was active, for as long as Prometheus keeps it.
   deleted file can often be recovered from a stick, and a wipe does not reach
   it. The plain settings file says whether this is on. The relay learns nothing
   of a message confirmed by a file.
-- **Voice calls (ADR-098).** Off by default, experimental. The voice goes through
+- **Voice calls (ADR-098).** Off by default. The voice goes through
   the home relay of the one who calls, on a connection of its own from each
   side, never directly: neither side learns the other's IP address from it. The
   relay learns more than from messages: that two connections share a room, so
@@ -404,7 +404,7 @@ that shows when someone was active, for as long as Prometheus keeps it.
   further. It runs beside the engine, not in a process of its own. Accepted contacts learn that you take calls. The
   operating system knows that termchat.app uses the microphone. The other side can always record. The
   plain settings file says whether calls are on.
-- **Voice messages (ADR-099).** Recording is off by default, experimental. A voice
+- **Voice messages (ADR-099).** Recording is off by default. A voice
   message is a document (ADR-017), so the relay sees its size to about 16 KB. If
   it guesses that this is voice, it knows the length to about 5 seconds; the
   bitrate is constant, so the size tells nothing of the words. **Unlike in a

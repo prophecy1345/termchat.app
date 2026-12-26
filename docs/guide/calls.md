@@ -1,13 +1,13 @@
 ---
 title: "Voice calls in termchat.app: turning them on, answering, what the relay sees"
-description: "Experimental end-to-end encrypted voice calls between two contacts in termchat.app: how to turn them on, call and answer on the desktop and Android, Tor, and what a call reveals."
+description: "End-to-end encrypted voice calls between two contacts in termchat.app: how to turn them on, call and answer on the desktop and Android, Tor, and what a call reveals."
 ---
 
 # Voice calls
 
 Русская версия: [calls.ru.md](calls.ru.md).
 
-From 0.96.0 two contacts can talk by voice. Calls are experimental and off by default: until you turn them on, nothing about them shows and nobody can call you. There are no group calls and no video. To leave a message instead: [Voice messages](messages.md#voice-messages).
+From 0.96.0 two contacts can talk by voice. Calls are off by default: until you turn them on, nothing about them shows and nobody can call you. There are no group calls and no video. To leave a message instead: [Voice messages](messages.md#voice-messages).
 
 ## Turn them on, both of you
 

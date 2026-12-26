@@ -3291,10 +3291,7 @@ impl Chat {
                         }
                         // ADR-098.
                         let mut calls = s.calls;
-                        if ui
-                            .checkbox(&mut calls, "Voice calls (experimental)")
-                            .changed()
-                        {
+                        if ui.checkbox(&mut calls, "Voice calls").changed() {
                             match calls {
                                 true => next = Some(Dialog::Calls),
                                 false => {
@@ -3313,10 +3310,7 @@ impl Chat {
                         );
                         // ADR-099.
                         let mut voice = s.voice_messages;
-                        if ui
-                            .checkbox(&mut voice, "Record voice messages (experimental)")
-                            .changed()
-                        {
+                        if ui.checkbox(&mut voice, "Record voice messages").changed() {
                             match voice {
                                 true => next = Some(Dialog::VoiceMessages),
                                 false => s.voice_messages = false,

@@ -70,7 +70,7 @@ No Wi-Fi in reach at all? [Messages carried by hand](settings.md#messages-carrie
 
 ## Voice calls
 
-Experimental and off by default: [Voice calls](calls.md). The phone rings only while termchat.app is unlocked and connected.
+Off by default: [Voice calls](calls.md). The phone rings only while termchat.app is unlocked and connected.
 
 Recording [voice messages](messages.md#voice-messages) has a switch of its own next to it. Leaving the app or an incoming call stops a recording and keeps it.
 

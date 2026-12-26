@@ -1,6 +1,6 @@
 ---
 title: "The voice message we check by recording it again"
-description: "termchat.app 0.97 has experimental voice messages. How to open a sound file from someone else without writing a parser, and why the microphone is so quick to give up."
+description: "termchat.app 0.97 has voice messages. How to open a sound file from someone else without writing a parser, and why the microphone is so quick to give up."
 date: 2026-12-25T19:43:09Z
 lang: en
 ---
@@ -37,6 +37,6 @@ The same audit found copies of a recording left in memory when sending failed. T
 
 Recording is off until you turn it on: on the desktop under **Contacts and devices**, on Android under **Security**, **Record voice messages**. Listening works without it. Up to five minutes, to a contact or a group. The terminal app has no sound, so it shows how long a message is and saves it for your own player.
 
-I tested it with made-up sound, on a Mac and an Android emulator. A real phone, and a real microphone on Windows or Linux, are still ahead. If yours sounds wrong, [tell me](https://github.com/prophecy1345/termchat.app/issues) what you recorded it on.
+Before the release I tested it with made-up sound, on a Mac and an Android emulator. Update, December 26: it now also works between two real Android phones, so it is no longer marked experimental. A real microphone on Windows or Linux is still ahead. If yours sounds wrong, [tell me](https://github.com/prophecy1345/termchat.app/issues) what you recorded it on.
 
 More in the [guide](/docs/messages/#voice-messages), and the design is in [ADR-099](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/099-voice-messages.md).

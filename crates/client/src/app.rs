@@ -3036,7 +3036,7 @@ impl Main {
             }))
             // ADR-098.
             .chain([
-                row("voice calls (experimental): see who calls", s.calls),
+                row("voice calls: see who calls", s.calls),
                 row("wipe everything from this device", false),
             ])
             .collect(),

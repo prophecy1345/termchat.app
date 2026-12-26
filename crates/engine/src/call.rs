@@ -98,7 +98,7 @@ impl Engine {
 
     /// What a person reads before turning it on.
     pub fn calls_notice() -> &'static str {
-        "Experimental. You can call a contact who has calls on too, and they can call you. Your contacts are told that you take calls.\n\nThe voice is end-to-end encrypted and goes through the relay of the one who calls. That relay learns that two addresses had a call, when and for how long. It does not learn who you are or anything you say. Your contact does not see your IP address."
+        "You can call a contact who has calls on too, and they can call you. Your contacts are told that you take calls.\n\nThe voice is end-to-end encrypted and goes through the relay of the one who calls. That relay learns that two addresses had a call, when and for how long. It does not learn who you are or anything you say. Your contact does not see your IP address."
     }
 
     /// Both have calls on.

@@ -104,6 +104,8 @@ Checked: the rules in a window without a screen, the look of it on macOS, and th
 - On both: pressing **Play** on a received message stops a recording, so that it does not record the speaker.
 - Playing goes to the loudspeaker or the headset, not to the ear.
 
+On 2026-12-26 the owner checked voice messages between two real Android phones, and they are no longer marked experimental.
+
 ## Built in stage 4
 
 - The terminal line says how long a received voice message is, also with `--plain`. **Ctrl+G** saves it like any document.

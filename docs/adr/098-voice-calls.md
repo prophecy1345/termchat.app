@@ -78,7 +78,7 @@ This is more than today, and the threat model will say so.
 - The delay we expect without Tor is 200–300 ms. That is an estimate.
 - Whoever you call can record you with any other device.
 - Megolm does not renew keys inside one call. Someone who takes the call's key from memory reads that call to its end.
-- No outside audit yet. Calls stay marked experimental until one.
+- No outside audit yet. Calls were to stay marked experimental until one. Amended 2026-12-26 by the owner: the mark is gone after calls between two real Android phones. Calls stay off by default, and the audit is still to come.
 
 ## Measured in a prototype
 
@@ -129,7 +129,7 @@ Not tested yet: a call between two people with real microphones, echo in a real 
 - At the ear the screen goes dark. While both talk, the app does not lock itself.
 - For Google Play the owner has to declare: the full-screen intent, the microphone foreground service, and the microphone in the data safety form.
 
-Checked on an emulator against a real relay: calls both ways, mute, background, lock screen, declining. Not tested: a real phone, how it sounds, echo, Bluetooth, Android before 12, a push wake-up.
+Checked on an emulator against a real relay: calls both ways, mute, background, lock screen, declining. Not tested: a real phone, how it sounds, echo, Bluetooth, Android before 12, a push wake-up. On 2026-12-26 the owner checked calls between two real Android phones.
 
 ## Built in stage 4
 

@@ -630,12 +630,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
     MenuRow(
-        "Voice calls (experimental): ${if (m.callsOn) "on" else "off"}",
+        "Voice calls: ${if (m.callsOn) "on" else "off"}",
         if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
         else "They ring here if your main device has calls on too.",
     ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
     MenuRow(
-        "Record voice messages (experimental): ${if (m.voiceOn) "on" else "off"}",
+        "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
         "A microphone over the message box. Those you receive can be played anyway.",
     ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
     }

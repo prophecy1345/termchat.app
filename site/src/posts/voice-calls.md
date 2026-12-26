@@ -1,6 +1,6 @@
 ---
 title: "A call where silence weighs as much as speech"
-description: "termchat.app 0.96 has experimental voice calls. The voice was encrypted from the first day. Hiding when you speak, who you call from and what you said while muted took longer."
+description: "termchat.app 0.96 has voice calls. The voice was encrypted from the first day. Hiding when you speak, who you call from and what you said while muted took longer."
 date: 2026-12-25T13:31:11Z
 lang: en
 ---
@@ -33,12 +33,12 @@ Now everything touched by the mute goes in the bin, including what the sound car
 
 There were a dozen findings in three rounds, all fixed. The list is in [the review](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-12-25.md).
 
-## Experimental means experimental
+## Off until you both turn it on
 
 Calls are off until you turn them on, both of you: on the desktop under **Contacts and devices**, on Android under **Security**. Until then there is no button, and nobody can ring you. The terminal app has no sound, so it shows who is calling and lets you decline.
 
 It rings only while the app is open, unlocked and connected. A locked app has no keys, so it cannot know that somebody is calling. You find a missed call later.
 
-I tested with recorded speech and on an Android emulator. What I have not tried: a real phone, a Bluetooth headset, an echoing kitchen. So keep another way to reach each other for anything important, and if a call sounds bad, [tell me](https://github.com/prophecy1345/termchat.app/issues) what you were using. That is the part I cannot find out alone.
+Before the release I tested with recorded speech and on an Android emulator. Update, December 26: calls now also work between two real Android phones, so they are no longer marked experimental. What I have not tried: a Bluetooth headset, an echoing kitchen. So keep another way to reach each other for anything important, and if a call sounds bad, [tell me](https://github.com/prophecy1345/termchat.app/issues) what you were using. That is the part I cannot find out alone.
 
 How to turn them on is in the [guide](/docs/calls/), and the design with the options I turned down is in [ADR-098](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/098-voice-calls.md).
