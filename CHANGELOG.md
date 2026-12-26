@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.98.0
 
 - **Voice calls and voice messages** are no longer marked experimental: both now
   work between two real Android phones. They stay off until you turn them on.
