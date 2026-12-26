@@ -201,6 +201,17 @@ class Model(private val context: Context) : Listener {
         if (!on) voices.drop()
     }
 
+    /** ADR-100: contacts are asked not to send any; off by default. */
+    var noVoiceOn by mutableStateOf(prefs.getBoolean("no_voice", false))
+        private set
+
+    fun noVoiceOn(on: Boolean) {
+        noVoiceOn = on
+        prefs.edit().putBoolean("no_voice", on).apply()
+        account?.setNoVoice(on)
+        changed()
+    }
+
     fun callsOn(on: Boolean) {
         callsOn = on
         prefs.edit().putBoolean("calls", on).apply()
@@ -482,6 +493,7 @@ class Model(private val context: Context) : Listener {
         a.setNearby(nearbyOn)
         a.setCarry(carryOn)
         a.setCalls(callsOn)
+        a.setNoVoice(noVoiceOn)
         nearbySync()
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
@@ -623,6 +635,7 @@ class Model(private val context: Context) : Listener {
         carryOn = false
         callsOn = false
         voiceOn = false
+        noVoiceOn = false
         aiContactsOn = false
         aiForm = false
         picking = null

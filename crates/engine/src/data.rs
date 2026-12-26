@@ -214,27 +214,28 @@ impl Lora {
     }
 }
 
-/// ADR-098: voice calls, for one contact.
+/// A setting of ours that contacts are told, and theirs: voice calls
+/// (ADR-098), no voice messages (ADR-100). For one contact.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Calls {
-    /// They take calls.
+pub struct Choice {
+    /// It is on at theirs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub theirs: bool,
     /// What they last heard about ours; `None`: never a word.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub told: Option<CallsTold>,
+    pub told: Option<ChoiceTold>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct CallsTold {
+pub struct ChoiceTold {
     pub on: bool,
     /// The number of their device list then: a new device has not heard.
     pub devices: u64,
 }
 
-impl Calls {
+impl Choice {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -1864,8 +1865,12 @@ pub struct Contact {
     #[serde(default, skip_serializing_if = "Lora::is_empty")]
     pub lora: Lora,
     /// ADR-098: voice calls with them.
-    #[serde(default, skip_serializing_if = "Calls::is_empty")]
-    pub calls: Calls,
+    #[serde(default, skip_serializing_if = "Choice::is_empty")]
+    pub calls: Choice,
+    /// ADR-100: no voice messages. Stays in a backup: the settings do not,
+    /// and who was told "on" must then hear "off".
+    #[serde(default, skip_serializing_if = "Choice::is_empty")]
+    pub no_voice: Choice,
     /// ADR-095 amendment 1.
     #[serde(default, skip_serializing_if = "Turns::is_empty")]
     pub turns: Turns,
@@ -2262,6 +2267,8 @@ pub enum VoiceMark {
     Heard,
     /// Heard, and its sound made room for a newer document.
     Gone,
+    /// ADR-100: it came although we take none: a document without Play.
+    Unwanted,
 }
 
 impl VoiceMark {
@@ -2430,11 +2437,19 @@ impl FileMsg {
     pub fn playable(&self) -> Option<usize> {
         let size = self.size as usize;
         let packets = match &self.data {
+            _ if self.voice == VoiceMark::Unwanted => None,
             Some(bytes) => crate::voice_file::packets(bytes, size),
             None if self.voice == VoiceMark::No => None,
             None => crate::voice_file::packets_in(size),
         };
         packets.filter(|_| self.complete() && self.held())
+    }
+
+    /// ADR-100: a voice message that came although we take none.
+    pub(crate) fn unwanted(&mut self) {
+        if self.playable().is_some() {
+            self.voice = VoiceMark::Unwanted;
+        }
     }
 
     /// ADR-043: an offer the receiver has not answered yet.
@@ -2581,7 +2596,7 @@ impl Data {
             // ADR-091: this phone's keys, tags and envelopes.
             c.near = Near::default();
             c.lora = Lora::default();
-            c.calls = Calls::default();
+            c.calls = Choice::default();
             c.turns = Turns::default();
         }
         self.near_filler = None;

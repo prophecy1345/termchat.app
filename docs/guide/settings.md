@@ -91,7 +91,7 @@ Off by default. Where the switch is on each app, and what a call reveals: [Voice
 
 ## Voice messages
 
-Recording is off by default; listening to a received one always works: [Voice messages](messages.md#voice-messages).
+Recording is off by default; listening to a received one always works. You can also ask your contacts not to send you any: [Voice messages](messages.md#voice-messages).
 
 ## Where data lives
 

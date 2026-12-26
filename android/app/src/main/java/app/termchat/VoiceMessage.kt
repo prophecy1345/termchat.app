@@ -21,6 +21,7 @@ import app.termchat.engine.Account
 import app.termchat.engine.MessageView
 import app.termchat.engine.VoicePlayer
 import app.termchat.engine.VoiceRecorder
+import app.termchat.engine.noVoicePlease
 import app.termchat.engine.voiceClock
 import app.termchat.engine.voiceMost
 import kotlin.concurrent.thread
@@ -207,10 +208,13 @@ class Voices(private val context: Context, private val m: Model, private val mai
 
 /** The microphone button of the message box; nothing while recording is off. */
 @Composable
-internal fun VoiceMic(m: Model, place: VoicePlace) {
+internal fun VoiceMic(m: Model, place: VoicePlace, refused: Boolean = false) {
     if (!m.voiceOn || m.voices.draft?.place == place) return
     val mic = withMic(m, "nothing can be recorded without it")
-    IconTap("mic", "Record a voice message", color = Tc.lime) { mic { m.voices.record(place) } }
+    IconTap("mic", "Record a voice message", color = Tc.lime) {
+        // ADR-100: the microphone does not open.
+        if (refused) m.note = noVoicePlease() else mic { m.voices.record(place) }
+    }
 }
 
 /** The recording of this chat, over its message box. Off the screen, the microphone closes. */

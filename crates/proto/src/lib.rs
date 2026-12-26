@@ -1490,6 +1490,10 @@ pub enum Body {
         room: CallRoom,
         why: CallEnd,
     },
+    /// ADR-100: whether the sender does not want voice messages.
+    NoVoice {
+        on: bool,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1568,6 +1572,8 @@ pub const CARRY_LEVEL: u16 = 27;
 pub const CARRY_FILES_LEVEL: u16 = 28;
 /// ADR-098: the level from which a contact takes `Calls` and calls.
 pub const CALLS_LEVEL: u16 = 29;
+/// ADR-100: the level from which a contact takes `NoVoice`.
+pub const NO_VOICE_LEVEL: u16 = 30;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1729,8 +1735,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// joiner's linked devices (ADR-078, amendment 1), 24 = roster members
 /// prove their key (ADR-084), 25 = nearby without the internet (ADR-091),
 /// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097),
-/// 28 = documents with them (ADR-097, amendment 2).
-pub const UNDERSTANDS: u16 = CALLS_LEVEL;
+/// 28 = documents with them (ADR-097, amendment 2), 29 = voice calls
+/// (ADR-098), 30 = who does not take voice messages (ADR-100).
+pub const UNDERSTANDS: u16 = NO_VOICE_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2409,6 +2416,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::CallOffer { .. }
             | Body::CallAnswer { .. }
             | Body::CallEnd { .. }
+            // ADR-100: a word to one contact.
+            | Body::NoVoice { .. }
     )
 }
 
@@ -4192,7 +4201,8 @@ mod tests {
             room: [3; 32],
             why: CallEnd::Elsewhere,
         };
-        for body in [offer(229), answer(229), end, Body::Calls { on: true }] {
+        let (calls, no_voice) = (Body::Calls { on: true }, Body::NoVoice { on: true });
+        for body in [offer(229), answer(229), end, calls, no_voice] {
             let inner = with(body.clone());
             assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
             assert!(group_with(body.clone()).to_padded().is_err());

@@ -790,6 +790,19 @@ async fn no_more_documents_wait_than_a_file_holds() {
     erase([&e[0], &e[1]]);
 }
 
+/// ADR-100: one that was on its way in a file when bob asked for none.
+#[tokio::test]
+async fn an_unwanted_voice_message_in_a_file_has_no_play() {
+    let mut e = two("doc-novoice");
+    let voice = voice_file::pack(&[[5; termchat_core::CALL_VOICE]; 40]).unwrap();
+    e[0].send_file(0, voice_file::NAME, voice.to_vec()).unwrap();
+    let first = file(&mut e[0]);
+    e[1].set_no_voice(true);
+    read(&mut e[1], &first);
+    assert_eq!(files(&e[1])[0].playable(), None);
+    assert!(files(&e[1])[0].held());
+}
+
 /// ADR-099: a voice message is a document, on this way too.
 #[tokio::test]
 async fn a_voice_message_goes_by_file_and_plays() {

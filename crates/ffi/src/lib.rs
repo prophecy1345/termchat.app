@@ -450,6 +450,8 @@ pub struct ContactView {
     pub carry: bool,
     /// ADR-098: they can be called; false while the setting is off.
     pub calls: bool,
+    /// ADR-100: they do not take voice messages.
+    pub refuses_voice: bool,
     /// ADR-068: their status, only with the Status setting on.
     pub status: Option<StatusView>,
     /// ADR-068: "Notify during do not disturb", ours alone.
@@ -2009,6 +2011,7 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         nearby: e.nearby_with(&c.key),
         carry: e.carry_with(&c.key),
         calls: e.calls_with(&c.key),
+        refuses_voice: e.refuses_voice(i),
         status: e.status_of(c).map(status_view),
         dnd_notify: c.dnd_notify && e.status_enabled(),
     }

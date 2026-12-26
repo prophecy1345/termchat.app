@@ -429,6 +429,9 @@ ring; `CallAnswer { room, key }`; and `CallEnd { room, why }`, where `why` is
 `Over`, `Declined`, `Busy` or `Elsewhere`. The last three never go by LoRa or in a
 carried file.
 
+`NoVoice { on: bool }` (ADR-100, `Understands` level 30), one to one, from the
+primary device: whether the sender does not want voice messages.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256

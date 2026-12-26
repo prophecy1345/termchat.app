@@ -3037,6 +3037,15 @@ impl Main {
             // ADR-098.
             .chain([
                 row("voice calls: see who calls", s.calls),
+            ])
+            // ADR-100: the main device tells the contacts.
+            .chain(self.engine.is_primary().then(|| {
+                row(
+                    "no voice messages, please: your contacts are told",
+                    s.no_voice,
+                )
+            }))
+            .chain([
                 row("wipe everything from this device", false),
             ])
             .collect(),
@@ -3168,6 +3177,10 @@ impl Main {
                 }
                 s.calls = false;
                 self.engine.set_calls(false);
+            }
+            (3, n) if self.engine.is_primary() && n == self.calls_row() + 1 => {
+                s.no_voice = !s.no_voice;
+                self.engine.set_no_voice(s.no_voice);
             }
             (3, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
             (0, _) => {

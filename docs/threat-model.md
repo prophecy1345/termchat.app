@@ -418,6 +418,8 @@ that shows when someone was active, for as long as Prometheus keeps it.
   of the kind our recorder writes. Sound that was played can stay in memory
   until the system uses that memory again. The contact is not told that you
   listened. The plain settings file says whether recording is on.
+  Contacts can be asked not to send any (ADR-100): they learn that about you,
+  and a changed app can ignore it. What comes anyway has no **Play**.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

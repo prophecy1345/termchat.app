@@ -638,6 +638,11 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
         "A microphone over the message box. Those you receive can be played anyway.",
     ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
+    // ADR-100: the main device tells the contacts.
+    if (a.isPrimary()) MenuRow(
+        "Do not send me voice messages: ${if (m.noVoiceOn) "on" else "off"}",
+        "Your contacts are told, and their app does not record one for you. Groups stay as they are.",
+    ) { m.noVoiceOn(!m.noVoiceOn) }
     }
     if (tab == 3) {
     MenuRow("What's new") { m.screen = Screen.News }

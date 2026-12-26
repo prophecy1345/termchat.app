@@ -249,7 +249,8 @@ async fn nearby_asks_before_it_turns_on() {
     assert!(label(&mut app, 9).starts_with("LoRa radio"));
     assert!(label(&mut app, 10).starts_with("carry messages"));
     assert!(label(&mut app, 11).starts_with("voice calls"));
-    assert!(label(&mut app, 12).starts_with("wipe"));
+    assert!(label(&mut app, 12).starts_with("no voice messages"));
+    assert!(label(&mut app, 13).starts_with("wipe"));
     let choose = |app: &mut App, at| {
         main(app).popup = Some(Popup::Settings { tab: 3, at });
         press(app, KeyCode::Enter);
@@ -273,7 +274,7 @@ async fn nearby_asks_before_it_turns_on() {
     choose(&mut app, 8);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
     assert!(!Settings::load(&path).nearby);
-    choose(&mut app, 12);
+    choose(&mut app, 13);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     // A linked device has only the calls, and the wipe stays the last one.
     main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
@@ -649,6 +650,13 @@ async fn a_call_shows_who_and_is_declined() {
     press(&mut app, KeyCode::Char('y'));
     let path = settings::path(&main(&mut app).path);
     assert!(app.settings.calls && Settings::load(&path).calls);
+    // ADR-100: the row below, without a question; Enter again takes it back.
+    for on in [true, false] {
+        main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 12 });
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.settings.no_voice, on);
+        assert_eq!(Settings::load(&path).no_voice, on);
+    }
     main(&mut app).popup = None;
 
     alice.set_calls(true);

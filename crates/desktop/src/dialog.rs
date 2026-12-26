@@ -3321,6 +3321,18 @@ impl Chat {
                             p,
                             "A microphone over the message box. Those you receive can be played anyway.",
                         );
+                        // ADR-100: the main device tells the contacts.
+                        if self.engine.is_primary() {
+                            let on = &mut s.no_voice;
+                            if ui.checkbox(on, "Do not send me voice messages").changed() {
+                                self.engine.set_no_voice(*on);
+                            }
+                            hint(
+                                ui,
+                                p,
+                                "Your contacts are told, and their app does not record one for you. Groups stay as they are.",
+                            );
+                        }
                         section(ui, p, "Devices");
                         let e = &self.engine;
                         let linkable =

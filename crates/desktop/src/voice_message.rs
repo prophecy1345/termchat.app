@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
-use termchat_engine::engine::GroupFeed;
+use termchat_engine::engine::{GroupFeed, NO_VOICE_PLEASE};
 use termchat_engine::icons::Icon;
 use termchat_engine::voice_file::{self, MAX_PACKETS, VoicePackets, clock};
 
@@ -206,10 +206,17 @@ impl Chat {
         if !self.voices.on || self.voices.draft.as_ref().is_some_and(|(d, _)| *d == place) {
             return;
         }
-        if !sprites::button(ui, p, Icon::Mic, "Record a voice message").clicked() {
-            return;
+        if sprites::button(ui, p, Icon::Mic, "Record a voice message").clicked() {
+            self.mic_pressed();
         }
-        if self.engine.call().is_some() {
+    }
+
+    fn mic_pressed(&mut self) {
+        let place = self.place();
+        let refuses = |at| matches!(at, Open::Chat(i) if self.engine.refuses_voice(i));
+        if self.open_at().is_some_and(refuses) {
+            self.status = NO_VOICE_PLEASE.into();
+        } else if self.engine.call().is_some() {
             self.status = "no voice messages during a call".into();
         } else if let Some((other, _)) = &self.voices.draft {
             let name = match other {
@@ -430,6 +437,30 @@ mod tests {
         chat.engine.discard_file(0, 0);
         assert_eq!(chat.voice_row(id), None);
         assert!(!shown(&mut chat).contains("Play"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-100: the hint, and no recording; other chats record as before.
+    #[test]
+    fn who_takes_none_gets_a_hint_on_the_microphone() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let (mut chat, dir) = chat("voice-refused");
+        chat.voices.on = true;
+        chat.engine.data.contacts[0].no_voice.theirs = true;
+        chat.mic_pressed();
+        assert!(chat.voices.draft.is_none());
+        assert_eq!(chat.status, NO_VOICE_PLEASE);
+        // One recorded before they said so stays, and does not go.
+        chat.voices.draft = Some((chat.place(), Said::Done(voice(20))));
+        chat.status.clear();
+        chat.send_voice(Open::Chat(0));
+        assert_eq!(held(&chat), Some(20));
+        assert_eq!(chat.status, NO_VOICE_PLEASE);
+        chat.voices.draft = None;
+        chat.select([2; 32]);
+        chat.mic_pressed();
+        assert!(chat.voices.draft.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

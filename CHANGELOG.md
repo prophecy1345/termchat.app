@@ -8,6 +8,12 @@ the desktop app.
 - **Voice calls and voice messages** are no longer marked experimental: both now
   work between two real Android phones. They stay off until you turn them on.
   Not tried yet: a Bluetooth headset, and a real microphone on Windows and Linux.
+- **Do not send me voice messages** (ADR-100), off by default: desktop, settings →
+  Contacts and devices; Android, Settings → Security; terminal, settings,
+  security. Your contacts are told, and a press on their microphone shows a hint
+  in place of recording. Both of you need this version. One that comes from an
+  older version is a document without Play. Groups stay as they are.
+  https://termchat.app/docs/messages/#voice-messages
 
 ## 0.97.0
 

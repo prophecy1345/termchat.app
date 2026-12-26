@@ -154,6 +154,8 @@ From 0.97.0 you can record up to five minutes and send it to a contact or a grou
 
 **Listen.** **Play** is there on a received message with recording off too. Nothing plays by itself, and the other person is not told that you listened. If a phone or the desktop app runs out of room for unsaved documents, the oldest voice messages you have already heard lose their sound first: save one you want to keep.
 
+**Not for you?** Turn on **Do not send me voice messages** on your main device (desktop: settings, **Contacts and devices**; Android: ⋮ → **Settings → Security**; terminal: **Ctrl+P**, **s**, the **security** tab). Your accepted contacts are told. A press on the microphone in their chat with you then shows **This contact does not take voice messages** and records nothing, and forwarding one to you is refused too. They need 0.98.0 or later. One that comes from an older version stays a document without **Play**, which you can save or discard. In groups nothing changes.
+
 **In the terminal** there is no sound. The line shows how long the message is, and **Ctrl+G** saves the file for any player. A contact with an older version gets the same file.
 
 **A voice stays.** Unlike in a call, the other person has a file. They can save it and pass it on, and a voice tells who you are better than a nickname does.

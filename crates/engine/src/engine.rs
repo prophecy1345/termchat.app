@@ -43,7 +43,10 @@ mod radio;
 pub use radio::{LORA_TEXT, RadioView};
 #[path = "call.rs"]
 mod call;
+#[path = "choice.rs"]
+mod choice;
 pub use call::CallStage;
+pub use choice::NO_VOICE_PLEASE;
 #[path = "carry.rs"]
 mod carry;
 #[path = "carry_disk.rs"]
@@ -443,6 +446,7 @@ pub struct Engine {
     carry: carry::Carry,
     /// ADR-098: voice calls, as they are in this run.
     calls: call::Calls,
+    choices: choice::Choices,
     /// Every link's relay events, tagged with the link.
     pub events: Receiver<RelayEvent>,
     events_tx: Sender<RelayEvent>,
@@ -1359,6 +1363,7 @@ impl Engine {
             radio: radio::Radio::new(settings.lora.is_some()),
             carry: carry::Carry::new(settings.carry),
             calls: call::Calls::new(settings.calls),
+            choices: choice::Choices::new(settings.no_voice),
             events,
             events_tx,
             connected: false,
@@ -2312,7 +2317,7 @@ impl Engine {
         if let Err(e) = self.radio_tell(i) {
             return self.note(e);
         }
-        if let Err(e) = self.calls_tell(i) {
+        if let Err(e) = self.choices_tell(i) {
             return self.note(e);
         }
         // ADR-068: a changed status rides with whatever else goes now.
@@ -2719,7 +2724,7 @@ impl Engine {
                 self.acks_out.remove(&id);
                 self.status_out.remove(&id);
                 self.near_refused(id);
-                self.calls_refused(id);
+                self.choice_refused(id);
                 if let Some((key, file)) = self.chunks.remove(&id) {
                     self.file_failed(&key, file, why(code));
                 }
@@ -2806,7 +2811,7 @@ impl Engine {
         }
         self.near_told(client_id);
         self.radio_told(client_id);
-        self.calls_told(client_id);
+        self.choice_told(client_id);
     }
 
     /// A queue the relay made for `who`.
@@ -2956,6 +2961,7 @@ impl Engine {
         self.nearby_stop();
         self.radio_stop();
         self.calls = call::Calls::new(false);
+        self.choices = choice::Choices::default();
         self.delete_device_key();
         // A file may be read just now: it makes nothing in the spool any more.
         if let Some(gate) = self.arriving.upgrade() {
@@ -3216,6 +3222,7 @@ impl Engine {
                     | Body::Carry { .. }
                     | Body::CarryFile { .. }
                     | Body::Calls { .. }
+                    | Body::NoVoice { .. }
             ) {
                 return self.persist();
             }
@@ -3294,8 +3301,8 @@ impl Engine {
                 i,
                 "⚠ they restarted the conversation (restored a backup?); messages may be lost",
             );
-            // They may have forgotten that we take calls.
-            self.calls_unsure(i);
+            // They may have forgotten that we take calls, or no voice messages.
+            self.choices_unsure(i);
         }
         let c = &mut self.data.contacts[i];
         show_unreadable_in(&mut c.messages, &mut c.unreadable, got.unreadable);
@@ -3433,6 +3440,7 @@ impl Engine {
                     return false;
                 }
                 if let Some(id) = id {
+                    self.unwanted_voice(i, id);
                     self.got(i, data::Seen::File(id));
                     self.data.contacts[i].carry_keys.retain(|k| k.id != id);
                 }
@@ -3526,6 +3534,12 @@ impl Engine {
             | Body::CallEnd { .. }) => {
                 if !got.request {
                     self.call_heard(i, via.unwrap_or(sender), body);
+                }
+                return self.persist();
+            }
+            Body::NoVoice { on } => {
+                if !got.request {
+                    self.data.contacts[i].no_voice.theirs = on;
                 }
                 return self.persist();
             }
@@ -3969,6 +3983,7 @@ impl Engine {
         self.radio_tick();
         let before = self.happened.len();
         self.call_tick();
+        self.choice_tick();
         self.finish_ai();
         self.quiet_muted(before);
     }
@@ -5029,6 +5044,10 @@ impl Engine {
     pub fn send_file(&mut self, i: usize, name: &str, bytes: Vec<u8>) -> Result<(), String> {
         // Wiped too when it is refused (audit 2026-12-25).
         let mut bytes = Zeroizing::new(bytes);
+        // ADR-100: recorded, forwarded or picked as a file.
+        if self.refuses_voice(i) && voice_file::packets(&bytes, bytes.len()).is_some() {
+            return Err(NO_VOICE_PLEASE.into());
+        }
         if bytes.len() > proto::MAX_FILE_BYTES as usize {
             let file = self.prepare_large_file(i, name, bytes.len())?;
             let file = file.seal(std::mem::take(&mut *bytes))?;

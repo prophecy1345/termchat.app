@@ -57,6 +57,8 @@ pub struct Settings {
     /// ADR-099: record voice messages; off by default. Received ones play
     /// either way.
     pub voice_messages: bool,
+    /// ADR-100: contacts are asked not to send any; off by default.
+    pub no_voice: bool,
     /// ADR-095: the USB port or address of a LoRa board; off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lora: Option<String>,
@@ -88,6 +90,7 @@ impl Default for Settings {
             carry: false,
             calls: false,
             voice_messages: false,
+            no_voice: false,
             lora: None,
         }
     }

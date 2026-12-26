@@ -10,6 +10,12 @@ use zeroize::Zeroizing;
 use crate::call::{pcm_bytes, pcm_samples};
 use crate::{Account, GONE, Result};
 
+/// ADR-100: the hint on the microphone.
+#[uniffi::export]
+pub fn no_voice_please() -> String {
+    termchat_engine::engine::NO_VOICE_PLEASE.into()
+}
+
 /// What a person reads before turning recording on.
 #[uniffi::export]
 pub fn voice_notice() -> String {
@@ -181,6 +187,13 @@ impl Account {
             e.group_voice_heard(g, m);
             Ok(())
         })
+    }
+
+    /// ADR-100: contacts are asked for no voice messages; off by default. The
+    /// app keeps it with its settings.
+    pub fn set_no_voice(&self, on: bool) {
+        let _rt = crate::runtime().enter();
+        self.lock().set_no_voice(on);
     }
 
     /// Sends what was recorded, as `send_file` does; an error keeps it.

@@ -546,7 +546,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             } else null,
             { emoji = !emoji },
             { emoji = false },
-            more = { if (!c.notes && !c.ai && !c.request) VoiceMic(m, voicePlace) },
+            more = { if (!c.notes && !c.ai && !c.request) VoiceMic(m, voicePlace, c.refusesVoice) },
         ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()

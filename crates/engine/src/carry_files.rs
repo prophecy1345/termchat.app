@@ -643,6 +643,9 @@ impl Engine {
             )?;
             (file.id, file.done, file.picture) = (id, parts, doc.picture);
             file.voice = doc.voice;
+            if self.takes_no_voice() {
+                file.unwanted();
+            }
             // Offered, or begun over the relay: the same row goes on.
             let c = &mut self.data.contacts[i];
             let begun = |m: &&mut Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id);

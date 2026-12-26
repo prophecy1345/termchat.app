@@ -258,7 +258,7 @@ async fn off_is_told_too_and_on_again() {
     pump(&mut e, |e| !chat(&e[0], b).calls.theirs).await;
     // Bob forgot that alice takes calls, and turns his on.
     let i = e[1].index(&a).unwrap();
-    e[1].data.contacts[i].calls = data::Calls::default();
+    e[1].data.contacts[i].calls = data::Choice::default();
     e[1].set_calls(true);
     pump(&mut e, |e| e[0].calls_with(&b) && e[1].calls_with(&a)).await;
 }
@@ -342,8 +342,8 @@ async fn the_setting_waits_for_a_way() {
     e[0].set_calls(false);
     let before = e[0].data.contacts[i].next_client_id;
     for _ in 0..5 {
-        e[0].calls.due.insert(b, 0);
-        e[0].call_tick();
+        e[0].choices.due.insert((b, About::Calls), 0);
+        e[0].choice_tick();
     }
     assert_eq!(e[0].data.contacts[i].next_client_id, before);
     e[0].links = links;
@@ -360,12 +360,12 @@ async fn a_refused_setting_goes_again_later() {
     let right = e[0].data.contacts[i].theirs.clone();
     e[0].data.contacts[i].theirs.as_mut().unwrap().send_id = [9; 16];
     e[0].set_calls(false);
-    e[0].calls_tell(i).unwrap();
-    assert!(!e[0].calls.telling.is_empty());
-    pump(&mut e, |e| e[0].calls.telling.is_empty()).await;
-    assert!(e[0].calls.due[&b] > now());
+    e[0].choices_tell(i).unwrap();
+    assert!(!e[0].choices.telling.is_empty());
+    pump(&mut e, |e| e[0].choices.telling.is_empty()).await;
+    assert!(e[0].choices.due[&(b, About::Calls)] > now());
     e[0].data.contacts[i].theirs = right;
-    e[0].calls.due.insert(b, 0);
+    e[0].choices.due.insert((b, About::Calls), 0);
     pump(&mut e, |e| !e[1].calls_with(&a)).await;
 }
 
@@ -384,7 +384,7 @@ async fn on_and_off_at_once_agree() {
     e[0].call_heard(i, b, Body::Calls { on: true });
     pump(&mut e, |e| !chat(&e[1], a).calls.theirs).await;
     // One who never heard of our calls is told nothing.
-    e[0].data.contacts[i].calls = data::Calls::default();
+    e[0].data.contacts[i].calls = data::Choice::default();
     e[0].call_heard(i, b, Body::Calls { on: true });
-    assert!(!e[0].owes_calls(i));
+    assert!(!e[0].owes_choice(i, About::Calls));
 }

@@ -1,8 +1,9 @@
 //! ADR-098: who calls whom, over the chat. The voice itself is `voice.rs`.
 
+use super::choice::About;
 use super::*;
 use crate::voice::{self, CallAudio};
-use termchat_core::proto::{CALLS_LEVEL, CallEnd, CallRoom};
+use termchat_core::proto::{CallEnd, CallRoom};
 use termchat_core::{CallOpener, CallSealer};
 
 /// How long it rings.
@@ -13,12 +14,8 @@ const LATE: u64 = 60;
 
 /// Calls in this run. No `Debug`: a call holds keys.
 pub(super) struct Calls {
-    on: bool,
+    pub(super) on: bool,
     now: Option<Call>,
-    /// `Calls` messages on their way, by client id.
-    telling: BTreeMap<u64, (Ed25519Key, data::CallsTold)>,
-    /// When a contact is told, if nothing goes to them before.
-    due: BTreeMap<Ed25519Key, u64>,
     last_id: u64,
 }
 
@@ -65,8 +62,6 @@ impl Calls {
         Self {
             on,
             now: None,
-            telling: BTreeMap::new(),
-            due: BTreeMap::new(),
             last_id: 0,
         }
     }
@@ -108,7 +103,7 @@ impl Engine {
                 .is_some_and(|i| self.data.contacts[i].calls.theirs && self.callable(i))
     }
 
-    fn callable(&self, i: usize) -> bool {
+    pub(super) fn callable(&self, i: usize) -> bool {
         let c = &self.data.contacts[i];
         !c.own && !c.notes && !c.ai && self.wants_queue(i)
     }
@@ -324,7 +319,7 @@ impl Engine {
             Body::Calls { on } => {
                 if on && !self.data.contacts[i].calls.theirs {
                     // New to them, or they started over: they may not have ours.
-                    self.calls_unsure(i);
+                    self.choice_unsure(i, About::Calls);
                 }
                 self.data.contacts[i].calls.theirs = on;
             }
@@ -522,95 +517,6 @@ impl Engine {
                 }
                 _ => {}
             }
-        }
-        if !self.is_primary() {
-            return;
-        }
-        let clock = now();
-        for i in 0..self.data.contacts.len() {
-            let c = &self.data.contacts[i];
-            let key = c.key;
-            if !self.owes_calls(i) {
-                self.calls.due.remove(&key);
-                continue;
-            }
-            let due = *self.calls.due.entry(key).or_insert_with(near::due);
-            if due <= clock
-                && self.has_session(&key)
-                && let Err(e) = self.calls_tell(i)
-            {
-                self.calls.due.insert(key, clock + near::REFUSED_WAIT);
-                self.note(e);
-            }
-        }
-    }
-
-    /// What contact `i` should have heard: our setting, on the devices of
-    /// theirs that are listed now.
-    fn calls_word(&self, i: usize) -> data::CallsTold {
-        let devices = self.data.contacts[i].their_devices.as_ref();
-        data::CallsTold {
-            on: self.calls.on,
-            devices: devices.filter(|_| self.calls.on).map_or(0, |d| d.no),
-        }
-    }
-
-    fn owes_calls(&self, i: usize) -> bool {
-        let c = &self.data.contacts[i];
-        let word = self.calls_word(i);
-        c.understands >= CALLS_LEVEL
-            && c.calls.told.unwrap_or_default() != word
-            && !(self.calls.telling.values()).any(|(k, w)| *k == c.key && *w == word)
-            && self.callable(i)
-            && self.is_primary()
-            // With Tor on, a relay without an onion address has no link:
-            // nothing is encrypted for it.
-            && (self.out_addr(i)).is_some_and(|a| self.live(&c.key, &a.relay_url).is_some())
-    }
-
-    /// Contact `i` may not have what we told them. One who never heard of
-    /// our calls hears nothing now either.
-    pub(super) fn calls_unsure(&mut self, i: usize) {
-        let c = &mut self.data.contacts[i];
-        if let Some(told) = &mut c.calls.told {
-            // No list has this number, so any word is owed again.
-            told.devices = u64::MAX;
-        }
-        let key = c.key;
-        self.calls.telling.retain(|_, (k, _)| *k != key);
-    }
-
-    /// The relay refused `client_id` for good: later again.
-    pub(super) fn calls_refused(&mut self, client_id: u64) {
-        if let Some((key, _)) = self.calls.telling.remove(&client_id) {
-            self.calls.due.insert(key, now() + near::REFUSED_WAIT);
-        }
-    }
-
-    /// Tells contact `i` whether we take calls, if they have not heard it.
-    pub(super) fn calls_tell(&mut self, i: usize) -> Result<(), String> {
-        if !self.owes_calls(i) {
-            return Ok(());
-        }
-        let (key, word) = (self.data.contacts[i].key, self.calls_word(i));
-        // From here they may know it, whether or not we hear so.
-        self.data.contacts[i]
-            .calls
-            .told
-            .get_or_insert_default()
-            .devices = u64::MAX;
-        let id = self.transmit_each(&key, Body::Calls { on: word.on }, false)?;
-        self.calls.telling.retain(|_, (k, _)| *k != key);
-        self.calls.telling.insert(id, (key, word));
-        Ok(())
-    }
-
-    pub(super) fn calls_told(&mut self, client_id: u64) {
-        if let Some((key, word)) = self.calls.telling.remove(&client_id)
-            && let Some(i) = self.index(&key)
-        {
-            self.data.contacts[i].calls.told = Some(word);
-            self.persist();
         }
     }
 }
