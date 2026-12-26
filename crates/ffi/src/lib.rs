@@ -493,6 +493,15 @@ pub struct ExportView {
     pub text: String,
 }
 
+/// ADR-101: Notes as Markdown files for a new folder.
+#[derive(uniffi::Record)]
+pub struct NotesExportView {
+    pub folder: String,
+    pub files: Vec<ExportView>,
+    /// What to say about notes with a timer; empty when there are none.
+    pub left_out: String,
+}
+
 /// A chat or a group, for `forward`.
 
 #[derive(uniffi::Record)]
@@ -3875,6 +3884,19 @@ impl Account {
         };
         let (name, text) = export.ok_or_else(|| String::from("no such chat"))?;
         Ok(ExportView { name, text })
+    }
+
+    /// ADR-101: the notes as files, for an export the person asked for.
+    pub fn export_notes(&self) -> Result<NotesExportView> {
+        let export = self.lock().export_notes();
+        let export = export.ok_or_else(|| String::from("no such chat"))?;
+        Ok(NotesExportView {
+            left_out: export.left_out(),
+            folder: export.folder,
+            files: (export.files.into_iter())
+                .map(|(name, text)| ExportView { name, text })
+                .collect(),
+        })
     }
 
     /// Message `msg` of one chat or group into another, as a new message of ours.

@@ -3266,6 +3266,10 @@ fn chat_menu(
         pick(ui, text("Search"), Menu::Search);
         pick(ui, text("Search all chats"), Menu::SearchAll);
         pick(ui, text("Export"), Menu::Open(Dialog::Export));
+        if c.notes {
+            let export = Menu::Open(Dialog::ExportNotes);
+            pick(ui, text("Export as Markdown"), export);
+        }
         if c.ai {
             menu_heading(ui, p, "AI", false);
             pick(ui, text(&mute), Menu::Mute);
@@ -5049,6 +5053,7 @@ pub(crate) mod tests {
                 "Forward to",
             ),
             (Dialog::Export, "Export this chat"),
+            (Dialog::ExportNotes, "Export as Markdown"),
             (Dialog::Carry, "Carry messages by hand?"),
             (Dialog::Calls, "Turn on voice calls?"),
             (Dialog::VoiceMessages, "Turn on voice messages?"),

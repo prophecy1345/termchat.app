@@ -2735,6 +2735,9 @@ impl Main {
         }
         if self.current().is_some() || self.group_index().is_some() {
             rows.push(('e', "export this chat to a text file".into()));
+            if self.current().is_some_and(|c| c.notes) {
+                rows.push(('x', "export notes as Markdown files".into()));
+            }
             rows.push(('w', "clear this chat's history here".into()));
             let icon = match self.group_index() {
                 Some(g) => self.engine.data.groups[g].icon.clone(),
@@ -4126,6 +4129,9 @@ impl Main {
                     Some(Popup::Form(Form::new(Kind::CarryOpen)))
                 }
                 Ok(Some('j')) => Some(Popup::GroupPack(0)),
+                Ok(Some('x')) if self.group_index().is_none() => {
+                    Some(Popup::Form(Form::new(Kind::ExportNotes)))
+                }
                 Ok(Some('x')) => {
                     if let Some(g) = self.group_index() {
                         let seen = self.engine.group_pack(g).map(|p| p.hash);
@@ -5388,6 +5394,18 @@ impl Main {
                 Ok(format!(
                     "Exported to {}. It is not encrypted: delete it when done.",
                     path.display()
+                ))
+            }
+            Kind::ExportNotes => {
+                let export = self.engine.export_notes().ok_or("no Notes here")?;
+                let path = export
+                    .save(&form::expand(&f.fields[0]))
+                    .map_err(|e| format!("cannot save: {e}"))?;
+                Ok(format!(
+                    "Notes exported: {}, to {}. Not encrypted: delete the folder when done. {}",
+                    export.files.len(),
+                    path.display(),
+                    export.left_out()
                 ))
             }
             Kind::SaveBlock => {

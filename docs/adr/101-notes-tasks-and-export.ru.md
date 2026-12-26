@@ -1,6 +1,6 @@
 # ADR-101: задачи в заметках и заметки файлами Markdown
 
-Статус: **принято** 2026-12-26 (владелец: все три вопроса как предложено); часть 1 (задачи) сделана, часть 2 (экспорт) ещё нет. English version: [101-notes-tasks-and-export.md](101-notes-tasks-and-export.md). PLAN.md I6. Уточняет [ADR-048](048-markdown.ru.md) (подмножество Markdown) и [ADR-046](046-notes-to-self.ru.md) (заметки). Протокол, relay и шифрование не меняются.
+Статус: **принято** 2026-12-26 (владелец: все три вопроса как предложено), сделано. English version: [101-notes-tasks-and-export.md](101-notes-tasks-and-export.md). PLAN.md I6. Уточняет [ADR-048](048-markdown.ru.md) (подмножество Markdown) и [ADR-046](046-notes-to-self.ru.md) (заметки). Протокол, relay и шифрование не меняются.
 
 ## Контекст
 

@@ -33,6 +33,14 @@ class Main : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument(mime)) { model.newFilePicked(it) }
     }
 
+    private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { model.newFilePicked(it) }
+
+    /** The same for a folder (ADR-101). */
+    fun pickFolder(picked: (Uri?) -> Unit) {
+        model.newFile = picked
+        folder.launch(null)
+    }
+
     /** Asks where a new file goes; [picked] gets the answer unless the app locks first. */
     fun newFile(mime: String, name: String, picked: (Uri?) -> Unit) {
         model.newFile = picked

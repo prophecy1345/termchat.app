@@ -15,6 +15,7 @@ pub mod markdown;
 #[cfg(not(target_os = "android"))]
 mod mdns;
 mod nearby;
+pub mod notes_export;
 pub mod notify;
 pub mod password;
 pub mod picture;

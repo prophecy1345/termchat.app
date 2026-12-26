@@ -1,5 +1,6 @@
 package app.termchat
 
+import androidx.activity.compose.LocalActivity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -617,6 +618,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     when (val d = dialog) {
         null -> {}
         "export" -> ExportChat(m, Place.Chat(index)) { dialog = null }
+        "export-notes" -> ExportNotes(m) { dialog = null }
         "clear" -> Confirm(m, "Clear the history?", if (c.notes) "Delete every note here on this device? Your other devices keep theirs. This cannot be undone." else "Delete every message here on this device? The others, and your other devices, keep theirs. What is still on its way stays. This cannot be undone.", "Clear", { dialog = null }) {
             runCatching { a.clearChat(index) }.onFailure { m.note = it.message ?: "$it" }
         }
@@ -771,6 +773,7 @@ internal fun NotesMenu(m: Model, c: ContactView, item: @Composable (String, () -
     val a = m.account ?: return
     item("Search") { ask("search") }
     item("Export") { ask("export") }
+    item("Export as Markdown") { ask("export-notes") }
     item("Disappearing: ${span(c.expiresIn)}") { runCatching { a.nextTimer(c.index) }; m.changed() }
     item("Clear history") { ask("clear") }
     item("Icon") { m.picking = Place.Chat(c.index) }
@@ -1357,6 +1360,23 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
         title = { Text("Export this chat", style = Tc.name) },
         text = { Text("A plain text file, with times in UTC. It is not encrypted: anyone who can open it reads the chat, disappearing messages included. Delete it when you are done.", style = Tc.mono) },
         confirmButton = { Flat("Choose where", color = Tc.lime) { save(export.name) } },
+        dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
+    )
+}
+
+/** ADR-101: Notes as Markdown files, after a warning that they are not encrypted. */
+@Composable
+internal fun ExportNotes(m: Model, done: () -> Unit) {
+    val a = m.account ?: return done()
+    val activity = LocalActivity.current as Main
+    val export = remember { runCatching { a.exportNotes() }.getOrNull() } ?: return done()
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Export as Markdown", style = Tc.name) },
+        text = { Text("A new folder with one .md file for each note; Obsidian opens it. The files are not encrypted, and a wipe does not reach them. If the folder syncs (Google Drive), the notes go there as they are. ${export.leftOut}".trim(), style = Tc.mono) },
+        confirmButton = { Flat("Choose where", color = Tc.lime) { activity.pickFolder { tree -> tree?.let { m.saveNotes(it, export) } }; done() } },
         dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
     )
 }

@@ -543,6 +543,40 @@ async fn space_switches_a_task_of_a_note() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// ADR-101: Ctrl+P, x in Notes writes a new folder; in another chat no such row.
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_go_into_a_folder_of_markdown() {
+    let (dir, mut app) = deck("notes-export");
+    let m = main(&mut app);
+    let notes = m.engine.notes().unwrap();
+    m.engine.send(notes, "Shopping\n- [ ] milk").unwrap();
+    m.engine.resort();
+    let notes = m.engine.notes().unwrap();
+    m.select(if notes == 0 { 1 } else { 0 });
+    assert!(!m.menu().iter().any(|r| r.0 == 'x'));
+    m.select(notes);
+    m.popup = Some(Popup::Menu(0));
+    press(&mut app, KeyCode::Char('x'));
+    for size in SIZES {
+        draw(&app, size);
+    }
+    let Some(Popup::Form(form)) = &mut main(&mut app).popup else {
+        panic!("no form");
+    };
+    let into = dir.join("out");
+    std::fs::create_dir_all(&into).unwrap();
+    form.fields[0] = Input::from(into.to_str().unwrap());
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(&main(&mut app).popup, Some(Popup::Notice(s)) if s.contains("Not encrypted")));
+    let folder = std::fs::read_dir(&into).unwrap().next().unwrap().unwrap();
+    let files = std::fs::read_dir(folder.path()).unwrap();
+    assert!(files.into_iter().any(|f| {
+        let name = f.unwrap().file_name();
+        name.to_str().unwrap().ends_with(" Shopping.md")
+    }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Audit 2026-12-23, findings 3 and 4: a mark stays in its channel, and a
 /// channel that goes takes nothing being written to `#general`.
 #[tokio::test(flavor = "multi_thread")]

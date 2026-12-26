@@ -18,6 +18,7 @@ pub enum Kind {
     SaveFile,
     SaveBlock,
     Export,
+    ExportNotes,
     /// ADR-097: waiting messages into a file, and a file someone brought.
     CarrySave,
     CarryOpen,
@@ -58,6 +59,7 @@ impl Kind {
             Self::SaveBlock => " Save block ",
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
+            Self::ExportNotes => " export notes as Markdown ",
             Self::CarrySave => " save messages to a file ",
             Self::CarryOpen => " open a file with messages ",
             Self::Ai => " AI contact ",
@@ -98,7 +100,9 @@ impl Kind {
             Self::Wipe => &[("Type WIPE or MOVED", false)],
             Self::SendFile | Self::CarryOpen => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
-            Self::SaveBlock | Self::Export | Self::CarrySave => &[("Save into folder", false)],
+            Self::SaveBlock | Self::Export | Self::ExportNotes | Self::CarrySave => {
+                &[("Save into folder", false)]
+            }
             Self::Ai => &[
                 ("Base URL", false),
                 ("Model", false),
@@ -136,6 +140,9 @@ impl Kind {
             Self::Export => {
                 "The open chat as a plain text file, with times in UTC.\nTHE FILE IS NOT ENCRYPTED: anyone who reads the folder reads the\nchat, disappearing messages included. Delete it when done."
             }
+            Self::ExportNotes => {
+                "A new folder with one .md file for each note; Obsidian opens it.\nTHE FILES ARE NOT ENCRYPTED, a wipe does not reach them, and a folder\nthat syncs sends them on. Notes with a timer are left out."
+            }
             Self::CarrySave => {
                 "Messages and documents this contact has not confirmed, end-to-end\nencrypted. Carry the file to them: only they can open it. If it is\nlost, save a new one: it has everything again."
             }
@@ -169,6 +176,7 @@ impl Kind {
             | Self::SaveBlock
             | Self::SaveFile
             | Self::Export
+            | Self::ExportNotes
             | Self::CarrySave
             | Self::CarryOpen
             | Self::Ai
@@ -188,7 +196,7 @@ impl Form {
         }
         if matches!(
             kind,
-            Kind::SaveFile | Kind::SaveBlock | Kind::Export | Kind::CarrySave
+            Kind::SaveFile | Kind::SaveBlock | Kind::Export | Kind::ExportNotes | Kind::CarrySave
         ) {
             fields[0] = "~/Downloads".into();
         }

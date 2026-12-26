@@ -9,7 +9,7 @@ description: "Sending messages and documents in termchat.app, answering, editing
 
 ## Notes to yourself
 
-**Notes** is a chat with yourself: links to read later, addresses, drafts. It has its own row above your contacts, labelled "only on your devices". Write, edit, delete and forward notes; its menu holds only what fits a chat with yourself: **Search**, **Export**, the disappearing timer and **Clear history** (on Android also on a long press on its row). Notes cannot be answered or reacted to, and Notes itself is not renamed, muted, pinned or archived.
+**Notes** is a chat with yourself: links to read later, addresses, drafts. It has its own row above your contacts, labelled "only on your devices". Write, edit, delete and forward notes; its menu holds only what fits a chat with yourself: **Search**, **Export**, **Export as Markdown**, the disappearing timer and **Clear history** (on Android also on a long press on its row). Notes cannot be answered or reacted to, and Notes itself is not renamed, muted, pinned or archived.
 
 - **On one device nothing leaves it.** Notes stay in the encrypted state file and never go on the wire.
 - **With linked devices** each note, edit and delete reaches your other devices, end-to-end encrypted, directly between them. A contact can never write into your Notes.
@@ -223,6 +223,12 @@ Save a chat or group as a plain text file: each message with its time in UTC and
 - **Android:** ⋮ → **History** → **Export** in a chat or a group, then where to save it.
 
 An existing file is never overwritten.
+
+### Notes as Markdown files
+
+**Export as Markdown** in the menu of Notes (⋮; in the terminal **Ctrl+P**, then **x**) makes a new folder, `termchat-notes-2026-12-26`, in the folder you pick, with one `.md` file for each note. A file is named by the date and the first line of the note, and holds its text as you wrote it, tags and tasks included, under a `created` date. Obsidian opens the folder as it is.
+
+**The files are not encrypted, and a wipe does not reach them.** If the folder syncs (iCloud, Google Drive), the notes go there unencrypted. Notes with a timer are left out, because a file would outlive them; the app says how many.
 
 ## Clear a chat's history
 

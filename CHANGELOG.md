@@ -18,6 +18,10 @@ the desktop app.
   click on the box switches it, on your other devices too; in the terminal pick
   the note, Enter lists its tasks, Space switches. In chats the box only shows.
   https://termchat.app/docs/messages/#notes-to-yourself
+- **Export as Markdown** (ADR-101) in the menu of Notes; in the terminal Ctrl+P,
+  x. A new folder with one `.md` file for each note, which Obsidian opens as it
+  is. The files are not encrypted, and a wipe does not reach them. Notes with a
+  timer are left out. https://termchat.app/docs/messages/#notes-as-markdown-files
 
 ## 0.97.0
 

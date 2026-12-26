@@ -1,6 +1,6 @@
 # ADR-101: tasks in notes, and notes as Markdown files
 
-Status: **accepted** 2026-12-26 (owner: all three questions as proposed); part 1 (tasks) built, part 2 (export) not yet. Русская версия: [101-notes-tasks-and-export.ru.md](101-notes-tasks-and-export.ru.md). PLAN.md I6. Refines [ADR-048](048-markdown.md) (the Markdown subset) and [ADR-046](046-notes-to-self.md) (Notes). The protocol, the relay and the encryption do not change.
+Status: **accepted** 2026-12-26 (owner: all three questions as proposed), built. Русская версия: [101-notes-tasks-and-export.ru.md](101-notes-tasks-and-export.ru.md). PLAN.md I6. Refines [ADR-048](048-markdown.md) (the Markdown subset) and [ADR-046](046-notes-to-self.md) (Notes). The protocol, the relay and the encryption do not change.
 
 ## Context
 
