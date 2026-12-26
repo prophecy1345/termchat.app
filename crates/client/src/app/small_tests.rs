@@ -534,6 +534,18 @@ async fn space_switches_a_task_of_a_note() {
     assert_eq!(text(&mut app), "- [ ] bread");
     press(&mut app, KeyCode::Char(' '));
     assert_eq!(text(&mut app), "- [x] bread");
+    // Audit 2026-12-26: a note that goes takes its open list along.
+    let m = main(&mut app);
+    m.absorb();
+    assert!(matches!(m.popup, Some(Popup::Tasks { .. })));
+    m.engine.data.contacts[notes].messages[row].wipe();
+    m.absorb();
+    assert!(m.popup.is_none());
+    m.engine.data.contacts[notes].messages[row].deleted = false;
+    m.engine.data.contacts[notes].messages[row].text = list.into();
+    m.picked = Some(row);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(main(&mut app).popup, Some(Popup::Tasks { .. })));
     press(&mut app, KeyCode::Esc);
     assert!(main(&mut app).popup.is_none());
     // Formatting off: only the text, no list.
@@ -558,7 +570,9 @@ async fn notes_go_into_a_folder_of_markdown() {
     m.popup = Some(Popup::Menu(0));
     press(&mut app, KeyCode::Char('x'));
     for size in SIZES {
-        draw(&app, size);
+        // Audit 2026-12-26: Enter exports, so the warning is in view with it.
+        let all = draw(&app, size).all();
+        assert!(all.contains("NOT ENCRYPTED"), "{size:?}\n{all}");
     }
     let Some(Popup::Form(form)) = &mut main(&mut app).popup else {
         panic!("no form");

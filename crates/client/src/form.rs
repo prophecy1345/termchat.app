@@ -100,9 +100,9 @@ impl Kind {
             Self::Wipe => &[("Type WIPE or MOVED", false)],
             Self::SendFile | Self::CarryOpen => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
-            Self::SaveBlock | Self::Export | Self::ExportNotes | Self::CarrySave => {
-                &[("Save into folder", false)]
-            }
+            Self::SaveBlock | Self::CarrySave => &[("Save into folder", false)],
+            // By the field: a small screen shows no more than that.
+            Self::Export | Self::ExportNotes => &[("Save NOT ENCRYPTED into", false)],
             Self::Ai => &[
                 ("Base URL", false),
                 ("Model", false),

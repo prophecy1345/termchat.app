@@ -1225,23 +1225,23 @@ impl Chat {
                 false
             }
             Dialog::ExportNotes => {
-                let Some(export) = self.engine.export_notes() else {
-                    return false;
-                };
                 ui.heading("Export as Markdown");
                 ui.label(
                     "A new folder with one .md file for each note; Obsidian opens it. The files \
                      are not encrypted, and a wipe does not reach them. If the folder syncs \
                      (iCloud, Google Drive), the notes go there as they are.",
                 );
-                if export.timed > 0 {
-                    ui.label(export.left_out());
+                let left_out = self.engine.notes_left_out();
+                if !left_out.is_empty() {
+                    ui.label(left_out);
                 }
                 let (go, stay) = buttons(ui, p, "Choose where");
                 if !go {
                     return stay;
                 }
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    && let Some(export) = self.engine.export_notes()
+                {
                     self.status = match export.save(&dir) {
                         Ok(path) => format!(
                             "Notes exported: {}, to {}: not encrypted",

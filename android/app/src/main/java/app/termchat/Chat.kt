@@ -1369,14 +1369,14 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
 internal fun ExportNotes(m: Model, done: () -> Unit) {
     val a = m.account ?: return done()
     val activity = LocalActivity.current as Main
-    val export = remember { runCatching { a.exportNotes() }.getOrNull() } ?: return done()
+    val leftOut = remember { a.notesLeftOut() }
     AlertDialog(
         onDismissRequest = done,
         containerColor = Tc.surface,
         shape = corner,
         title = { Text("Export as Markdown", style = Tc.name) },
-        text = { Text("A new folder with one .md file for each note; Obsidian opens it. The files are not encrypted, and a wipe does not reach them. If the folder syncs (Google Drive), the notes go there as they are. ${export.leftOut}".trim(), style = Tc.mono) },
-        confirmButton = { Flat("Choose where", color = Tc.lime) { activity.pickFolder { tree -> tree?.let { m.saveNotes(it, export) } }; done() } },
+        text = { Text("A new folder with one .md file for each note; Obsidian opens it. The files are not encrypted, and a wipe does not reach them. If the folder syncs (Google Drive), the notes go there as they are. $leftOut".trim(), style = Tc.mono) },
+        confirmButton = { Flat("Choose where", color = Tc.lime) { activity.pickFolder { tree -> tree?.let(m::saveNotes) }; done() } },
         dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
     )
 }

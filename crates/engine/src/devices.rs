@@ -877,6 +877,10 @@ impl Engine {
             .collect();
         let c = &mut self.data.contacts[i];
         c.device_addrs.retain(|(k, _)| listed(k));
+        let known: Vec<_> = (c.device_addrs.iter())
+            .map(|(k, a)| (*k, a.send_id))
+            .collect();
+        let reached = (queues.iter()).any(|q| !known.contains(&(q.device, q.send_id)));
         for q in queues {
             c.device_addrs.retain(|(k, _)| *k != q.device);
             c.device_addrs.push((
@@ -889,6 +893,11 @@ impl Engine {
             ));
         }
         c.their_devices = Some(list);
+        // The address of a device can come after the list that names it: only
+        // from here does it hear what the others were told.
+        if reached {
+            self.choices_unsure(i);
+        }
         if let Err(e) = self.sync_links() {
             return self.note(e);
         }

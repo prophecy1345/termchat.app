@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::data::{Msg, Status, open_new};
+use crate::data::{Msg, Status, create_new};
 use crate::engine::{Engine, now, safe_name, utc_minute};
 
 /// What an export writes: the caller picks where.
@@ -14,20 +14,9 @@ pub struct NotesExport {
     pub folder: String,
     /// Name and text; no two names differ only in case.
     pub files: Vec<(String, String)>,
-    /// Notes with a timer, left out: a file would outlive them.
-    pub timed: usize,
 }
 
 impl NotesExport {
-    /// "2 notes with a timer are left out", or nothing.
-    pub fn left_out(&self) -> String {
-        match self.timed {
-            0 => String::new(),
-            1 => "1 note with a timer is left out: a file would outlive it.".into(),
-            n => format!("{n} notes with a timer are left out: a file would outlive them."),
-        }
-    }
-
     /// Writes it all into a new folder in `dir`, only for this user to read.
     /// Never overwrites; on an error nothing of it stays.
     pub fn save(&self, dir: &Path) -> io::Result<PathBuf> {
@@ -42,8 +31,9 @@ impl NotesExport {
             .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into()))?;
         let mut made = Vec::new();
         for (name, text) in &self.files {
-            let path = folder.join(name);
-            let done = open_new(&path).and_then(|mut file| {
+            // A file system may take names for one that differ here (`é` in its
+            // two spellings on macOS): then the next free number.
+            let done = create_new(&folder, name).and_then(|(path, mut file)| {
                 made.push(path);
                 file.write_all(text.as_bytes())
             });
@@ -94,24 +84,35 @@ fn stem(date: &str, text: &str) -> String {
     safe_name(&format!("{date} {title}"))
 }
 
+fn is_note(m: &&Msg) -> bool {
+    !(m.status == Status::System || m.deleted || m.file.is_some() || m.once.is_some())
+}
+
+fn left_out<'a>(notes: impl Iterator<Item = &'a Msg>) -> String {
+    let timed = |m: &&Msg| is_note(m) && m.expires_at.is_some();
+    match notes.filter(timed).count() {
+        0 => String::new(),
+        1 => "1 note with a timer is left out: a file would outlive it.".into(),
+        n => format!("{n} notes with a timer are left out: a file would outlive them."),
+    }
+}
+
 fn export<'a>(notes: impl Iterator<Item = &'a Msg>, today: u64, offset: i64) -> NotesExport {
     let date = |at: u64| utc_minute(at.saturating_add_signed(offset))[..10].to_string();
-    let (mut files, mut timed, mut taken) = (Vec::new(), 0, HashSet::new());
-    for m in notes {
-        if m.status == Status::System || m.deleted || m.file.is_some() || m.once.is_some() {
-            continue;
-        }
-        if m.expires_at.is_some() {
-            timed += 1;
-            continue;
-        }
+    let (mut files, mut taken) = (Vec::new(), HashSet::new());
+    // The number to try next for each title: many notes can share one.
+    let mut next = HashMap::<String, usize>::new();
+    for m in notes.filter(is_note).filter(|m| m.expires_at.is_none()) {
         let day = date(m.at);
         let stem = stem(&day, &m.text);
-        let mut n = 0;
         // Most file systems here take `A.md` and `a.md` for one file.
-        while !taken.insert(numbered(&stem, "", n).to_lowercase()) {
-            n += 1;
+        let lower = stem.to_lowercase();
+        let free = next.entry(lower.clone()).or_default();
+        while !taken.insert(numbered(&lower, "", *free)) {
+            *free += 1;
         }
+        let n = *free;
+        *free += 1;
         let text: String = (m.text.chars())
             .filter(|&c| matches!(c, '\n' | '\t') || !termchat_proto::is_unsafe_char(c))
             .collect();
@@ -123,11 +124,17 @@ fn export<'a>(notes: impl Iterator<Item = &'a Msg>, today: u64, offset: i64) -> 
     NotesExport {
         folder: format!("termchat-notes-{}", date(today)),
         files,
-        timed,
     }
 }
 
 impl Engine {
+    /// "2 notes with a timer are left out", or nothing. Cheap: for a dialog
+    /// drawn many times a second.
+    pub fn notes_left_out(&self) -> String {
+        let notes = self.notes().and_then(|i| self.data.contacts.get(i));
+        left_out(notes.iter().flat_map(|c| &c.messages))
+    }
+
     /// The notes for an export the person asked for; `None`: no Notes here.
     pub fn export_notes(&self) -> Option<NotesExport> {
         let notes = &self.data.contacts.get(self.notes()?)?.messages;
@@ -191,6 +198,14 @@ mod tests {
         );
     }
 
+    /// Audit 2026-12-26: the search for a free number started over each time.
+    #[test]
+    fn many_notes_with_one_title() {
+        let notes = vec![note("list"); 20_000];
+        let e = export(notes.iter(), 0, 0);
+        assert_eq!(e.files[19_999].0, "2026-12-26 list (19999).md");
+    }
+
     #[test]
     fn timed_deleted_and_system_rows_stay_out() {
         let mut notes = ["kept\ttab", "timed", "gone", "line", "file"].map(note);
@@ -199,7 +214,9 @@ mod tests {
         notes[3].status = Status::System;
         notes[4].once = Some(crate::data::Once::Gone);
         let e = export(notes.iter(), 0, 0);
-        assert_eq!((e.files.len(), e.timed), (1, 1));
+        assert_eq!(e.files.len(), 1);
+        assert!(left_out(notes.iter()).starts_with("1 note with"));
+        assert_eq!(left_out(notes[..1].iter()), "");
         assert!(e.files[0].1.ends_with("kept\ttab\n"));
     }
 
@@ -216,6 +233,14 @@ mod tests {
             std::fs::read_to_string(second.join(&e.files[0].0)).unwrap(),
             e.files[0].1
         );
+        // Audit 2026-12-26: one name to the file system, two to us. None of
+        // the notes stops the export or is lost, whoever numbers them.
+        e.files = ["Caf\u{e9}", "Cafe\u{301}", "same", "same"]
+            .map(|name| (format!("{name}.md"), name.into()))
+            .into();
+        let folder = e.save(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
+        std::fs::remove_dir_all(folder).unwrap();
         e.files.push(("no/such.md".into(), String::new()));
         assert!(e.save(&dir).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);

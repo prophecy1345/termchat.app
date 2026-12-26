@@ -498,8 +498,6 @@ pub struct ExportView {
 pub struct NotesExportView {
     pub folder: String,
     pub files: Vec<ExportView>,
-    /// What to say about notes with a timer; empty when there are none.
-    pub left_out: String,
 }
 
 /// A chat or a group, for `forward`.
@@ -3886,12 +3884,16 @@ impl Account {
         Ok(ExportView { name, text })
     }
 
+    /// ADR-101: what the export leaves out, in words; empty: nothing.
+    pub fn notes_left_out(&self) -> String {
+        self.lock().notes_left_out()
+    }
+
     /// ADR-101: the notes as files, for an export the person asked for.
     pub fn export_notes(&self) -> Result<NotesExportView> {
         let export = self.lock().export_notes();
         let export = export.ok_or_else(|| String::from("no such chat"))?;
         Ok(NotesExportView {
-            left_out: export.left_out(),
             folder: export.folder,
             files: (export.files.into_iter())
                 .map(|(name, text)| ExportView { name, text })

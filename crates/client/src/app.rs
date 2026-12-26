@@ -1353,6 +1353,13 @@ impl Main {
         {
             self.picked = key.row(self.messages());
         }
+        // It holds the text of a note that has expired, or was deleted elsewhere.
+        if let Some(Popup::Tasks { message, .. }) = &self.popup
+            && self.locate(*message).is_none()
+        {
+            self.popup = None;
+            self.status = "this note is gone".into();
+        }
         self.refresh_threads();
         // An open group feed is read as it comes (ADR-074).
         if let Some(g) = self.group_index() {
@@ -5405,7 +5412,7 @@ impl Main {
                     "Notes exported: {}, to {}. Not encrypted: delete the folder when done. {}",
                     export.files.len(),
                     path.display(),
-                    export.left_out()
+                    self.engine.notes_left_out()
                 ))
             }
             Kind::SaveBlock => {

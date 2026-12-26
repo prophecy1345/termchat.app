@@ -1754,3 +1754,21 @@ async fn a_call_rings_on_both_devices_and_one_takes_it() {
     assert!(e[0].call().is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Audit 2026-12-26: the address of a new device can come after the list that
+/// names it; it hears then what the other devices were told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_linked_later_hears_of_no_voice_messages() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-nv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let bob = e[2].me();
+    let refuses = |x: &Engine| x.index(&bob).is_some_and(|i| x.refuses_voice(i));
+    e[2].set_no_voice(true);
+    pump(&mut e, |e| refuses(&e[0]) && refuses(&e[1])).await;
+    settle(&mut e, 500).await;
+    link_tablet(&mut e, &dir, &url).await;
+    pump(&mut e, |e| refuses(&e[3])).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

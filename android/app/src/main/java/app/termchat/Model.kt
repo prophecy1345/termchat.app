@@ -20,7 +20,6 @@ import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
 import app.termchat.engine.MessageKey
-import app.termchat.engine.NotesExportView
 import app.termchat.engine.backupId
 import app.termchat.engine.imagePixelLimit
 import java.io.File
@@ -530,29 +529,38 @@ class Model(private val context: Context) : Listener {
 
     private fun nearbyEnd() { nearby?.stop(); nearby = null }
 
-    /** ADR-101: the notes into a new folder in [tree]; a failure leaves nothing of it. */
-    fun saveNotes(tree: Uri, export: NotesExportView) {
+    /** ADR-101: the notes into a new folder in [tree]; a failure leaves nothing of it, or says so. */
+    fun saveNotes(tree: Uri) {
+        val a = account ?: return
         val before = wipes
         thread {
             val done = runCatching {
+                val export = a.exportNotes()
                 val resolver = context.contentResolver
                 val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 // A taken name gets a number from the system: nothing is overwritten.
                 val folder = DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, export.folder) ?: error("cannot make a folder there")
+                // As the system named it, for the person to find.
+                val place = placeOf(folder)
+                val made = mutableListOf<Uri>()
                 try {
                     export.files.forEach { file ->
                         val uri = DocumentsContract.createDocument(resolver, folder, "text/markdown", file.name) ?: error("cannot save there")
-                        resolver.openOutputStream(uri, "wt")!!.use { it.write(file.text.toByteArray()) }
+                        made += uri
+                        (resolver.openOutputStream(uri) ?: error("cannot save there")).use { it.write(file.text.toByteArray()) }
                     }
                 } catch (e: Exception) {
-                    runCatching { DocumentsContract.deleteDocument(resolver, folder) }
-                    throw e
+                    // One by one: a provider may refuse to delete a folder that is not empty.
+                    val gone = (made + folder).map { runCatching { DocumentsContract.deleteDocument(resolver, it) }.getOrDefault(false) }
+                    if (gone.last()) throw e
+                    error("${e.message ?: "$e"}. Notes that are not encrypted may be left in $place: delete it.")
                 }
+                "Notes exported: ${export.files.size}, to $place. Not encrypted."
             }
             main.post {
                 // After a wipe nothing here tells that the app was used.
                 if (wipes != before) return@post
-                note = done.fold({ "Notes exported: ${export.files.size}, to ${export.folder}. Not encrypted." }, { it.message ?: "$it" })
+                note = done.getOrElse { it.message ?: "$it" }
                 changed()
             }
         }

@@ -22,6 +22,10 @@ the desktop app.
   x. A new folder with one `.md` file for each note, which Obsidian opens as it
   is. The files are not encrypted, and a wipe does not reach them. Notes with a
   timer are left out. https://termchat.app/docs/messages/#notes-as-markdown-files
+- A contact's device linked later now always hears that you take calls.
+
+What the audits before this release found is in
+`docs/security/review-2026-12-26.md`.
 
 ## 0.97.0
 

@@ -56,3 +56,13 @@ Tests with two engines: told once, told again after a new device, turned off aga
 2. A voice message that comes anyway: a document without **Play**, not dropped? *Proposed: yes.*
 3. Groups left as they are? *Proposed: yes.*
 4. One setting for all contacts? *Proposed: yes.*
+
+## Amendment 1 (2026-12-26, accepted by the owner; after an audit): the other devices follow
+
+**Context.** The setting is on the main device, but the mark "no Play" is set on each device by its own copy of the setting, and a linked device has none. A voice message that comes anyway has no **Play** on the phone and has it on the laptop.
+
+**Decision.** The main device tells its own linked devices too, with the same `NoVoice { on }` and the same code that tells the contacts, from level 30. A linked device takes it only from the main one, and then marks what comes as the main one does. The switch stays on the main device. A device linked later hears it as well.
+
+**Limit.** What reaches a linked device before the word does keeps **Play**.
+
+**Rejected.** A switch on each device: the person would set one thing several times, and only the main one would tell the contacts.
