@@ -1844,7 +1844,11 @@ async fn no_voice_messages_holds_on_every_device_of_ours() {
     settle(&mut e, 500).await;
     assert!(!refuses(&e[0], &laptop) && !refuses(&e[2], &phone));
     e[0].set_no_voice(true);
-    pump(&mut e, |e| refuses(&e[1], &phone) && refuses(&e[2], &phone)).await;
+    let start = Instant::now();
+    pump(&mut e, |e| refuses(&e[1], &phone)).await;
+    // Contacts wait at least 10 seconds; our own devices do not.
+    assert!(start.elapsed() < Duration::from_secs(8));
+    pump(&mut e, |e| refuses(&e[2], &phone)).await;
     // As an older version of theirs would.
     e[2].data.contacts[to].no_voice.theirs = false;
     e[2].send_file(to, "after.ogg", voice).unwrap();

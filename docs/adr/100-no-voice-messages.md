@@ -61,7 +61,7 @@ Tests with two engines: told once, told again after a new device, turned off aga
 
 **Context.** The setting is on the main device, but the mark "no Play" is set on each device by its own copy of the setting, and a linked device has none. A voice message that comes anyway has no **Play** on the phone and has it on the laptop.
 
-**Decision.** The main device tells its own linked devices too, with the same `NoVoice { on }` and the same code that tells the contacts, from level 30. A linked device takes it only from the main one, and then marks what comes as the main one does. The switch stays on the main device. A device linked later hears it as well.
+**Decision.** The main device tells its own linked devices too, with the same `NoVoice { on }` and the same code that tells the contacts, from level 30. A linked device takes it only from the main one, and then marks what comes as the main one does. The switch stays on the main device. A device linked later hears it as well. Our own devices hear it at once, without the 10 to 60 seconds that contacts wait (owner, 2026-12-26).
 
 **Limit.** What reaches a linked device before the word does keeps **Play**.
 

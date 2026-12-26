@@ -118,8 +118,11 @@ impl Engine {
                     self.choices.due.remove(&(key, about));
                     continue;
                 }
+                // The wait hides from the relay that all contacts are told at
+                // once; a device of ours is one, and gets notes any time.
+                let own = self.data.contacts[i].own;
                 let due = self.choices.due.entry((key, about));
-                if *due.or_insert_with(near::due) <= clock
+                if *due.or_insert_with(|| if own { clock } else { near::due() }) <= clock
                     && self.has_session(&key)
                     && let Err(e) = self.choice_tell(i, about)
                 {
