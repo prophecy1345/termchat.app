@@ -398,6 +398,8 @@ enum Act {
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(MsgKey, u64),
     SaveBlock(termchat_engine::markdown::SavedBlock),
+    /// ADR-101: switch a task of note `n`.
+    Task(usize, usize),
     /// ADR-082: the SSH keys of message `n`.
     SshKey(usize),
     Copied(&'static str),
@@ -1462,7 +1464,7 @@ impl Chat {
                         Open::Group(g) => self.engine.group_packs(g),
                         Open::Chat(_) => &self.engine.data.drawable_packs,
                     };
-                    markdown::show(ui, p, &preview, false, packs);
+                    markdown::show(ui, p, &preview, false, packs, None);
                 });
             });
         let click = ui.interact(
@@ -1858,6 +1860,14 @@ impl Chat {
                         Ok(()) => format!("saved to {}", path.display()),
                         Err(e) => format!("cannot save: {e}"),
                     };
+                }
+            }
+            Act::Task(n, task) => {
+                if let Open::Chat(i) = at {
+                    let shown = msgs[n].text.clone();
+                    if let Err(e) = self.engine.switch_task(i, n, task, &shown) {
+                        self.status = e;
+                    }
                 }
             }
             Act::SshKey(n) => {
@@ -3618,7 +3628,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             if let Some(q) =
                                 quoted.filter(|q| formatted && q.file.is_none() && q.poll.is_none())
                             {
-                                links.extend(markdown::show(ui, p, &q.text, true, v.packs));
+                                links.extend(markdown::show(ui, p, &q.text, true, v.packs, None));
                             } else {
                                 let quote = match quoted {
                                     Some(q) => clean_text(&q.text)
@@ -3675,7 +3685,16 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         _ if !formatted || m.poll.is_some() => {
                             ui.label(RichText::new(text).monospace());
                         }
-                        _ => links.extend(markdown::show(ui, p, &m.text, false, v.packs)),
+                        _ => {
+                            // ADR-101: only in Notes, which alone has a filter.
+                            let live = v.filter.is_some() && v.picked.is_none() && m.id.is_some();
+                            let mut task = None;
+                            let clicked = live.then_some(&mut task);
+                            links.extend(markdown::show(ui, p, &m.text, false, v.packs, clicked));
+                            if let Some(task) = task {
+                                act = Some(Act::Task(n, task));
+                            }
+                        }
                     }
                     if let Some(poll) = v.polls.and_then(|(engine, g)| engine.group_poll(g, n)) {
                         let active = poll.active && v.picked.is_none();

@@ -989,6 +989,29 @@ async fn notes_go_to_our_other_device_and_nowhere_else() {
     .await;
     assert_eq!(e[1].note_tags(), [("reading".to_string(), 1)]);
 
+    // ADR-101: a switched task reaches the other device; a note that changed
+    // since it was shown, or a chat that is not Notes, stays as it is.
+    let list = "- [ ] milk\n- [ ] tea";
+    e[0].send(phone, list).unwrap();
+    pump(&mut e, |e| notes(&e[1]).iter().any(|t| t == list)).await;
+    let m = e[1].data.contacts[laptop].messages.len() - 1;
+    e[1].switch_task(laptop, m, 1, list).unwrap();
+    pump(&mut e, |e| {
+        notes(&e[0]).iter().any(|t| t == "- [ ] milk\n- [x] tea")
+    })
+    .await;
+    assert!(e[1].switch_task(laptop, m, 0, list).is_err());
+    assert!(
+        e[1].switch_task(laptop, m, 2, "- [ ] milk\n- [x] tea")
+            .is_err()
+    );
+    let other = e[1].data.contacts.iter().position(|c| !c.notes).unwrap();
+    assert!(e[1].switch_task(other, 0, 0, "").is_err());
+    assert_eq!(
+        e[1].data.contacts[laptop].messages[m].text,
+        "- [ ] milk\n- [x] tea"
+    );
+
     // ADR-046 amendment 2: a note written while the laptop did not read
     // notes yet, and its star, reach it once it says it does.
     let laptop_device = e[0].data.contacts.iter().position(|c| c.own).unwrap();

@@ -14,6 +14,10 @@ the desktop app.
   in place of recording. Both of you need this version. One that comes from an
   older version is a document without Play. Groups stay as they are.
   https://termchat.app/docs/messages/#voice-messages
+- **Tasks** (ADR-101): a line `- [ ] text` shows as a task with a box. In Notes a
+  click on the box switches it, on your other devices too; in the terminal pick
+  the note, Enter lists its tasks, Space switches. In chats the box only shows.
+  https://termchat.app/docs/messages/#notes-to-yourself
 
 ## 0.97.0
 

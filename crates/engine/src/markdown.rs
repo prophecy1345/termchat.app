@@ -18,6 +18,11 @@ pub enum Block {
     Bullet {
         spans: Vec<Span>,
     },
+    /// ADR-101: `- [ ] text`; the n-th one is what [`switch_task`] takes.
+    Task {
+        done: bool,
+        spans: Vec<Span>,
+    },
     Numbered {
         number: String,
         spans: Vec<Span>,
@@ -82,7 +87,7 @@ pub fn parse_with_packs(text: &str, packs: &[Pack]) -> Option<Vec<Block>> {
     let mut blocks = Vec::new();
     for part in parts(text) {
         blocks.push(match part {
-            Part::Line(line) => {
+            Part::Line { line, .. } => {
                 emoji.line = 0;
                 block(&line, packs, &mut emoji)
             }
@@ -133,7 +138,8 @@ fn diff_lines(text: &str) -> Vec<DiffLine> {
 }
 
 enum Part {
-    Line(String),
+    /// `row`: which line of the source it is.
+    Line { line: String, row: usize },
     Code {
         body: String,
         diff: bool,
@@ -151,19 +157,25 @@ fn parts(text: &str) -> impl Iterator<Item = Part> + '_ {
     // change where a saved block ends relative to that copy.
     let closer = |row: &str| row == FENCE || (row.contains('`') && clean(row) == FENCE);
     let mut fences = lines.clone().filter(|s| closer(s)).count();
+    let mut next = 0;
     std::iter::from_fn(move || {
         let line = clean(lines.next()?);
+        let row = next;
+        next += 1;
         let tagged = matches!(line.as_str(), "```diff" | "```patch");
         if line == FENCE {
             fences -= 1;
         }
         if fences == 0 || !(tagged || line == FENCE) {
-            return Some(Part::Line(line));
+            return Some(Part::Line { line, row });
         }
         fences -= 1;
+        // The closing fence, which `take_while` eats.
+        next += 1;
         let mut removed = 0;
         let mut body = String::new();
         for (i, row) in lines.by_ref().take_while(|s| !closer(s)).enumerate() {
+            next += 1;
             if i != 0 {
                 body.push('\n');
             }
@@ -252,6 +264,47 @@ fn list_prefix(line: &str) -> Option<(&str, &str)> {
     Some((&line[..digits], line[digits..].strip_prefix(". ")?))
 }
 
+/// The box and the text of a task (ADR-101), from a line as `clean` leaves it.
+fn task(line: &str) -> Option<(bool, &str)> {
+    let ("", body) = list_prefix(line)? else {
+        return None;
+    };
+    if let Some(text) = body.strip_prefix("[ ] ") {
+        return Some((false, text));
+    }
+    let text = body
+        .strip_prefix("[x] ")
+        .or_else(|| body.strip_prefix("[X] "))?;
+    Some((true, text))
+}
+
+/// The tasks of `text` in the order [`parse`] shows them: done, and the text.
+pub fn tasks(text: &str) -> Vec<(bool, String)> {
+    parts(text)
+        .filter_map(|part| match part {
+            Part::Line { line, .. } => task(&line).map(|(done, text)| (done, text.to_owned())),
+            Part::Code { .. } => None,
+        })
+        .collect()
+}
+
+/// `text` with its `n`-th task switched, the rest as it was byte for byte.
+pub fn switch_task(text: &str, n: usize) -> Option<String> {
+    let (row, done) = parts(text)
+        .filter_map(|part| match part {
+            Part::Line { line, row } => Some((row, task(&line)?.0)),
+            Part::Code { .. } => None,
+        })
+        .nth(n)?;
+    let line: usize = text.split_inclusive('\n').take(row).map(str::len).sum();
+    // The first bracket is the box's: before it is only the list marker.
+    let open = line + text[line..].find('[')? + 1;
+    let close = open + text[open..].find(']')?;
+    let mut out = text.to_owned();
+    out.replace_range(open..close, if done { " " } else { "x" });
+    Some(out)
+}
+
 /// Enter in a list item: `cursor` (bytes) is just after the newline typed.
 /// The next marker goes after it, numbers counting on; Enter on an empty
 /// item takes its marker and the newline away, ending the list. Where the
@@ -270,11 +323,14 @@ pub fn continue_list(text: &mut String, cursor: usize) -> Option<usize> {
         return None;
     }
     let (number, body) = list_prefix(&text[start..end])?;
+    let task = task(&text[start..end]);
+    let body = task.map_or(body, |(_, text)| text);
     if body.trim().is_empty() {
         text.replace_range(start..cursor, "");
         return Some(start);
     }
     let marker = match number {
+        "" if task.is_some() => format!("{}[ ] ", &text[start..start + 2]),
         "" => text[start..start + 2].to_owned(),
         n => format!("{}. ", n.parse::<u64>().ok()?.checked_add(1)?),
     };
@@ -285,6 +341,12 @@ pub fn continue_list(text: &mut String, cursor: usize) -> Option<usize> {
 fn block<'a>(line: &str, packs: &'a [Pack], emoji: &mut EmojiState<'a>) -> Block {
     if let Some(body) = line.strip_prefix("> ") {
         return Block::Quote {
+            spans: inline(body, packs, emoji),
+        };
+    }
+    if let Some((done, body)) = task(line) {
+        return Block::Task {
+            done,
             spans: inline(body, packs, emoji),
         };
     }
@@ -662,8 +724,12 @@ pub fn apply(text: &mut String, selection: std::ops::Range<usize>, mark: Icon) -
                 "\n```\n"
             },
         ),
-        Icon::Quote | Icon::List => {
-            let prefix = if mark == Icon::Quote { "> " } else { "- " };
+        Icon::Quote | Icon::List | Icon::Task => {
+            let prefix = match mark {
+                Icon::Quote => "> ",
+                Icon::List => "- ",
+                _ => "- [ ] ",
+            };
             let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
             let mut replacement = prefix.to_owned();
             let mut lines = text[line..end].split_inclusive('\n').peekable();
@@ -720,6 +786,66 @@ mod tests {
         assert_eq!(go("99999999999999999999. a\n", 24), None);
         // A cursor inside a character is no newline.
         assert_eq!(go("- é", 4), None);
+    }
+
+    #[test]
+    fn tasks_show_and_switch() {
+        let text =
+            "- [ ] a **b**\n```\n- [ ] code\n```\n* [X] c\n```\n```\n- [\u{202e} ] d\r\n1. [ ] no";
+        let blocks = parse(text).unwrap();
+        let boxes: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Task { done, .. } => Some(*done),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes, [false, true, false]);
+        assert_eq!(
+            tasks(text),
+            [
+                (false, "a **b**".into()),
+                (true, "c".into()),
+                (false, "d".into())
+            ]
+        );
+        assert_eq!(
+            switch_task(text, 0).unwrap(),
+            text.replacen("[ ]", "[x]", 1)
+        );
+        assert_eq!(switch_task(text, 1).unwrap(), text.replace("[X]", "[ ]"));
+        // Below an empty fence, with a hidden character in the box.
+        assert_eq!(
+            switch_task(text, 2).unwrap(),
+            text.replace("[\u{202e} ]", "[x]")
+        );
+        assert_eq!(switch_task(text, 3), None);
+        for broken in [
+            "- [] a",
+            "- [ ]a",
+            "- [  ] a",
+            "- [y] a",
+            "- [x](a)",
+            "-[ ] a",
+            " - [ ] a",
+            "[ ] a",
+            "> - [ ] a",
+            "- [ ]",
+        ] {
+            assert!(tasks(broken).is_empty(), "{broken}");
+            assert_eq!(switch_task(broken, 0), None);
+            assert!(!matches!(parse(broken).unwrap()[0], Block::Task { .. }));
+        }
+    }
+
+    #[test]
+    fn enter_continues_and_ends_tasks() {
+        let mut text = "* [x] a\n".to_owned();
+        assert_eq!(continue_list(&mut text, 8), Some(14));
+        assert_eq!(text, "* [x] a\n* [ ] ");
+        text.push('\n');
+        assert_eq!(continue_list(&mut text, 15), Some(8));
+        assert_eq!(text, "* [x] a\n");
     }
 
     #[test]
@@ -1122,6 +1248,10 @@ version: 1
             ("one\n> two\n> three".into(), 13)
         );
         assert_eq!(applied("а\nбв", 5..5, Icon::List), ("а\n- бв".into(), 7));
+        assert_eq!(
+            applied("a\nb", 0..3, Icon::Task),
+            ("- [ ] a\n- [ ] b".into(), 15)
+        );
         assert_eq!(applied("x", 0..1, Icon::Menu), ("x".into(), 1));
     }
 }

@@ -1629,6 +1629,17 @@ fn chat_pane(
         } else {
             hint
         };
+        // ADR-101: only where Enter does something.
+        let hint = if in_notes
+            && show_formatting
+            && msgs
+                .get(at)
+                .is_some_and(|msg| !crate::markdown::tasks(&msg.text).is_empty())
+        {
+            format!(" ↵ tasks ·{hint}")
+        } else {
+            hint
+        };
         // ADR-082: only where K does something.
         let hint = if m.group_index().is_none()
             && m.engine.ssh_offer(m.selected, at) != crate::ssh::Offer::None
@@ -1707,6 +1718,7 @@ fn message_lines(
             Block::Line { spans } => (String::new(), spans),
             Block::Quote { spans } => ("│ ".into(), spans),
             Block::Bullet { spans } => ("• ".into(), spans),
+            Block::Task { done, spans } => (if done { "[x] " } else { "[ ] " }.into(), spans),
             Block::Numbered { number, spans } => (format!("{number}. "), spans),
             Block::Code { text, lines: kinds } => {
                 lines.extend(text.split('\n').enumerate().map(|(i, line)| {
@@ -3436,6 +3448,22 @@ fn popup_pane(
             }
             let buttons = [("↵ forward", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "forward to", lines, &buttons, 56, false);
+        }
+        Popup::Tasks { shown, at, .. } => {
+            let rows: Vec<_> = crate::markdown::tasks(shown)
+                .into_iter()
+                .map(|(done, text)| (if done { 'x' } else { '·' }, fit(&text, 48)))
+                .collect();
+            // Only what fits, the highlighted row always in it.
+            let page = usize::from(f.area().height.saturating_sub(5)).max(1);
+            let from = (at + 1).saturating_sub(page);
+            let rows = &rows[from.min(rows.len())..rows.len().min(from + page)];
+            let lines = menu_rows(t, rows, at - from, 52);
+            let buttons = [
+                ("space switch", true, key(KeyCode::Char(' '))),
+                ("esc close", false, key(KeyCode::Esc)),
+            ];
+            window(f, t, h, "tasks", lines, &buttons, 56, false);
         }
         Popup::Links {
             message,

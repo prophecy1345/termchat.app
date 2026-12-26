@@ -4741,6 +4741,22 @@ impl Engine {
         Ok(())
     }
 
+    /// ADR-101: switches task `n` of note `m`, as an edit. `shown` is the
+    /// note as the person saw it: one that changed meanwhile stays as it is.
+    pub fn switch_task(&mut self, i: usize, m: usize, n: usize, shown: &str) -> Result<(), String> {
+        let c = self.data.contacts.get(i).ok_or("no such chat")?;
+        // Elsewhere it would edit a message other people have.
+        if !c.notes {
+            return Err("tasks switch only in Notes".into());
+        }
+        let text = &c.messages.get(m).ok_or("no such message")?.text;
+        if clean_text(text) != clean_text(shown) {
+            return Err("the note has changed; try again".into());
+        }
+        let text = crate::markdown::switch_task(text, n).ok_or("no such task")?;
+        self.edit_message(i, m, &text)
+    }
+
     /// Deletes our message `m` of chat `i` for both sides (ADR-025).
     pub fn delete_message(&mut self, i: usize, m: usize) -> Result<(), String> {
         let id = self.target(i, m)?.id;

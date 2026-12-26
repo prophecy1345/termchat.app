@@ -15,6 +15,7 @@ description: "Sending messages and documents in termchat.app, answering, editing
 - **With linked devices** each note, edit and delete reaches your other devices, end-to-end encrypted, directly between them. A contact can never write into your Notes.
 - A newly linked device sees notes written from then on, not older ones; a device offline for more than 14 days misses what was written meanwhile.
 - **Keep it in order:** write `#tags` in a note (`#work`, `#read-later`). Over Notes a row of filters shows **All**, **Favorites**, **Links** and, once a note has a tag, **By Tags**: a list of your tags with their counts, with a cross next to it to go back to All. Tap a filter again to go back to All. Star a note to keep it in Favorites: **Star** under it on the desktop, the long-press menu on Android, **Shift+↑** then **s** in the terminal (**Ctrl+P**, **f** steps through the filters there). Tags and stars reach your other devices too. Links are never opened or previewed.
+- **Tasks:** a line `- [ ] milk` is a task with a box. Click the box to switch it; in the terminal pick the note (**Shift+↑**), press **Enter** for its tasks and **Space** to switch one. The change goes to your other devices as an edit. In chats and groups the box only shows. If two devices change one note at the same moment, the later edit wins.
 - Documents in Notes are not supported yet.
 
 ## Sending
@@ -29,7 +30,7 @@ A message you started and did not send stays in its chat as a draft: when you op
 
 ## Markdown formatting
 
-Markdown works in chats, groups, Notes and reply previews. Use `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~`, and `` `inline code` ``. Put three backticks on separate lines above and below a code block. Start a line with `> ` for a quote, `- ` or `* ` for a bullet, or `1. ` for a numbered item. A backslash makes the next character literal. HTML tags and image markup appear as text.
+Markdown works in chats, groups, Notes and reply previews. Use `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~`, and `` `inline code` ``. Put three backticks on separate lines above and below a code block. Start a line with `> ` for a quote, `- ` or `* ` for a bullet, `1. ` for a numbered item, or `- [ ] ` and `- [x] ` for an open and a done task. A backslash makes the next character literal. HTML tags and image markup appear as text.
 
 **Diffs.** A code block that opens with ```` ```diff ```` or ```` ```patch ````, or whose first line starts with `diff --git `, shows added lines in green, removed lines in red, and `@@` hunks and file headers in their own colours. The text stays as written; the colours come from your theme.
 

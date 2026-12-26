@@ -48,6 +48,7 @@ pub fn toolbar(
             (Icon::Link, "Link"),
             (Icon::Quote, "Quote"),
             (Icon::List, "List"),
+            (Icon::Task, "Task"),
         ] {
             if sprites::button(ui, p, icon, hint).clicked() {
                 picked = Some(icon);
@@ -199,8 +200,33 @@ fn emoji_line(
     links
 }
 
+/// A task's box (ADR-101); whether it was clicked, which only `live` allows.
+fn task_box(ui: &mut egui::Ui, p: &Pal, done: bool, live: Option<egui::Id>) -> bool {
+    let (icon, colour) = match done {
+        true => (Icon::Task, p.accent),
+        false => (Icon::TaskOpen, p.dim),
+    };
+    let rect = sprites::icon(ui, icon, 1.0, colour).rect;
+    let Some(id) = live else { return false };
+    let response = ui
+        .interact(rect.expand(3.0), id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), done, "Task")
+    });
+    response.clicked()
+}
+
 /// Paint the engine's display blocks and return the link hit areas.
-pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack]) -> Vec<Link> {
+/// `clicked`: where the number of a clicked task goes; `None`: boxes only show.
+pub fn show(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    text: &str,
+    quote: bool,
+    packs: &[Pack],
+    mut clicked: Option<&mut Option<usize>>,
+) -> Vec<Link> {
     let text_style = egui::TextStyle::Monospace.resolve(ui.style());
     let normal = TextFormat::simple(text_style.clone(), if quote { p.dim } else { p.text });
     let small = egui::TextStyle::Small.resolve(ui.style());
@@ -224,13 +250,19 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack])
         .max()
         .unwrap_or(0);
     let mut links = Vec::new();
+    let mut tasks = 0;
     // Every line starts at the left edge, in our own right-aligned bubble too.
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         for (i, block) in blocks.into_iter().enumerate() {
             if quote && i != 0 {
                 break;
             }
+            let mut done = None;
             let (prefix, spans) = match block {
+                Block::Task { done: d, spans } => {
+                    done = Some(d);
+                    (" ".into(), spans)
+                }
                 Block::Line { spans } => (String::new(), spans),
                 Block::Quote { spans } => ("│ ".into(), spans),
                 Block::Bullet { spans } => ("• ".into(), spans),
@@ -278,6 +310,17 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack])
             } else {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    if let Some(done) = done {
+                        // The text in the id: a note edited between press and
+                        // release must not take the click for another task.
+                        let id = clicked.is_some().then(|| ui.scope_id().with((text, tasks)));
+                        if task_box(ui, p, done, id)
+                            && let Some(clicked) = clicked.as_deref_mut()
+                        {
+                            *clicked = Some(tasks);
+                        }
+                        tasks += 1;
+                    }
                     ui.label(RichText::new(prefix).font(text_style.clone()).color(p.dim));
                     ui.vertical(|ui| links.extend(spans_ui(ui, p, spans, &normal, &small, packs)));
                 });
@@ -460,7 +503,8 @@ mod tests {
         let point = std::cell::Cell::new(None);
         let draw = |ui: &mut egui::Ui| {
             ui.set_max_width(132.0);
-            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, source.get(), false, &[]));
+            let bubble =
+                egui::Frame::new().show(ui, |ui| show(ui, &pal, source.get(), false, &[], None));
             let bubble_click = bubble.response.interact(egui::Sense::click()).clicked();
             let links = bubble.inner;
             assert_eq!(links.len(), 1);
@@ -507,6 +551,44 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_box_names_its_task() {
+        let ctx = egui::Context::default();
+        Pal::fonts(&ctx);
+        let pal = Pal::named("termchat");
+        let at = std::cell::Cell::new(egui::Pos2::ZERO);
+        let run = |events, live: bool| {
+            let mut hit = None;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let top = ui.cursor().min;
+                let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                at.set(top + egui::vec2(4.0, row + ui.spacing().item_spacing.y + 6.0));
+                let mut clicked = None;
+                let text = "- [ ] a\n- [x] b\n- [ ] c";
+                show(ui, &pal, text, false, &[], live.then_some(&mut clicked));
+                hit = hit.or(clicked);
+            });
+            out.textures_delta.clear();
+            hit
+        };
+        for live in [true, false] {
+            run(Vec::new(), live);
+            let pos = at.get();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(vec![egui::Event::PointerMoved(pos), button(true)], live);
+            assert_eq!(run(vec![button(false)], live), live.then_some(1));
+        }
+    }
+
+    #[test]
     fn code_scrolls_inside_a_narrow_message() {
         let ctx = egui::Context::default();
         let pal = Pal::named("termchat");
@@ -514,7 +596,7 @@ mod tests {
         let text = format!("```\n{line}\n```");
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_max_width(132.0);
-            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, &text, false, &[]));
+            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, &text, false, &[], None));
             assert!(bubble.inner.is_empty());
             assert!(bubble.response.rect.width() <= 132.0);
         });

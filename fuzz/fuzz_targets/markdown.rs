@@ -17,9 +17,14 @@ fuzz_target!(|text: &str| {
     };
     assert!(blocks.len() <= text.len() + 1);
     let mut bytes = 0;
+    let mut boxes = Vec::new();
     for block in blocks {
         let spans = match block {
             Block::Line { spans } | Block::Quote { spans } | Block::Bullet { spans } => spans,
+            Block::Task { done, spans } => {
+                boxes.push(done);
+                spans
+            }
             Block::Numbered { number, spans } => {
                 bytes += checked(&number);
                 spans
@@ -61,6 +66,21 @@ fuzz_target!(|text: &str| {
         }
     }
     assert!(bytes <= text.len());
+    let of = |text: &str| -> Vec<bool> {
+        let tasks = termchat_engine::markdown::tasks(text);
+        tasks.into_iter().map(|(done, _)| done).collect()
+    };
+    assert_eq!(of(text), boxes);
+    for n in [0, boxes.len() / 2, boxes.len()] {
+        let switched = termchat_engine::markdown::switch_task(text, n);
+        assert_eq!(switched.is_some(), n < boxes.len());
+        if let Some(switched) = switched {
+            let mut want = boxes.clone();
+            want[n] = !want[n];
+            assert_eq!(of(&switched), want);
+            assert_eq!(switched.lines().count(), text.lines().count());
+        }
+    }
     for cursor in [0, text.len() / 2, text.len()] {
         let mut edited = text.to_owned();
         if let Some(at) = termchat_engine::markdown::continue_list(&mut edited, cursor) {

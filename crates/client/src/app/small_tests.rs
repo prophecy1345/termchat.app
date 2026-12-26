@@ -501,6 +501,48 @@ async fn vim_keys_walk_chats_without_a_list() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// ADR-101: Enter on a note lists its tasks, Space switches the chosen one;
+/// a note that changed meanwhile is shown anew and not switched.
+#[tokio::test(flavor = "multi_thread")]
+async fn space_switches_a_task_of_a_note() {
+    let (dir, mut app) = deck("tasks");
+    let m = main(&mut app);
+    let list = "- [ ] milk\n- [x] tea";
+    let notes = m.engine.notes().unwrap();
+    m.engine.send(notes, list).unwrap();
+    // The list moves Notes and its rows around.
+    m.engine.resort();
+    let notes = m.engine.notes().unwrap();
+    m.select(notes);
+    let all = &m.engine.data.contacts[notes].messages;
+    let row = all.iter().position(|m| m.text == list).unwrap();
+    m.picked = Some(row);
+    let text = |app: &mut App| {
+        let c = &main(app).engine.data.contacts[notes];
+        c.messages[row].text.clone()
+    };
+    for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Char(' ')] {
+        press(&mut app, code);
+        for size in SIZES {
+            draw(&app, size);
+        }
+    }
+    assert_eq!(text(&mut app), "- [ ] milk\n- [ ] tea");
+    let m = main(&mut app);
+    m.engine.edit_message(notes, row, "- [ ] bread").unwrap();
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(text(&mut app), "- [ ] bread");
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(text(&mut app), "- [x] bread");
+    press(&mut app, KeyCode::Esc);
+    assert!(main(&mut app).popup.is_none());
+    // Formatting off: only the text, no list.
+    app.settings.show_formatting = false;
+    press(&mut app, KeyCode::Enter);
+    assert!(main(&mut app).popup.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Audit 2026-12-23, findings 3 and 4: a mark stays in its channel, and a
 /// channel that goes takes nothing being written to `#general`.
 #[tokio::test(flavor = "multi_thread")]

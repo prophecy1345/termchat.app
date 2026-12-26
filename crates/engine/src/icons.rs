@@ -35,6 +35,9 @@ pub enum Icon {
     Link,
     Quote,
     List,
+    /// ADR-101: a ticked box, also the button that makes a task; an empty one.
+    Task,
+    TaskOpen,
     /// Two phones and a link: a message that needed no relay (ADR-091).
     Nearby,
     /// ADR-099: record a voice message.
@@ -42,7 +45,7 @@ pub enum Icon {
 }
 
 /// All of them, in the order `ICONS` lists their names.
-pub const ALL: [Icon; 27] = [
+pub const ALL: [Icon; 29] = [
     Icon::Pin,
     Icon::Document,
     Icon::Warning,
@@ -68,6 +71,8 @@ pub const ALL: [Icon; 27] = [
     Icon::Link,
     Icon::Quote,
     Icon::List,
+    Icon::Task,
+    Icon::TaskOpen,
     Icon::Nearby,
     Icon::Mic,
 ];
@@ -103,6 +108,8 @@ impl Icon {
             Icon::Link => "link",
             Icon::Quote => "quote",
             Icon::List => "list",
+            Icon::Task => "task",
+            Icon::TaskOpen => "task_open",
             Icon::Nearby => "nearby",
             Icon::Mic => "mic",
         }
@@ -177,6 +184,28 @@ impl Icon {
                 "1..111111", //
                 ".........", //
                 "1..111111", //
+            ],
+            Icon::Task => &[
+                "111111111", //
+                "1.......1", //
+                "1.....1.1", //
+                "1.....1.1", //
+                "1.1..1..1", //
+                "1..1.1..1", //
+                "1...1...1", //
+                "1.......1", //
+                "111111111", //
+            ],
+            Icon::TaskOpen => &[
+                "111111111", //
+                "1.......1", //
+                "1.......1", //
+                "1.......1", //
+                "1.......1", //
+                "1.......1", //
+                "1.......1", //
+                "1.......1", //
+                "111111111", //
             ],
             Icon::Pin => &[
                 "...11111...", //

@@ -3578,6 +3578,14 @@ impl Account {
         })??)
     }
 
+    /// ADR-101: switches task `task` of a note, unless it is no longer `shown`.
+    pub fn switch_task(&self, index: u32, msg: MessageKey, task: u32, shown: String) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.switch_task(i, m, task as usize, &shown)
+        })??)
+    }
+
     /// Deletes our message `msg` for both sides (ADR-025).
     pub fn delete_message(&self, index: u32, msg: MessageKey) -> Result<()> {
         Ok(self.with(index, |e, i| {

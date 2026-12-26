@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -70,7 +72,7 @@ import app.termchat.engine.parseMarkdown
 internal enum class Mark(val icon: String, val label: String) {
     Bold("bold", "Bold"), Italic("italic", "Italic"), Strike("strike", "Strikethrough"),
     Code("code", "Inline code"), CodeBlock("code_block", "Code block"), Link("link", "Link"),
-    Quote("quote", "Quote"), List("list", "List");
+    Quote("quote", "Quote"), List("list", "List"), Task("task", "Task");
 
     /** The engine applies it, as in the other apps (ADR-048). */
     fun insert(field: TextFieldValue): TextFieldValue {
@@ -194,7 +196,7 @@ internal fun EmojiGrid(rows: List<String>, modifier: Modifier = Modifier, tint: 
 
 /** Only the Rust engine interprets source text. Link clicks always copy plain text. */
 @Composable
-internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean = true, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }) {
+internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean = true, switch: ((Int) -> Unit)? = null, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }) {
     val blocks = remember(text) { parse(text) }
     val normal = if (quote) Tc.mono.copy(color = Tc.dim) else Tc.mono
     if (blocks == null) {
@@ -206,6 +208,7 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
     val accent = Tc.lime
     val surface = Tc.surface
     val addressSize = Tc.small.fontSize
+    var tasks = 0
     Column {
         (if (quote) blocks.take(1) else blocks).forEach { block ->
             if (block is MarkdownBlock.Code) {
@@ -239,6 +242,7 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                     is MarkdownBlock.Line -> "" to block.spans
                     is MarkdownBlock.Quote -> "│ " to block.spans
                     is MarkdownBlock.Bullet -> "• " to block.spans
+                    is MarkdownBlock.Task -> "" to block.spans
                     is MarkdownBlock.Numbered -> "${block.number}. " to block.spans
                     is MarkdownBlock.Code -> error("code blocks handled above")
                 }
@@ -286,7 +290,19 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                     }
                     if (length == 0) append(" ")
                 }
-                Text(annotated, style = normal, inlineContent = inline)
+                if (block is MarkdownBlock.Task) {
+                    val n = tasks++
+                    Row {
+                        // ADR-101: `switch` only in Notes; elsewhere the box only shows.
+                        val tap = if (switch != null) Modifier.toggleable(block.done, role = Role.Checkbox) { switch(n) } else Modifier
+                        Box(tap.semantics { contentDescription = if (block.done) "Done" else "Not done" }.padding(start = 2.dp, top = 4.dp, end = 10.dp, bottom = 4.dp)) {
+                            PixelIcon(if (block.done) "task" else "task_open", if (block.done) accent else dim, 16.dp)
+                        }
+                        Text(annotated, style = normal, inlineContent = inline)
+                    }
+                } else {
+                    Text(annotated, style = normal, inlineContent = inline)
+                }
             }
         }
     }

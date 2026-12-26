@@ -40,6 +40,10 @@ pub enum MarkdownBlock {
     Bullet {
         spans: Vec<MarkdownSpan>,
     },
+    Task {
+        done: bool,
+        spans: Vec<MarkdownSpan>,
+    },
     Numbered {
         number: String,
         spans: Vec<MarkdownSpan>,
@@ -176,6 +180,10 @@ pub fn convert_block(block: Block, packs: &[termchat_engine::emoji::Pack]) -> Ma
         Block::Bullet { spans } => MarkdownBlock::Bullet {
             spans: convert_spans(spans, packs),
         },
+        Block::Task { done, spans } => MarkdownBlock::Task {
+            done,
+            spans: convert_spans(spans, packs),
+        },
         Block::Numbered { number, spans } => MarkdownBlock::Numbered {
             number,
             spans: convert_spans(spans, packs),
@@ -200,6 +208,10 @@ impl From<Block> for MarkdownBlock {
                 spans: convert(spans),
             },
             Block::Bullet { spans } => Self::Bullet {
+                spans: convert(spans),
+            },
+            Block::Task { done, spans } => Self::Task {
+                done,
                 spans: convert(spans),
             },
             Block::Numbered { number, spans } => Self::Numbered {

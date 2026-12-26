@@ -192,6 +192,12 @@ pub enum Popup {
     Search(Input),
     /// ADR-071: searching every visible chat, newest first.
     SearchAll(SearchAllState),
+    /// ADR-101: the tasks of a note, as `shown`, with the highlighted row.
+    Tasks {
+        message: MsgKey,
+        shown: zeroize::Zeroizing<String>,
+        at: usize,
+    },
     /// ADR-048: choose an address from a picked message to copy.
     Links {
         message: MsgKey,
@@ -2291,7 +2297,21 @@ impl Main {
                     self.status = e;
                 }
             }
-            KeyCode::Char('r' | '1'..='9') | KeyCode::Enter if note => {}
+            // ADR-101: the note's tasks. "Show formatting" off: only its text.
+            KeyCode::Enter if note => {
+                let shown = msg.text.clone();
+                if let Some(message) = target
+                    && show_formatting
+                    && !crate::markdown::tasks(&shown).is_empty()
+                {
+                    self.popup = Some(Popup::Tasks {
+                        message,
+                        shown: shown.into(),
+                        at: 0,
+                    });
+                }
+            }
+            KeyCode::Char('r' | '1'..='9') if note => {}
             KeyCode::Up => self.picked = Some(all[pos.saturating_sub(1)]),
             KeyCode::Down => self.picked = all.get(pos + 1).copied(),
             KeyCode::Char('m') if k.modifiers.is_empty() => match id {
@@ -3728,6 +3748,32 @@ impl Main {
                 })
             }
             Popup::Settings { tab, at } => self.on_settings_key(tab, at, k, settings),
+            Popup::Tasks {
+                message,
+                mut shown,
+                mut at,
+            } => {
+                let last = crate::markdown::tasks(&shown).len().saturating_sub(1);
+                match k.code {
+                    KeyCode::Up => at = at.saturating_sub(1),
+                    KeyCode::Down => at = (at + 1).min(last),
+                    KeyCode::Char(' ') => {
+                        let Some(m) = self.locate(message) else {
+                            self.status = "this note is gone".into();
+                            return;
+                        };
+                        if let Err(e) = self.engine.switch_task(self.selected, m, at, &shown) {
+                            self.status = e;
+                        }
+                        // As it is now, whether switched here or changed elsewhere.
+                        shown = self.messages()[m].text.clone().into();
+                        let last = crate::markdown::tasks(&shown).len().saturating_sub(1);
+                        at = at.min(last);
+                    }
+                    _ => {}
+                }
+                (k.code != KeyCode::Esc).then_some(Popup::Tasks { message, shown, at })
+            }
             Popup::Links {
                 message,
                 mut at,
@@ -5495,6 +5541,7 @@ fn link_addresses(text: &str) -> Vec<String> {
             Block::Line { spans }
             | Block::Quote { spans }
             | Block::Bullet { spans }
+            | Block::Task { spans, .. }
             | Block::Numbered { spans, .. } => spans,
             Block::Code { .. } => Vec::new(),
         })
