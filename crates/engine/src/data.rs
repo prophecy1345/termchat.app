@@ -2450,18 +2450,13 @@ impl FileMsg {
     }
 
     /// ADR-100 amendment 2: a voice message that came although we take none
-    /// loses its bytes; `true` if it was one. A spooled one goes with the next
-    /// sweep of the spool.
-    pub(crate) fn refuse_voice(&mut self) -> bool {
-        if self.playable().is_none() {
-            return false;
-        }
+    /// loses its bytes. A spooled one goes with the next sweep of the spool.
+    pub(crate) fn refuse_voice(&mut self) {
         self.voice = VoiceMark::Unwanted;
         self.forget();
         if let Some(l) = &mut self.large {
             l.held = false;
         }
-        true
     }
 
     /// ADR-043: an offer the receiver has not answered yet.
@@ -2684,10 +2679,12 @@ impl Data {
     /// working. Each group waits for a newer roster or the user's Resume.
     pub fn reset_after_restore(&mut self, core: &mut termchat_core::Client) -> Result<(), String> {
         let me = core.identity();
+        // By the clock, 2^32 ahead of it: past what a restore before 0.98.1
+        // signed. Only a clock behind the backup counts on from its number.
         let no = (self.devices.as_ref().map_or(0, |l| l.no))
-            .checked_add(1 << 32)
+            .checked_add(1 << 16)
             .ok_or("the device list number ran out")?
-            .max(crate::engine::now() << 16);
+            .max((crate::engine::now() << 16) + (1 << 32));
         let mut list = DeviceList {
             identity: me.ed25519,
             no,
@@ -5644,7 +5641,7 @@ mod tests {
         let list = d.devices.clone().unwrap();
         assert_eq!(list.devices.len(), 1);
         assert_eq!(list.devices[0].ed25519, me.ed25519);
-        assert!(list.no > 7 + (1 << 32) && list.no >= crate::engine::now() << 16);
+        assert!(list.no > 7 + (1 << 32) && list.no > crate::engine::now() << 16);
         assert!(termchat_core::verify_devices(&list).is_ok());
         assert_eq!(d.contacts.len(), 1);
         assert!(d.contacts[0].siblings.is_empty() && d.contacts[0].siblings_told.is_empty());

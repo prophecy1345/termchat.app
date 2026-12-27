@@ -145,6 +145,13 @@ async fn spoken_events_and_stable_numbers() {
         lines::message(&m, 2, 4, "09:04", None),
         "Voice message 4 from bob at 09:04: x.ogg, 127 KiB, 0:42 long, save it in termchat"
     );
+    // ADR-100 amendment 2: nothing is left to save.
+    let file = m.engine.data.contacts[i].messages[2].file.as_mut().unwrap();
+    (file.voice, file.data) = (data::VoiceMark::Unwanted, None);
+    assert_eq!(
+        lines::message(&m, 2, 4, "09:04", None),
+        "Voice message 4 from bob at 09:04: not taken"
+    );
     m.engine.data.contacts[i]
         .messages
         .extend((5..17).map(received));

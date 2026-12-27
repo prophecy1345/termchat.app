@@ -796,15 +796,33 @@ async fn an_unwanted_voice_message_in_a_file_is_not_taken() {
     let mut e = two("doc-novoice");
     let voice = voice_file::pack(&[[5; termchat_core::CALL_VOICE]; 40]).unwrap();
     e[0].send_file(0, voice_file::NAME, voice.to_vec()).unwrap();
+    // Begun over the relay, for a script to fetch once whole.
+    let mut begun = Msg::default();
+    begun.unfetched = true;
+    let id = files(&e[0])[0].id;
+    let mut part = FileMsg::default();
+    (part.id, part.size) = (id, voice.len() as u32);
+    part.data = Some(Vec::new());
+    begun.file = Some(part);
+    e[1].data.contacts[0].messages.push(begun);
     let first = file(&mut e[0]);
     e[1].set_no_voice(true);
     read(&mut e[1], &first);
-    let got = files(&e[1])[0];
-    assert!(got.playable().is_none() && !got.held());
-    assert_eq!(got.label(), "Voice message not taken");
-    let spool = data::spool_dir(&e[1].path);
-    let left = std::fs::read_dir(spool).map_or(0, Iterator::count);
-    assert_eq!(left, 0, "its bytes are gone from the disk");
+    assert_eq!(files(&e[1]).len(), 1, "the same row");
+    let row = files(&e[1])[0];
+    assert!(row.playable().is_none() && !row.held());
+    assert_eq!(row.label(), "Voice message not taken");
+    assert_eq!(spooled(&e[1]), 0, "its bytes are gone from the disk");
+    let new = e[1].take_new(None);
+    let texts: Vec<_> = new.iter().map(|(_, m, _)| &m.text).collect();
+    assert!(new.iter().all(|(_, m, _)| m.file.is_none()), "{texts:?}");
+    // Only its start and its size look right: a document like any other.
+    let mut bad = voice.to_vec();
+    *bad.last_mut().unwrap() ^= 1;
+    e[0].send_file(0, "bad", bad.clone()).unwrap();
+    let second = file(&mut e[0]);
+    read(&mut e[1], &second);
+    assert_eq!(got(&e[1], 0, "bad"), Some(bad));
     erase([&e[0], &e[1]]);
 }
 

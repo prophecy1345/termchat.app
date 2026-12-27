@@ -102,8 +102,11 @@ async fn a_group_voice_message_is_not_taken() {
         (m.author, m.file) = (Some([author; 32]), Some(f));
         m
     };
+    // Only its start and its size look right: it stays a document.
+    let mut damaged = voice();
+    *damaged.last_mut().unwrap() ^= 1;
     e[1].data.groups.push(data::Group {
-        messages: vec![row(1, voice()), row(2, voice()), row(3, vec![1; 500])],
+        messages: vec![row(1, voice()), row(2, voice()), row(3, damaged)],
         ..Default::default()
     });
     let held = |e: &Engine| -> Vec<bool> {

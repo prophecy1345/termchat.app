@@ -38,9 +38,19 @@ A restore keeps only what it can prove, and the rest starts over.
 - **Keep tombstones on the relay.** The relay would learn who was removed or blocked (rule 14, ADR-006).
 - **Keep linked devices and trust the restored list.** That is the finding.
 
-## Amendment 1 (2026-12-27): contacts hear it on the first connection
+## Amendment 1 (2026-12-27, accepted by the owner): contacts hear it on the first connection
 
 Section 1 says that contacts take the new list as usual. In fact it went out only with the user's first message if the backup already held a device list (a second restore, or devices linked before). Until then contacts wrote to the dropped devices, and into sessions that were gone, so their messages were lost. The restore now marks every contact as not told, and the first connection writes to each one. No wire change. Messages sent before that connection still do not open.
+
+**What it shows.** The first connection writes to all contacts at once, with no delay between them, so the relay can link their queues by time. The same happens after an update that adds message kinds, and after a restore of a backup without a device list. A delay would hide it, but until each contact heard, their messages would be lost and would go on to the dropped devices. The loss is judged worse.
+
+## Amendment 2 (2026-12-27, accepted by the owner): the number of the list after a restore
+
+The formula of section 1 did not keep its promise. A backup made after a restore already holds a clock number, so for about 18 hours "restored `no` + 2³²" was the larger part, and it does not grow with time. The same backup restored twice then gave the same number twice. If a device was linked in between, contacts held a higher one, refused the new list and went on writing to that device.
+
+Now `no` = max(restored `no` + 2¹⁶, Unix seconds × 2¹⁶ + 2³²). A later restore always gets a higher number, also after one made by 0.89.0 to 0.98.0. No wire change.
+
+**Limit.** With a clock behind the time of the backup, the same backup restored twice still gives one number twice.
 
 ## Questions for the owner
 

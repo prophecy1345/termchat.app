@@ -14,11 +14,14 @@ the desktop app.
   backup came from an account with linked devices or restored before, they heard
   only with your first message: what they wrote until then was lost, and went to
   the dropped devices too (ADR-087, amendment 1).
-- Android: before a photo that holds the place where it was taken goes out, the
-  app says so. Results in Settings show in a window, not below the screen. The
+- **The same backup restored twice** within a day could leave a device linked in
+  between on your contacts' lists, and it went on getting their new messages. A
+  later restore now always wins (ADR-087, amendment 2).
+- Android: before a JPEG photo that holds the place where it was taken goes out,
+  the app says so. It may miss the place in other formats, and does in videos.
+  Results in Settings show in a window, not below the screen. The
   attach button has a name for TalkBack. The scanner says what to check when the
   camera is not allowed.
-
 - **Do not send me voice messages** now means it: one that comes anyway, from an
   older version or in a group, is erased, and the chat shows "Voice message not
   taken". Before, it stayed as a document without Play (ADR-100, amendment 2).
@@ -26,7 +29,8 @@ the desktop app.
   messages, nearby, carrying by hand and LoRa are in one place now, no longer
   spread over Security, Appearance and Notifications.
 
-Most of this was found by an F-Droid tester; thank you.
+Most of this was found by an F-Droid tester; thank you. Two audits read the
+changes before the release: `docs/security/review-2026-12-27.md`.
 
 ## 0.98.0
 

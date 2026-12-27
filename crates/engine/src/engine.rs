@@ -880,8 +880,22 @@ fn peer_addr_ok(ours: &str, relay_url: &str, onion_url: Option<&str>) -> bool {
     addr_ok(relay_url, onion_url) && (!loopback(relay_url) || loopback(ours))
 }
 
+/// One relay, however its address is spelled: the default port may be named,
+/// the host in any case, the last slash left out.
 fn same_url(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+    let parts = |url: &str| {
+        let uri: Uri = url.parse().ok()?;
+        let scheme = uri.scheme_str()?.to_owned();
+        let port = uri.port_u16();
+        let port = port.unwrap_or(if scheme == "wss" { 443 } else { 80 });
+        let path = uri.path_and_query().map_or("", |p| p.as_str());
+        let path = path.trim_end_matches('/').to_owned();
+        Some((scheme, uri.host()?.to_ascii_lowercase(), port, path))
+    };
+    match (parts(a), parts(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.trim_end_matches('/') == b.trim_end_matches('/'),
+    }
 }
 
 /// Text from a peer or the network, safe to show on one line: no control
@@ -7141,11 +7155,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let own = "wss://relay.example.org/";
         let own_onion = "ws://exampleexample.onion/";
+        // The default ports by name: the same addresses.
+        let port = |url: &str, n| format!("{}:{n}/", url.trim_end_matches('/'));
+        let (relay_port, onion_port) = (port(DEFAULT_RELAY, 443), port(DEFAULT_ONION, 80));
         for (n, (relay_url, onion_url, tor, fits)) in [
             (own, Some(DEFAULT_ONION), true, false),
             (own, Some(DEFAULT_ONION), false, false),
             (DEFAULT_RELAY, Some(own_onion), false, false),
             (own, Some(own_onion), false, true),
+            (own, Some(&*onion_port), true, false),
+            (&*relay_port, Some(DEFAULT_ONION), false, true),
             (own, None, false, true),
             (DEFAULT_RELAY, None, false, true),
             (

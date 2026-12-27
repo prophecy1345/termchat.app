@@ -1,6 +1,6 @@
 //! Spoken text. Terminal control belongs only to the input loop.
 use super::*;
-use data::{Once, Status};
+use data::{Once, Status, VoiceMark};
 
 pub(super) fn clean(text: &str) -> String {
     engine::clean_text(text)
@@ -133,6 +133,9 @@ pub(super) fn message(m: &Main, row: usize, n: usize, time: &str, reply: Option<
         return format!("Message {n} no longer available");
     }
     if let Some(f) = &msg.file {
+        if f.voice == VoiceMark::Unwanted && !f.held() {
+            return format!("Voice message {from}: not taken");
+        }
         let voice = f.playable().map(termchat_engine::voice_file::clock);
         let kind = if f.offered() {
             "File offer"

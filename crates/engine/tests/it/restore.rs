@@ -205,6 +205,41 @@ async fn a_contact_hears_of_every_restore_before_anyone_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same backup restored twice, itself made after a restore, with a laptop
+/// linked in between: the second list is newer all the same (audit 2026-12-27).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_restored_twice_drops_the_device_linked_between() {
+    let dir = tmp("twice");
+    let url = start_relay(&dir).await;
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    befriend(&mut e, 0, 1).await;
+    let alice = e[0].me();
+    let first = dir.join("backup-1");
+    e[0].backup(&first, BACKUP_PASSWORD, None).unwrap();
+    drop(e.remove(0));
+    let mut again = restored(&dir, "alice-1", &first);
+    let backup = dir.join("backup-2");
+    again.backup(&backup, BACKUP_PASSWORD, None).unwrap();
+    drop(again);
+
+    e.insert(0, restored(&dir, "alice-2", &backup));
+    e.push(engine(&dir, "laptop", &url));
+    pump(&mut e, |e| e[2].data.invite_queue.is_some()).await;
+    pump(&mut e, |e| e[1].data.contacts[0].their_devices.is_some()).await;
+    link(&mut e, 0, 2).await;
+    pump(&mut e, |e| their_list(&e[1], &alice).0 == 2).await;
+    let told = their_list(&e[1], &alice).1;
+    drop(e.remove(2));
+    drop(e.remove(0));
+
+    e.insert(0, restored(&dir, "alice-3", &backup));
+    pump(&mut e, |e| their_list(&e[1], &alice).0 == 1).await;
+    assert!(their_list(&e[1], &alice).1 > told);
+    assert!(e[1].data.contacts[0].device_addrs.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A backup from before the first link holds no list; the restore signs one
 /// all the same, and Bob stops writing to the laptop linked after it.
 #[tokio::test(flavor = "multi_thread")]

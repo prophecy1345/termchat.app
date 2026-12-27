@@ -644,11 +644,6 @@ impl Engine {
             )?;
             (file.id, file.done, file.picture) = (id, parts, doc.picture);
             file.voice = doc.voice;
-            // ADR-100 amendment 2: as `unwanted_voice`.
-            if self.takes_no_voice() && file.refuse_voice() {
-                refused = true;
-                self.choice_unsure(i, choice::About::NoVoice);
-            }
             // Offered, or begun over the relay: the same row goes on.
             let c = &mut self.data.contacts[i];
             let begun = |m: &&mut Msg| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id);
@@ -670,6 +665,7 @@ impl Engine {
                     }
                 }
             }
+            refused |= self.unwanted_voice(i, id);
             self.ack_due(i, id, parts);
             self.got(i, Seen::File(id));
             from = from.or(Some(doc.contact));
