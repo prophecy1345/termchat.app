@@ -38,7 +38,9 @@ async fn documents_travel_both_ways_but_not_before_acceptance() {
                 .all(|m| m.file.as_ref().is_none_or(|f| f.data.is_none()))
     })
     .await;
-    let settle = Instant::now() + Duration::from_secs(1);
+    // On the relay, then with time to reach alice on a busy machine.
+    pump(&mut alice, &mut bob, |_, b| b.all_answered()).await;
+    let settle = Instant::now() + Duration::from_secs(4);
     pump(&mut alice, &mut bob, |_, _| Instant::now() > settle).await;
     alice.accept(0);
     pump(&mut alice, &mut bob, |_, b| {
