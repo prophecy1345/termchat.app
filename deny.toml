@@ -25,6 +25,11 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "unmaintained, local D-Bus only, via accesskit_unix" },
     { id = "RUSTSEC-2026-0371", reason = "unmaintained, local D-Bus only, via accesskit_unix" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained, local D-Bus only, via accesskit_unix" },
+    # zbus: a program of the same user can cut the Linux desktop app off from the
+    # session bus; the tray and the screen reader are gone until a restart, no
+    # message or key is touched. Fixed in 6.9.0, but accesskit_unix (up to 0.24.2)
+    # needs 5.x. Accepted by the owner 2026-12-27; drop once it moves to 6.9.
+    { id = "RUSTSEC-2026-0724", reason = "local denial of service on the session bus; no fixed version for accesskit_unix yet" },
     # chrono: zxcvbn depends on it only for wasm32, which nothing here builds;
     # no known vulnerability.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained; only zxcvbn's wasm32 target uses it" },
