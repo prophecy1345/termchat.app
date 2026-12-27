@@ -146,6 +146,8 @@ Files of up to 25 MiB, end-to-end encrypted like messages. Up to 1 MiB a file go
 
 **View an image** (desktop and Android): a received PNG, JPEG, GIF or WebP gets **View** under it while it waits unsaved. Only that click decodes it, inside termchat.app, with limits: 40 megapixels on desktop, and 16, 24 or 40 on Android depending on memory (below 3 GiB, below 6 GiB, or larger); zoom with the wheel or a pinch, Esc or back closes. On Android the decoding runs in a separate isolated process with no access to your account, keys, files or the network; if it fails, the viewer says "this image cannot be shown". A larger image stays savable. The first frame of a GIF only; nothing is cached or written to disk. Once you save or discard the file, View goes with it.
 
+**Read a book:** with [Books](books.md) on, a received FB2 or EPUB has **Add to Books** under it.
+
 Apart from that, termchat.app never opens, previews or renders a file, and never overwrites one when saving. Files from contacts can be harmful: check before you open them. A saved file lives outside termchat.app, and wiping does not erase it.
 
 ## Voice messages

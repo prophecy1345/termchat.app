@@ -147,6 +147,7 @@ the same pages are in [docs/guide](docs/guide/):
 
 - [Install](docs/guide/install.md) · [First run](docs/guide/first-run.md) ·
   [Contacts](docs/guide/contacts.md) · [Messages](docs/guide/messages.md) ·
+  [Books](docs/guide/books.md) ·
   [Devices](docs/guide/devices.md) · [AI contact](docs/guide/ai.md)
 - [Terminal](docs/guide/terminal.md) · [Desktop app](docs/guide/desktop.md) ·
   [Android](docs/guide/android.md) · [Tor and bridges](docs/guide/tor.md)

@@ -420,6 +420,22 @@ that shows when someone was active, for as long as Prometheus keeps it.
   listened. The plain settings file says whether recording is on.
   Contacts can be asked not to send any (ADR-100): they learn that about you,
   and a changed app can ignore it. What comes anyway has no **Play**.
+- **Books (ADR-102).** Off by default. A book is a file from someone else, and
+  a hostile one may use a bug in the parser or the image decoder. It is parsed
+  only on your press, once, with limits, by Rust code: an XML parser without
+  `unsafe`, and an archive reader whose crate does contain some. Its pictures
+  are decoded then and only new copies are kept; reading does not touch the
+  original again. What remains: the parsing runs in the process that holds your
+  keys, and one book hands the decoder many pictures at once. On Android the
+  pictures are decoded in the isolated process used for viewing an image; on
+  the desktop and in the terminal, in the app's own. Whoever copies the disk
+  cannot read the books without the password, but sees that Books is on, how
+  many files there are, each one's size to within 64 KiB and when it changed; a
+  size can point to a known book. A backup with books is much larger than one
+  without, so its size says there is more in it than an identity. The file you
+  added the book from is outside the app: not encrypted, and no wipe reaches
+  it. The relay and your contacts learn nothing, and whoever sent you the book
+  is not told that you added it.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

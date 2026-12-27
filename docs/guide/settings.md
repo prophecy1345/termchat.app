@@ -10,8 +10,8 @@ description: "termchat.app settings in the terminal, desktop and Android apps: c
 ## Opening settings
 
 - **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI (once **AI contacts** is on in the features tab). **Tab** or a click switches tabs (theme, notifications, interface, features, security, ai, emoji), **↑/↓** move, **Enter** or a click changes the value.
-- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Features**, **Security**, **AI**, **Emoji**. What you turn on when you want it (AI contacts, status, calls, voice messages, nearby, carrying by hand) is under **Features** in every app since 0.98.1.
-- **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
+- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Features**, **Security**, **AI**, **Emoji**. What you turn on when you want it (AI contacts, status, calls, voice messages, nearby, carrying by hand, books) is under **Features** in every app since 0.98.1.
+- **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Features**, **Security**, **Emoji**, **About**, **AI**.
 
 The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe, and on Android the app icon and panic wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md). The optional AI pseudo-contact is described in [AI contact](ai.md).
 
@@ -93,11 +93,16 @@ Off by default. Where the switch is on each app, and what a call reveals: [Voice
 
 Recording is off by default; listening to a received one always works. You can also ask your contacts not to send you any: [Voice messages](messages.md#voice-messages).
 
+## Books
+
+Off by default. Adding a book, reading, and what changes in a backup: [Books](books.md).
+
 ## Where data lives
 
 | | |
 |---|---|
 | `~/.termchat/state` | Everything about your identity: keys, contacts, history. One file, encrypted with your password. Windows: `C:\Users\<you>\.termchat\state`. |
+| `~/.termchat/state.books` | Your [books](books.md), encrypted, if you added any. |
 | `~/.termchat/arti` | Tor's directory cache, when Tor is on. |
 | `~/.termchat/settings.json` | Theme, sound, mouse, message formatting, vim keys, lock time. This file is plain text so the lock screen can use your theme. It holds nothing about your contacts. A wipe removes it. |
 | `~/.termchat/lock` | Keeps a second program from opening the same account. |

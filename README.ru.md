@@ -147,6 +147,7 @@ irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/ins
 
 - [Установка](docs/guide/install.ru.md) · [Первый запуск](docs/guide/first-run.ru.md) ·
   [Контакты](docs/guide/contacts.ru.md) · [Сообщения](docs/guide/messages.ru.md) ·
+  [Книги](docs/guide/books.ru.md) ·
   [Устройства](docs/guide/devices.ru.md) · [AI-контакт](docs/guide/ai.ru.md)
 - [Терминал](docs/guide/terminal.ru.md) · [Приложение для компьютера](docs/guide/desktop.ru.md) ·
   [Android](docs/guide/android.ru.md) · [Tor и мосты](docs/guide/tor.ru.md)

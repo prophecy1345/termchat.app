@@ -15,6 +15,7 @@ export const sections: Section[] = [
   { slug: "contacts", title: { en: "Contacts", ru: "Контакты" } },
   { slug: "messages", title: { en: "Messages", ru: "Сообщения" } },
   { slug: "calls", title: { en: "Voice calls", ru: "Голосовые звонки" } },
+  { slug: "books", title: { en: "Books", ru: "Книги" } },
   { slug: "devices", title: { en: "Devices", ru: "Устройства" } },
   { slug: "terminal", title: { en: "Terminal", ru: "Терминал" } },
   { slug: "desktop", title: { en: "Desktop app", ru: "Приложение для компьютера" } },

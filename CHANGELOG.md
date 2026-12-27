@@ -3,6 +3,22 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Books** (ADR-102): read FB2 and EPUB inside termchat.app, in the terminal,
+  on the desktop and on Android, with contents, bookmarks, four sets of colours
+  and, in the apps, a text size. Off until you turn it on under Settings →
+  Features. Add a file of up to 25 MiB, or press **Add to Books** on one a
+  contact sent you. Books are kept encrypted and need no network. No PDF, MOBI
+  or books with DRM. https://termchat.app/docs/books/
+- **A backup holds your books** too, with bookmarks and the place you stopped
+  at. **Older versions do not open a backup with books** and say it is not a
+  termchat.app backup: update the other device before you restore. A backup
+  without books has the old format. Books on a linked device are in no backup.
+- **After a restore** a contact whose keys did not come is asked for them again
+  after 15 seconds. Before, the first message could wait until the next
+  reconnect.
+
 ## 0.98.1
 
 - **Panic wipe on Android** waits its three seconds by the clock. With

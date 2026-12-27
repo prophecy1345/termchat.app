@@ -74,6 +74,10 @@ Off by default: [Voice calls](calls.md). The phone rings only while termchat.app
 
 Recording [voice messages](messages.md#voice-messages) has a switch of its own next to it. Leaving the app or an incoming call stops a recording and keeps it.
 
+## Books
+
+Off by default: [Books](books.md), a reader for FB2 and EPUB. Locking closes the book and stops adding one.
+
 ## Privacy on the phone
 
 - The app's screen cannot be captured: screenshots and the recent-apps preview stay blank.

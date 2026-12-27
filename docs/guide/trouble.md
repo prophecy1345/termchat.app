@@ -11,6 +11,7 @@ description: "What to do when termchat.app is stuck connecting, says wrong passw
 |---|---|
 | Stuck on `○ connecting…` | Check your internet. With Tor the first connection can take up to a minute, through bridges a few minutes. If it never connects, Tor may be blocked where you are: add [bridges](tor.md). Or turn Tor off for a moment to see whether the relay is reachable at all. |
 | `wrong password` | Passwords are case-sensitive and depend on the keyboard layout. There is no recovery; restore from a backup if you have one. |
+| "not a termchat.app backup" for a file that is one | It was made by a newer version. A backup with [books](books.md#books-and-backups) needs 0.99.0 or later: update the app and restore again. |
 | `SAVE FAILED` in the status bar | The disk is full or not writable. Messages are acknowledged only once they are saved, so nothing is lost; free some space. |
 | "termchat.app is already open in another window" (in a script: "this identity is open in another termchat") | The terminal client, the desktop app and the scriptable mode share one account, one at a time. Quit the other one, or wait for the other command to end. |
 | A contact shows `↻` or "needs a new invite" | They were added before version 0.7.0. Exchange invites again. |
