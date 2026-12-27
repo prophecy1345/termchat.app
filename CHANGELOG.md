@@ -29,6 +29,11 @@ the desktop app.
   messages, nearby, carrying by hand and LoRa are in one place now, no longer
   spread over Security, Appearance and Notifications.
 
+Known limit on Linux, not new: another program of the same user can cut the
+desktop app off from D-Bus, and the tray icon and the screen reader stop until
+the app is restarted (RUSTSEC-2026-0724). Messages and keys are not affected.
+The library that talks to screen readers has no version with the fix yet.
+
 Most of this was found by an F-Droid tester; thank you. Two audits read the
 changes before the release: `docs/security/review-2026-12-27.md`.
 
