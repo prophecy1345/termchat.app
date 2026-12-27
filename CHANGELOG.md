@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.99.0
 
 - **Books** (ADR-102): read FB2 and EPUB inside termchat.app, in the terminal,
   on the desktop and on Android, with contents, bookmarks, four sets of colours
