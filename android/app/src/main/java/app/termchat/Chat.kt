@@ -433,6 +433,10 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                                 .onFailure { m.note = it.message ?: "$it" }
                             m.changed()
                         }
+                        "add-book" -> msg.fileId?.let { id ->
+                            m.addBook { a.addReceivedBook(index, c.fingerprint, id, it) }
+                            m.note = "adding the book: it will be in Books, in the chat list"
+                        }
                         "add-pack" -> msg.fileId?.let { id ->
                             runCatching { a.installEmojiPack(a.fileBytes(index, c.fingerprint, id) ?: error("this file is gone")) }
                                 .onSuccess { m.note = if (it.added) "emoji pack installed" else "emoji pack is already installed" }
@@ -1013,7 +1017,9 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
         // ADR-099: whether recording is on or not.
         if (msg.voicePackets != null && !picking && voice != null) Box(Modifier.padding(top = 6.dp)) { voice() }
         if (msg.fileUnsaved) {
-            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // ADR-102: read only on this tap.
+                if (msg.fileBook) Flat("Add to Books", color = Tc.lime) { act("add-book") }
                 // ADR-044: decoded only on this tap, by the Rust engine.
                 if (msg.filePicture) Flat("View", color = Tc.lime) { view() }
                 if (msg.fileName?.endsWith(".emoji.txt") == true) Flat("Add pack", color = Tc.lime) { act("add-pack") }

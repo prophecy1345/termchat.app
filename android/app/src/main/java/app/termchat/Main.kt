@@ -93,6 +93,12 @@ class Main : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Android may end the app from here on without a word; onStop comes a second later.
+        model.savePlace()
+    }
+
     override fun onStop() {
         super.onStop()
         model.visible = false
@@ -125,7 +131,11 @@ internal fun rememberNewFile(mime: String, picked: (Uri?) -> Unit): (String) -> 
 
 @Composable
 private fun Root(m: Model) {
-    BackHandler(enabled = m.screen != Screen.Chats && m.screen != Screen.Start) { m.screen = Screen.Chats }
+    BackHandler(enabled = m.screen != Screen.Chats && m.screen != Screen.Start) {
+        m.screen = if (m.screen == Screen.Book) Screen.Books else Screen.Chats
+    }
+    // ADR-102: leaving the book closes it.
+    LaunchedEffect(m.screen) { if (m.screen != Screen.Book) m.closeBook() }
     Box(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().pointerInput(Unit) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(); m.touch() } }
@@ -149,6 +159,8 @@ private fun Root(m: Model) {
             Screen.Bridges -> Bridges(m)
             Screen.Devices -> Devices(m)
             Screen.LinkCode -> LinkCode(m)
+            Screen.Books -> Books(m)
+            Screen.Book -> ReadBook(m)
         }
         }
         }

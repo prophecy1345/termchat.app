@@ -15,7 +15,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.termchat.engine.BookView
+import app.termchat.engine.BookmarkView
 import app.termchat.engine.CallState
+import app.termchat.engine.PictureDecoder
 import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
@@ -49,6 +52,9 @@ sealed interface Screen {
     data object Devices : Screen
     /** ADR-028: this new device's link code. */
     data object LinkCode : Screen
+    /** ADR-102: the books, and the open one ([Model.reading]). */
+    data object Books : Screen
+    data object Book : Screen
     /** A group thread (W2): its root and the flat answers to it. */
     data class Thread(val index: UInt, val root: app.termchat.engine.MessageKey, val target: JumpTarget? = null) : Screen
 }
@@ -204,6 +210,82 @@ class Model(private val context: Context) : Listener {
     /** ADR-100: contacts are asked not to send any; off by default. */
     var noVoiceOn by mutableStateOf(prefs.getBoolean("no_voice", false))
         private set
+
+    /** ADR-102: the open book; its text and key go with [closeBook]. */
+    var reading by mutableStateOf<Reading?>(null)
+        private set
+
+    /** The engine keeps the switch: a backup with books turns it on. */
+    fun booksOn(on: Boolean, erase: Boolean = false) = bookSlow { it.setBooks(on, erase) }
+
+    /** Erasing overwrites the files, up to 256 MiB: not on the main thread. */
+    fun bookSlow(work: (Account) -> Unit) {
+        val a = account ?: return
+        slow({ work(a) }) { r ->
+            if (account !== a) return@slow
+            r.onFailure { notice = it.message ?: "$it" }
+            changed()
+        }
+    }
+
+    fun bookDo(work: (Account) -> Unit) {
+        val a = account ?: return
+        runCatching { work(a) }.onFailure { note = it.message ?: "$it" }
+        changed()
+    }
+
+    /** ADR-044, ADR-102: a book's pictures are decoded in the isolated process only. */
+    private val bookDecoder = object : PictureDecoder {
+        override fun decode(bytes: ByteArray) = runCatching { DecoderSandbox.decode(context, bytes, imagePixels) }.getOrNull()
+    }
+
+    /** [start] begins it off the main thread; the engine says how it went. */
+    fun addBook(start: (PictureDecoder) -> Unit) = slow({ start(bookDecoder) }) { r ->
+        r.onFailure { if (account != null) notice = it.message ?: "$it" }
+        changed()
+    }
+
+    fun openBook(id: String) {
+        val a = account ?: return
+        closeBook()
+        slow({
+            // Asked for anew: the list on screen may hold an older place.
+            val book = a.books().firstOrNull { it.id == id } ?: error("this book is gone")
+            val open = a.openBook(id)
+            Reading(book, open, open.chapters(), Page(book.chapter, open.chapter(book.chapter), book.paragraph))
+        }) { r ->
+            // Locked, or gone elsewhere meanwhile.
+            if (account !== a || screen != Screen.Books) r.getOrNull()?.open?.destroy()
+            else r.onSuccess { reading = it; screen = Screen.Book }.onFailure { notice = it.message ?: "$it" }
+        }
+    }
+
+    fun turnTo(r: Reading, chapter: UInt, paragraph: UInt) {
+        if (chapter == r.page.chapter) {
+            r.page = Page(chapter, r.page.paragraphs, paragraph)
+            return
+        }
+        slow({ Page(chapter, r.open.chapter(chapter), paragraph) }) { page ->
+            if (reading !== r) return@slow
+            page.onSuccess { r.page = it; savePlace() }.onFailure { notice = it.message ?: "$it" }
+        }
+    }
+
+    fun bookmarks(r: Reading): List<BookmarkView> =
+        runCatching { account?.books()?.firstOrNull { it.id == r.book.id }?.bookmarks }.getOrNull().orEmpty()
+
+    fun savePlace() {
+        val a = account ?: return
+        val r = reading ?: return
+        runCatching { a.setBookPlace(r.open, r.page.chapter, r.page.at) }
+            .onFailure { note = it.message ?: "$it" }
+    }
+
+    fun closeBook(save: Boolean = true) {
+        if (save) savePlace()
+        reading?.open?.destroy()
+        reading = null
+    }
 
     fun noVoiceOn(on: Boolean) {
         noVoiceOn = on
@@ -591,6 +673,7 @@ class Model(private val context: Context) : Listener {
         newFile = null
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
+        closeBook()
         nearbyEnd()
         callEnd()
         voices.end()
@@ -635,6 +718,7 @@ class Model(private val context: Context) : Listener {
         stateWrapper.delete()
         resume.delete()
         eraseBackups()
+        closeBook(save = false)
         nearbyEnd()
         callEnd()
         voices.end()

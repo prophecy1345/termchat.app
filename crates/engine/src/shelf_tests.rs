@@ -1,6 +1,7 @@
 use super::*;
 use crate::books::{Kind, Paragraph, Span};
 use crate::engine::tests::offline;
+use crate::picture::reencode;
 
 fn book(chapters: u32) -> Book {
     let chapter = |n| Chapter {
@@ -570,7 +571,7 @@ async fn a_book_is_added_on_a_thread_and_leaves_nothing_when_it_fails() {
         let text = text.clone();
         move || Ok(text.into_bytes().into())
     };
-    let adding = AddingBook::start(e.begin_book().unwrap(), read);
+    let adding = AddingBook::start(e.begin_book().unwrap(), read, reencode);
     let written = wait(&adding).unwrap();
     e.add_book(written).unwrap();
     assert_eq!(e.books_here().len(), 1);
@@ -583,16 +584,20 @@ async fn a_book_is_added_on_a_thread_and_leaves_nothing_when_it_fails() {
         || panic!("a bug"),
     ];
     for (read, why) in bad.into_iter().zip(["no such file", CANNOT, CANNOT]) {
-        let adding = AddingBook::start(e.begin_book().unwrap(), read);
+        let adding = AddingBook::start(e.begin_book().unwrap(), read, reencode);
         assert_eq!(wait(&adding).err().as_deref(), Some(why));
         assert_eq!(files(&e).len(), whole, "{why}");
     }
     // Dropped before it could read: the parser sees the stop.
     let (go, held) = mpsc::channel::<()>();
-    let adding = AddingBook::start(e.begin_book().unwrap(), move || {
-        let _ = held.recv();
-        Ok(text.into_bytes().into())
-    });
+    let adding = AddingBook::start(
+        e.begin_book().unwrap(),
+        move || {
+            let _ = held.recv();
+            Ok(text.into_bytes().into())
+        },
+        reencode,
+    );
     assert_eq!(files(&e).len(), whole + 1);
     drop(adding);
     drop(go);

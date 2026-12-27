@@ -81,7 +81,7 @@ fun ImageViewer(name: String, load: () -> Picture, onSave: () -> Unit, onClose: 
 }
 
 /** Premultiplied RGBA into an ARGB bitmap: no decoder and no IntArray copy. */
-private fun toBitmap(p: Picture): Bitmap {
+internal fun toBitmap(p: Picture): Bitmap {
     val w = p.width.toInt()
     val h = p.height.toInt()
     val rgba = p.rgba

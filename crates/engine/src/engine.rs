@@ -1033,7 +1033,7 @@ pub fn restore_with_device(
             .map(|mut engine| {
                 // Takes the new folder, over the books of a state before.
                 let failed = match engine.books().map(|b| !b.is_empty()) {
-                    Ok(true) => engine.show_books().err(),
+                    Ok(true) => engine.set_books(true).err(),
                     Ok(false) => None,
                     Err(e) => Some(e),
                 };

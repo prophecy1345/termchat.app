@@ -13,6 +13,7 @@ use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 
 use super::*;
 use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, TOO_LARGE};
+use crate::picture::AiImage;
 
 /// What one record holds; the last is filled up, so a file tells its size
 /// only to this much.
@@ -246,11 +247,12 @@ pub struct AddingBook {
 }
 
 impl AddingBook {
-    /// `read` brings the book's file, on that thread.
-    // shortcut: decodes the pictures in this process; Android has its sandbox.
+    /// `read` brings the book's file, `own` makes our copy of a picture:
+    /// `picture::reencode`, or Android's sandbox. Both on that thread.
     pub fn start(
         mut writer: BookWriter,
         read: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String> + Send + 'static,
+        own: impl Fn(&[u8]) -> Result<AiImage, String> + Send + 'static,
     ) -> Self {
         let (send, done) = mpsc::channel();
         let (cancel, percent) = (Arc::<AtomicBool>::default(), Arc::<AtomicU32>::default());
@@ -265,7 +267,7 @@ impl AddingBook {
                         return Err(CANNOT.into());
                     }
                     step.store((n * 100 / all) as u32, Ordering::Relaxed);
-                    let made = picture.and_then(|p| crate::picture::reencode(&p).ok());
+                    let made = picture.and_then(|p| own(&p).ok());
                     writer.picture(made.as_ref().map(|p| p.bytes.as_slice()))?;
                 }
                 writer.finish(&parsed.book)
@@ -401,13 +403,19 @@ impl Engine {
         Ok(&self.shelf()?.books)
     }
 
-    /// Books came back from a backup: the section is on without asking.
-    pub(super) fn show_books(&mut self) -> Result<(), String> {
-        self.books_on = true;
+    /// Switches the section and saves that. Books that came back from a
+    /// backup turn it on without asking.
+    pub fn set_books(&mut self, on: bool) -> Result<(), String> {
+        // Settings written after a wipe would tell of the app.
+        if self.gone {
+            return Err("this account is closing".into());
+        }
         let path = crate::settings::path(&self.path);
         let mut settings = crate::settings::Settings::load(&path);
-        settings.books = true;
-        (settings.save(&path)).map_err(|e| format!("cannot save settings: {e}"))
+        settings.books = on;
+        (settings.save(&path)).map_err(|e| format!("cannot save settings: {e}"))?;
+        self.books_on = on;
+        Ok(())
     }
 
     /// The list as `books` last read it, for drawing.

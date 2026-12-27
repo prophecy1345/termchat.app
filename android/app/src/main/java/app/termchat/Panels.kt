@@ -414,6 +414,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             if (p == null || Nearby.allowed(context)) m.nearbyOn(true) else allowNearby.launch(p)
         }
     }
+    var askBooks by remember { mutableStateOf(false) }
+    if (askBooks) BooksOff(m) { askBooks = false }
     var askCarry by remember { mutableStateOf(false) }
     if (askCarry) {
         Confirm(m, "Carry messages by hand?", app.termchat.engine.carryNotice(), "Turn on", { askCarry = false }) { m.carryOn(true) }
@@ -593,6 +595,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
         "A microphone over the message box. Those you receive can be played anyway.",
     ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
+    // ADR-102: off with books here is a question.
+    val books = a.booksOn()
+    MenuRow("Books: ${if (books) "on" else "off"}", "Read FB2 and EPUB here. Kept encrypted on this device.") {
+        // A damaged list may hide some.
+        if (books && runCatching { a.books().isNotEmpty() }.getOrDefault(true)) askBooks = true else m.booksOn(!books)
+    }
     // ADR-100: the main device tells the contacts.
     if (a.isPrimary()) MenuRow(
         "Do not send me voice messages: ${if (m.noVoiceOn) "on" else "off"}",
@@ -785,6 +793,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         Text("A password for the backup file. Write it down. The duress password is optional: typing it on restore erases this copy instead of opening it.", style = Tc.small)
                         // ADR-087 §4: a restore of the last backup would undo these.
                         if (a.changedSinceBackup()) Text("Changed since this backup: blocks or removals. Make a new backup.", style = Tc.small.copy(color = Tc.warn))
+                        val books = remember(m.version) { a.booksSize() }
+                        if (books > 0uL) Text("With your books the file takes about ${(books + 1048575uL) / 1048576uL} MiB.", style = Tc.small)
                         Field(f2, { f2 = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
                         Field(f3, { f3 = it }, "Repeat", Modifier.fillMaxWidth(), secret = true)
                         Field(f4, { f4 = it }, "Duress password (optional)", Modifier.fillMaxWidth(), secret = true)

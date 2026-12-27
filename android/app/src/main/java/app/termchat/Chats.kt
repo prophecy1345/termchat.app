@@ -57,6 +57,8 @@ fun Chats(m: Model) {
     val update = a.update()
     var menu by remember { mutableStateOf(false) }
     var foldArchived by rememberSaveable { mutableStateOf(false) }
+    // ADR-102: no trace while it is off.
+    val books = remember(m.version) { a.booksOn() }
     var foldContacts by rememberSaveable { mutableStateOf(false) }
     var foldGroups by rememberSaveable { mutableStateOf(false) }
     // A long press opens the row's menu without opening the chat (owner, 2026-11-22).
@@ -182,7 +184,18 @@ fun Chats(m: Model) {
                     Line()
                 }
             }
-            notes?.let { n -> item(key = "notes") { row(n); Line() } }
+            notes?.let { n -> item(key = "notes") { row(n); if (!books) Line() } }
+            if (books) item(key = "books") {
+                Row(
+                    Modifier.fillMaxWidth().clickable { m.screen = Screen.Books }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(42.dp).background(Tc.surface, Tc.round(4)), contentAlignment = Alignment.Center) { PixelIcon("document", Tc.text, 18.dp) }
+                    Text("Books", style = Tc.mono, modifier = Modifier.padding(horizontal = 12.dp))
+                }
+                Line()
+                Line()
+            }
             if (archived.isNotEmpty()) {
                 heading("ARCHIVED", archived.size, foldArchived) { foldArchived = !foldArchived }
                 if (!foldArchived) items(archived, key = { it.fingerprint }) { row(it) }

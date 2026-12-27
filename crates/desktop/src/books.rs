@@ -12,7 +12,7 @@ use termchat_engine::engine::{
     AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Place,
 };
 use termchat_engine::icons::Icon;
-use termchat_engine::picture::{MAX_PIXELS, Picture, decode};
+use termchat_engine::picture::{MAX_PIXELS, Picture, decode, reencode};
 use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
@@ -401,7 +401,7 @@ impl Chat {
         if self.adding.is_some() {
             return Err("another book is being added".into());
         }
-        self.adding = Some(AddingBook::start(self.engine.begin_book()?, read));
+        self.adding = Some(AddingBook::start(self.engine.begin_book()?, read, reencode));
         Ok(())
     }
 

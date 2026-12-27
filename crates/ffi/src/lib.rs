@@ -25,6 +25,7 @@ pub use markdown::{
 
 uniffi::setup_scaffolding!();
 
+mod books;
 mod call;
 mod voice;
 
@@ -792,6 +793,8 @@ pub struct MessageView {
     pub file_offered: bool,
     /// ADR-044: a received image that can be viewed now.
     pub file_picture: bool,
+    /// ADR-102: a received document to offer Add to Books on.
+    pub file_book: bool,
     /// ADR-099: a received voice message that can be played now: its length,
     /// for `voice_clock`.
     pub voice_packets: Option<u32>,
@@ -1336,11 +1339,13 @@ fn state(dir: &str) -> PathBuf {
 pub struct Account {
     engine: Arc<Mutex<Box<Engine>>>,
     poll: JoinHandle<()>,
+    adding: books::Adding,
 }
 
 impl Drop for Account {
     fn drop(&mut self) {
         self.poll.abort();
+        self.stop_book();
         self.lock().persist();
     }
 }
@@ -1453,8 +1458,11 @@ impl Account {
     fn start(engine: Box<Engine>, listener: Arc<dyn Listener>) -> Arc<Self> {
         let engine = Arc::new(Mutex::new(engine));
         let shared = Arc::clone(&engine);
+        let adding = books::Adding::default();
+        let added = Arc::clone(&adding);
         let poll = runtime().spawn(async move {
             let mut ticked = std::time::Instant::now();
+            let mut percent = None;
             loop {
                 let (events, changed, more) = {
                     let mut e = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1472,7 +1480,11 @@ impl Account {
                         changed |= tick_changed(&mut e);
                     }
                     let happened = std::mem::take(&mut e.happened);
-                    let events: Vec<Event> = happened.into_iter().map(|h| event(&e, h)).collect();
+                    let mut events: Vec<Event> =
+                        happened.into_iter().map(|h| event(&e, h)).collect();
+                    let (now, said) = books::step(&mut e, &added);
+                    changed |= std::mem::replace(&mut percent, now) != now;
+                    events.extend(said);
                     (events, changed, more)
                 };
                 let changed = changed || !events.is_empty();
@@ -1486,7 +1498,11 @@ impl Account {
                 tokio::time::sleep(wait).await;
             }
         });
-        Arc::new(Self { engine, poll })
+        Arc::new(Self {
+            engine,
+            poll,
+            adding,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Box<Engine>> {
@@ -1779,6 +1795,7 @@ fn msg_view(
         file_unsaved: !m.mine && m.file.as_ref().is_some_and(|f| f.complete() && f.held()),
         file_id: m.file.as_ref().map(|f| f.id),
         file_offered: !m.mine && m.file.as_ref().is_some_and(|f| f.offered()),
+        file_book: false,
         file_picture: !m.mine && m.file.as_ref().is_some_and(|f| f.viewable()),
         voice_packets: (m.file.as_ref().filter(|_| !m.mine))
             .and_then(|f| f.playable())
@@ -1840,6 +1857,7 @@ fn chat_msg_view(
     let c = e.data.contacts.get(i)?;
     let m = c.messages.get(row)?;
     let mut view = msg_view(m, row, &c.messages, quotes, None, e.me(), None);
+    view.file_book = e.books_on && e.has_book(i, row);
     view.answers = answers(m, &c.messages[row + 1..], c.notes);
     view.secret_code = secret_code(m, &c.messages[row + 1..]);
     Some(view)
@@ -4869,6 +4887,127 @@ mod tests {
             a.leave(true);
         });
         assert!(run.join().is_ok(), "no panic outside the runtime");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-102: the app's decoder gives the pixels, and its answer is checked.
+    #[test]
+    fn a_book_is_added_with_the_apps_decoder() {
+        struct Heard(std::sync::mpsc::Sender<String>);
+        impl Listener for Heard {
+            fn on_event(&self, event: Event) {
+                if let Event::Note { text } | Event::Notice { text } = event {
+                    let _ = self.0.send(text);
+                }
+            }
+            fn on_change(&self) {}
+        }
+        struct Sandbox;
+        impl books::PictureDecoder for Sandbox {
+            fn decode(&self, bytes: Vec<u8>) -> Option<Picture> {
+                let len = match bytes.get(8..) {
+                    Some(b"good") => 16,
+                    Some(b"liar") => 15,
+                    _ => return None,
+                };
+                Some(Picture {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![255; len],
+                })
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("termchat-ffi-books-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = dir.display().to_string();
+        let (said, heard) = std::sync::mpsc::channel();
+        let password = "correct horse battery staple 42";
+        let a = setup(
+            dir.clone(),
+            "ws://localhost:1/".into(),
+            None,
+            false,
+            "ffi".into(),
+            password.into(),
+            Arc::new(Heard(said)),
+            wrapper(),
+        )
+        .unwrap();
+        // A PNG's first bytes, then "good", "liar" and "bad!".
+        let book = br##"<FictionBook><description><title-info><book-title>Way</book-title>
+            </title-info></description><body><section><title><p>One</p></title><p>first words</p>
+            <image href="#a"/><image href="#b"/><image href="#c"/></section></body>
+            <binary id="a">iVBORw0KGgpnb29k</binary><binary id="b">iVBORw0KGgpsaWFy</binary>
+            <binary id="c">iVBORw0KGgpiYWQh</binary></FictionBook>"##;
+        let mut msg = Msg::default();
+        let mut file = termchat_engine::data::FileMsg::new(
+            "a.fb2",
+            book.len() as u32,
+            Some(book.to_vec()),
+            None,
+        )
+        .unwrap();
+        file.done = 1;
+        let id = file.id;
+        (msg.file, msg.id) = (Some(file), Some(9));
+        a.lock().data.push_person(Contact {
+            key: [7; 32],
+            messages: vec![msg],
+            ..Default::default()
+        });
+        // Off: nothing is offered.
+        assert!(!a.books_on() && !a.messages(0).unwrap()[0].file_book);
+        a.set_books(true, false).unwrap();
+        assert!(a.messages(0).unwrap()[0].file_book);
+
+        let me = termchat_core::fingerprint(&[7; 32]);
+        assert!(
+            a.add_received_book(0, me.clone(), id ^ 1, Arc::new(Sandbox))
+                .is_err()
+        );
+        a.add_received_book(0, me, id, Arc::new(Sandbox)).unwrap();
+        let next = || loop {
+            let text = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            if text.contains("ook") {
+                return text;
+            }
+        };
+        assert_eq!(next(), "added to Books: Way");
+        a.add_book(b"plain".to_vec(), Arc::new(Sandbox)).unwrap();
+        assert_eq!(next(), "this book cannot be opened");
+
+        let view = a.books().unwrap().remove(0);
+        let open = a.open_book(view.id.clone()).unwrap();
+        assert_eq!(open.chapters(), ["One"]);
+        let pictures: Vec<_> = (open.chapter(0).unwrap().into_iter())
+            .filter_map(|p| match p {
+                books::BookParagraph::Picture { number } => Some(number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures, [Some(0), Some(1), Some(2)]);
+        // Ours is made anew; a wrong length is not believed.
+        assert!(is_image(open.picture(0).unwrap().unwrap()));
+        assert!(open.picture(1).unwrap().is_none() && open.picture(2).unwrap().is_none());
+        a.set_book_place(open.clone(), 0, 1).unwrap();
+        a.switch_bookmark(open.clone(), 0, 1).unwrap();
+        a.resize_book(true).unwrap();
+        a.next_book_colours().unwrap();
+        drop((open, a));
+
+        // The engine keeps the switch: nothing is set again after an unlock.
+        let a = unlock(dir.clone(), password.into(), Arc::new(Quiet), wrapper())
+            .unwrap()
+            .unwrap();
+        assert!(a.books_on() && a.books_size() > 0);
+        let look = a.book_look();
+        assert_eq!((look.size, look.colours.as_str()), (20, "paper"));
+        let book = a.books().unwrap().remove(0);
+        assert_eq!((book.paragraph, book.bookmarks.len()), (1, 1));
+        assert_eq!(book.bookmarks[0].words, "first words");
+        a.set_books(false, true).unwrap();
+        assert!(!a.books_on() && a.books().unwrap().is_empty());
+        drop(a);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

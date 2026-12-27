@@ -2,6 +2,7 @@
 
 use termchat_engine::books::Chapter;
 use termchat_engine::engine::{AddingBook, BookId, BookInfo, BookReader, Place};
+use termchat_engine::picture::reencode;
 
 use super::*;
 
@@ -162,7 +163,7 @@ impl Main {
         if self.adding.is_some() {
             return Err("another book is being added".into());
         }
-        self.adding = Some(AddingBook::start(self.engine.begin_book()?, read));
+        self.adding = Some(AddingBook::start(self.engine.begin_book()?, read, reencode));
         Ok(())
     }
 
