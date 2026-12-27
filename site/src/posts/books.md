@@ -1,9 +1,8 @@
 ---
 title: "Your friend was told you read their message. You were reading Tolstoy"
 description: "termchat.app 0.99 opens FB2 and EPUB books. Why the app keeps its own copy and never opens the original again, and what War and Peace found that my tests did not."
-date: 2026-12-27T22:01:19Z
+date: 2026-12-27T23:31:58Z
 lang: en
-draft: true
 ---
 
 termchat.app 0.99 can open books. FB2 and EPUB, in the terminal, on the desktop and on Android, with bookmarks and a night mode. Why does a messenger need that? Well, most of us read on the same phone we write on, and a list of books says a lot about a person. It may as well sit behind the same password as the chats.
