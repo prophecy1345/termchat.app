@@ -53,27 +53,69 @@ async fn no_voice_message_goes_to_who_takes_none() {
     assert_eq!(came(&e[1], a)[0].playable(), Some(40));
 }
 
-/// From an older version, or on its way already: kept, without Play. What
-/// came before keeps it.
+/// From an older version, or on its way already: erased, with a line in its
+/// place, and the sender is told again. What came before stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn one_that_comes_anyway_has_no_play() {
+async fn one_that_comes_anyway_is_not_taken() {
     let net = Net::new("novoiceold").await;
     let (mut e, [a, b]) = friends(&net).await;
-    let i = e[0].index(&b).unwrap();
+    let (i, j) = (e[0].index(&b).unwrap(), e[1].index(&a).unwrap());
     e[0].send_file(i, voice_file::NAME, voice()).unwrap();
     pump(&mut e, |e| came(&e[1], a).len() == 1).await;
     settle(&mut e).await;
     e[1].set_no_voice(true);
     pump(&mut e, |e| e[0].refuses_voice(i)).await;
+    settle(&mut e).await;
+    assert!(!e[1].owes_choice(j, About::NoVoice));
     e[0].data.contacts[i].no_voice.theirs = false;
     e[0].send_file(i, voice_file::NAME, voice()).unwrap();
     pump(&mut e, |e| came(&e[1], a).len() == 2).await;
     let files = came(&e[1], a);
     assert_eq!([files[0].playable(), files[1].playable()], [Some(40), None]);
-    assert!(files[1].held(), "it can still be saved");
+    assert!(
+        files[0].held() && !files[1].held(),
+        "nothing to save either"
+    );
+    assert_eq!(files[1].label(), "Voice message not taken");
     let at = file_row(&chat(&e[1], a).messages, files[1].id).unwrap();
-    let from = e[1].index(&a).unwrap();
-    assert!(e[1].play_voice(from, at).is_err());
+    assert!(!chat(&e[1], a).messages[at].unfetched);
+    assert!(e[1].play_voice(j, at).is_err());
+    pump(&mut e, |e| e[0].refuses_voice(i)).await;
+    // Any other document still comes.
+    e[0].send_file(i, voice_file::NAME, vec![1; 500]).unwrap();
+    pump(&mut e, |e| came(&e[1], a).len() == 3).await;
+    assert!(came(&e[1], a)[2].held());
+}
+
+/// In a group on this device alone, by its author: another's document with
+/// the same id stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_voice_message_is_not_taken() {
+    let net = Net::new("novoicegroup").await;
+    let (mut e, _) = friends(&net).await;
+    let row = |author: u8, data: Vec<u8>| {
+        let mut f = FileMsg::default();
+        (f.id, f.size) = (7, data.len() as u32);
+        f.done = f.parts() as u16;
+        f.data = Some(data);
+        let mut m = Msg::default();
+        (m.author, m.file) = (Some([author; 32]), Some(f));
+        m
+    };
+    e[1].data.groups.push(data::Group {
+        messages: vec![row(1, voice()), row(2, voice()), row(3, vec![1; 500])],
+        ..Default::default()
+    });
+    let held = |e: &Engine| -> Vec<bool> {
+        let rows = e.data.groups[0].messages.iter();
+        rows.map(|m| m.file.as_ref().unwrap().held()).collect()
+    };
+    e[1].unwanted_group_voice(0, [1; 32], 7);
+    assert_eq!(held(&e[1]), [true; 3], "only with the setting on");
+    e[1].set_no_voice(true);
+    e[1].unwanted_group_voice(0, [1; 32], 7);
+    e[1].unwanted_group_voice(0, [3; 32], 7);
+    assert_eq!(held(&e[1]), [false, true, true]);
 }
 
 /// After they start over, or have a new device, the word goes again.

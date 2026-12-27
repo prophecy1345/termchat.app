@@ -613,6 +613,7 @@ impl Engine {
         }
         let mut from = news.from;
         let mut documents = 0;
+        let mut refused = false;
         for doc in &mut arrived.documents {
             // Things may have changed since the keys were given out.
             let Some(i) = self.index(&doc.contact).filter(|&i| self.near_person(i)) else {
@@ -643,8 +644,10 @@ impl Engine {
             )?;
             (file.id, file.done, file.picture) = (id, parts, doc.picture);
             file.voice = doc.voice;
-            if self.takes_no_voice() {
-                file.unwanted();
+            // ADR-100 amendment 2: as `unwanted_voice`.
+            if self.takes_no_voice() && file.refuse_voice() {
+                refused = true;
+                self.choice_unsure(i, choice::About::NoVoice);
             }
             // Offered, or begun over the relay: the same row goes on.
             let c = &mut self.data.contacts[i];
@@ -676,6 +679,11 @@ impl Engine {
         // Saved first: the sender drops their copy at our word.
         if (documents > 0 && !self.persist()) || !self.carry_say() {
             return Err(self.take_note());
+        }
+        if refused {
+            // The guard keeps every spool file; these all have their rows now.
+            arrived.guard = None;
+            self.sweep_spool();
         }
         let some = |n: usize, what: &str| match n {
             0 => None,

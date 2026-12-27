@@ -66,3 +66,18 @@ Tests with two engines: told once, told again after a new device, turned off aga
 **Limit.** What reaches a linked device before the word does keeps **Play**.
 
 **Rejected.** A switch on each device: the person would set one thing several times, and only the main one would tell the contacts.
+
+## Amendment 2 (2026-12-27, accepted by the owner): one that comes anyway is not taken
+
+**Context.** The owner: with the setting on, voice messages still arrive, only without **Play**, and that makes no sense. They come from versions before 0.98.0, in groups, and in the first minute, before a contact has heard.
+
+**Decision.** Replaces sections 4 and 5 for the receiving side.
+
+1. With the setting on, a voice message that arrives is not kept: its bytes are erased, and nothing can be played or saved. The same strict check decides (`voice_file`); other sound files stay documents.
+2. The chat shows one line in its place: "Voice message not taken". Nothing is lost without a trace.
+3. In groups too, on this device alone. The other members are not told and may go on recording.
+4. A contact who sent one is told the setting again (`NoVoice`, as today), and from 0.98.0 their app then refuses to record.
+
+No wire change. The setting covers what comes after it is turned on.
+
+**Limit.** The sender of an older version, or in a group, does not learn that it was not taken: their app shows it as delivered.

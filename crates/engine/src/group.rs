@@ -3776,6 +3776,7 @@ impl Engine {
                     .data
                     .take_group_chunk(g, sender, posted_in, body, now())
                 {
+                    self.unwanted_group_voice(g, sender, file);
                     let channel = self.data.groups[g]
                         .messages
                         .iter()

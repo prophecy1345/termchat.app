@@ -792,15 +792,20 @@ async fn no_more_documents_wait_than_a_file_holds() {
 
 /// ADR-100: one that was on its way in a file when bob asked for none.
 #[tokio::test]
-async fn an_unwanted_voice_message_in_a_file_has_no_play() {
+async fn an_unwanted_voice_message_in_a_file_is_not_taken() {
     let mut e = two("doc-novoice");
     let voice = voice_file::pack(&[[5; termchat_core::CALL_VOICE]; 40]).unwrap();
     e[0].send_file(0, voice_file::NAME, voice.to_vec()).unwrap();
     let first = file(&mut e[0]);
     e[1].set_no_voice(true);
     read(&mut e[1], &first);
-    assert_eq!(files(&e[1])[0].playable(), None);
-    assert!(files(&e[1])[0].held());
+    let got = files(&e[1])[0];
+    assert!(got.playable().is_none() && !got.held());
+    assert_eq!(got.label(), "Voice message not taken");
+    let spool = data::spool_dir(&e[1].path);
+    let left = std::fs::read_dir(spool).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "its bytes are gone from the disk");
+    erase([&e[0], &e[1]]);
 }
 
 /// ADR-099: a voice message is a document, on this way too.

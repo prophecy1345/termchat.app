@@ -174,6 +174,37 @@ async fn a_restored_primary_writes_to_no_device_it_did_not_link_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// F-Droid review 2026-12-27: the restored device speaks first, by itself, so
+/// a contact does not go on writing into a session that is gone. Also after a
+/// second restore, whose backup already holds a device list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_hears_of_every_restore_before_anyone_writes() {
+    let dir = tmp("speaks-first");
+    let url = start_relay(&dir).await;
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    befriend(&mut e, 0, 1).await;
+    let (alice, bob) = (e[0].me(), e[1].me());
+    let j = e[1].index(&alice).unwrap();
+    for n in 1..=2 {
+        let backup = dir.join(format!("backup-{n}"));
+        e[0].backup(&backup, BACKUP_PASSWORD, None).unwrap();
+        drop(e.remove(0));
+        e.insert(0, restored(&dir, &format!("alice-{n}"), &backup));
+        pump(&mut e, |e| {
+            (e[1].data.contacts[j].messages.iter())
+                .filter(|m| m.text.contains("restarted the conversation"))
+                .count()
+                == n
+        })
+        .await;
+        let text = format!("first words {n}");
+        e[1].send(j, &text).unwrap();
+        pump(&mut e, |e| has(&e[0], &bob, &text, false)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A backup from before the first link holds no list; the restore signs one
 /// all the same, and Bob stops writing to the laptop linked after it.
 #[tokio::test(flavor = "multi_thread")]

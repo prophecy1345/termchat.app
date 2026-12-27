@@ -38,6 +38,10 @@ A restore keeps only what it can prove, and the rest starts over.
 - **Keep tombstones on the relay.** The relay would learn who was removed or blocked (rule 14, ADR-006).
 - **Keep linked devices and trust the restored list.** That is the finding.
 
+## Amendment 1 (2026-12-27): contacts hear it on the first connection
+
+Section 1 says that contacts take the new list as usual. In fact it went out only with the user's first message if the backup already held a device list (a second restore, or devices linked before). Until then contacts wrote to the dropped devices, and into sessions that were gone, so their messages were lost. The restore now marks every contact as not told, and the first connection writes to each one. No wire change. Messages sent before that connection still do not open.
+
 ## Questions for the owner
 
 1. Accept the plan, in 0.89.0?

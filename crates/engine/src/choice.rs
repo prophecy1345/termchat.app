@@ -66,6 +66,21 @@ impl Choices {
     }
 }
 
+/// Erases the newest received document `id` of `author` if it is a voice message.
+fn refuse(msgs: &mut [Msg], author: Option<Ed25519Key>, id: u32) -> bool {
+    let theirs =
+        |m: &&mut Msg| !m.mine && m.author == author && m.file.as_ref().is_some_and(|f| f.id == id);
+    let Some(m) = msgs.iter_mut().rev().find(theirs) else {
+        return false;
+    };
+    let refused = m.file.as_mut().is_some_and(FileMsg::refuse_voice);
+    if refused {
+        // Nothing is left for a script to write.
+        (m.unfetched, m.kept) = (false, false);
+    }
+    refused
+}
+
 impl Engine {
     /// ADR-100: take no voice messages, or take them again; the contacts are
     /// told.
@@ -94,15 +109,19 @@ impl Engine {
         }
     }
 
-    /// Document `id` from contact `i` is whole: no Play if we take none.
+    /// Document `id` from contact `i` is whole. If it is a voice message and
+    /// we take none, it is erased and they are told again: they may not have
+    /// heard (ADR-100, amendment 2).
     pub(super) fn unwanted_voice(&mut self, i: usize, id: u32) {
-        let unwanted = self.takes_no_voice();
-        let msgs = &mut self.data.contacts[i].messages;
-        if unwanted
-            && let Some(m) = file_row(msgs, id)
-            && let Some(f) = &mut msgs[m].file
-        {
-            f.unwanted();
+        if self.takes_no_voice() && refuse(&mut self.data.contacts[i].messages, None, id) {
+            self.choice_unsure(i, About::NoVoice);
+        }
+    }
+
+    /// The same for one in group `g` from `author`; nobody is told.
+    pub(super) fn unwanted_group_voice(&mut self, g: usize, author: Ed25519Key, id: u32) {
+        if self.takes_no_voice() {
+            refuse(&mut self.data.groups[g].messages, Some(author), id);
         }
     }
 

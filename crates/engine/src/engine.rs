@@ -1192,6 +1192,17 @@ impl Engine {
         if s.onion_url.is_some_and(|o| !onion_url_ok(o)) {
             return Err("onion URL looks like ws://xxxx.onion/".into());
         }
+        // One of the two typed over, the other still the public relay's: Tor
+        // and the invites would lead to another relay (F-Droid review 2026-12-27).
+        if let Some(onion) = s.onion_url
+            && same_url(s.relay_url, DEFAULT_RELAY) != same_url(onion, DEFAULT_ONION)
+        {
+            return Err(
+                "the relay URL and the onion URL belong to different relays: \
+                 change both, or clear the onion URL and turn Tor off"
+                    .into(),
+            );
+        }
         if s.tor && s.onion_url.is_none() {
             return Err("Tor needs the relay's onion URL (or answer n)".into());
         }
@@ -7120,6 +7131,49 @@ mod tests {
         data::wipe(&dir.join("state")).unwrap();
         assert!(!to.exists(), "the listed copy goes with a wipe");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-Droid review 2026-12-27: one address typed over, the other left on
+    /// the public relay's, sent everything there without a word.
+    #[tokio::test]
+    async fn setup_refuses_addresses_of_two_relays() {
+        let dir = std::env::temp_dir().join(format!("termchat-two-addrs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = "wss://relay.example.org/";
+        let own_onion = "ws://exampleexample.onion/";
+        for (n, (relay_url, onion_url, tor, fits)) in [
+            (own, Some(DEFAULT_ONION), true, false),
+            (own, Some(DEFAULT_ONION), false, false),
+            (DEFAULT_RELAY, Some(own_onion), false, false),
+            (own, Some(own_onion), false, true),
+            (own, None, false, true),
+            (DEFAULT_RELAY, None, false, true),
+            (
+                DEFAULT_RELAY.trim_end_matches('/'),
+                Some(DEFAULT_ONION),
+                false,
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let made = Engine::setup(
+                &dir.join(format!("state-{n}")),
+                &Setup {
+                    relay_url,
+                    onion_url,
+                    tor,
+                    nickname: "alice",
+                    password: "correct horse battery staple violin",
+                },
+            );
+            match made {
+                Ok(_) => assert!(fits, "{relay_url} {onion_url:?}"),
+                Err(why) => assert!(!fits && why.contains("different relays"), "{why}"),
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// ADR-086: a backup made before it still holds endpoints; the restore

@@ -2270,7 +2270,8 @@ pub enum VoiceMark {
     Heard,
     /// Heard, and its sound made room for a newer document.
     Gone,
-    /// ADR-100: it came although we take none: a document without Play.
+    /// ADR-100 amendment 2: it came although we take none, and was erased.
+    /// With its bytes still here: from 0.98.0, a document without Play.
     Unwanted,
 }
 
@@ -2448,11 +2449,19 @@ impl FileMsg {
         packets.filter(|_| self.complete() && self.held())
     }
 
-    /// ADR-100: a voice message that came although we take none.
-    pub(crate) fn unwanted(&mut self) {
-        if self.playable().is_some() {
-            self.voice = VoiceMark::Unwanted;
+    /// ADR-100 amendment 2: a voice message that came although we take none
+    /// loses its bytes; `true` if it was one. A spooled one goes with the next
+    /// sweep of the spool.
+    pub(crate) fn refuse_voice(&mut self) -> bool {
+        if self.playable().is_none() {
+            return false;
         }
+        self.voice = VoiceMark::Unwanted;
+        self.forget();
+        if let Some(l) = &mut self.large {
+            l.held = false;
+        }
+        true
     }
 
     /// ADR-043: an offer the receiver has not answered yet.
@@ -2465,6 +2474,9 @@ impl FileMsg {
         let size = size_text(self.size);
         let total = self.parts();
         match &self.large {
+            _ if self.voice == VoiceMark::Unwanted && !self.held() => {
+                "Voice message not taken".into()
+            }
             Some(l) if l.stopped && !self.complete() => {
                 format!("{} · {size} · not taken", self.name)
             }
@@ -2693,6 +2705,11 @@ impl Data {
             }
             c.siblings.clear();
             c.siblings_told.clear();
+            // The next connection writes to them at once: they take the new
+            // list and leave the session that is gone (F-Droid review 2026-12-27).
+            if c.understands > 0 {
+                c.told = 0;
+            }
             !c.own
         });
         self.device_labels.clear();

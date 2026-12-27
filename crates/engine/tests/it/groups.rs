@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use termchat_engine::Engine;
 use termchat_engine::data::{ModLogEvent, Status};
 use termchat_engine::engine::{GroupFeed, Unlocked};
+use termchat_engine::voice_file;
 
 const GROUP_APPROVAL: &str = "yes 0123456789abcdef";
 
@@ -1082,4 +1083,56 @@ async fn a_channel_burst_keeps_every_row_in_its_channel() {
     for j in [0, 2] {
         assert_eq!(received(&e[j]), 51);
     }
+}
+
+/// ADR-100 amendment 2: whoever takes no voice messages gets none from a
+/// group either; the others keep theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_message_in_a_group_reaches_only_who_takes_it() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-groups-voice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = [
+        engine(&dir, "alice", &url),
+        engine(&dir, "bob", &url),
+        engine(&dir, "carol", &url),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    befriend(&mut e, 1, 0).await;
+    befriend(&mut e, 2, 0).await;
+    let g = e[0].create_group("trip").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    for who in [1, 2] {
+        let i = e[0].index(&e[who].me()).unwrap();
+        e[0].invite_to_group(g, i).unwrap();
+    }
+    pump(&mut e, |e| {
+        e[1..].iter().all(|x| x.data.group_invites.len() == 1)
+    })
+    .await;
+    e[1].accept_group(0).unwrap();
+    e[2].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        (e.iter()).all(|x| (x.data.groups.first()).is_some_and(|g| g.members().len() == 3))
+    })
+    .await;
+    e[0].send_group(0, "hi").unwrap();
+    pump(&mut e, |e| said(&e[1], 0, "hi") && said(&e[2], 0, "hi")).await;
+
+    e[1].set_no_voice(true);
+    let voice = voice_file::pack(&[[5; termchat_core::CALL_VOICE]; 40]).unwrap();
+    e[0].send_group_file(0, voice_file::NAME, voice.to_vec())
+        .unwrap();
+    let whole = |x: &Engine| {
+        let mut files = x.data.groups[0].messages.iter();
+        files
+            .find_map(|m| m.file.as_ref())
+            .filter(|f| f.complete())
+            .map(|f| (f.playable(), f.held()))
+    };
+    pump(&mut e, |e| whole(&e[1]).is_some() && whole(&e[2]).is_some()).await;
+    assert_eq!(whole(&e[1]), Some((None, false)));
+    assert_eq!(whole(&e[2]), Some((Some(40), true)));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
