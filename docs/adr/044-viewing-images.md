@@ -172,6 +172,14 @@ This is not a complete containment proof. A memory-corruption exploit can still 
 
 Adopt the isolated decoder with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle, extra memory for a second process, and the end of updates for Android 8.0/API 26 devices. The decoder binding is kept for a 30-second idle window. There is no app zygote in the first implementation, and `prepare_ai` stays in the main process. The test abort hook and benchmark activity are debug-only and must not ship in the release APK. The release-APK supplement above records the phase-2 cold-start measurement without changing the prototype numbers.
 
+## Amendment 3 (2026-12-27, accepted by the owner): the place in a photo the user sends
+
+Before a photo goes out, Android looks for GPS coordinates in its EXIF and asks "Send the place too?". The file itself is never changed.
+
+- Only files the user is about to send are read: picked in a chat, or handed over by another app through Share. A received file is never read this way.
+- Share is the weak side: the file comes from another app and is read before a chat is chosen. The reader is Android's own `ExifInterface`, in the app's process, not in the decoder. It reads one tag and decodes no picture, and a failure counts as "no place". Accepted, because the user chose to share the file and the person at the other end of a chat cannot reach this path.
+- **Limit.** It is a help, not a guarantee. It is meant for JPEG photos with GPS in EXIF. Whether other formats are read depends on the Android version; videos and coordinates kept in XMP are not noticed, and such a file goes without a question.
+
 ## Consequences and honest limits
 
 - **One-click, not zero-click.** A hostile image still reaches the decoder if you tap View. The decoder is memory-safe Rust, which rules out the buffer overflows behind the attacks above, but its dependencies contain some `unsafe` code and a bug there cannot be excluded. `cargo deny` and `cargo vet` cover them, and our own fuzz target runs the decode function with its limits.

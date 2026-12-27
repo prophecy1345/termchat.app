@@ -107,8 +107,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
-    var askPlace by remember { mutableStateOf<(() -> Unit)?>(null) }
-    askPlace?.let { AskPlace(m, { askPlace = null }, it) }
+    var askPlace by remember { mutableStateOf<PlaceAsk?>(null) }
+    askPlace?.let { AskPlace(m, it) { askPlace = null } }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val sent = { r: Result<Unit> ->
@@ -118,8 +118,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         val into = channel
         m.slow({
             val (name, bytes) = readDocument(context, uri, MAX_GROUP_FILE)
-            val send: () -> Unit = { a.sendGroupFileInChannel(index, g.id, into, name, bytes) }
-            if (tellsPlace(bytes)) askPlace = { m.slow(send, sent) } else send()
+            val send: () -> Unit = { try { a.sendGroupFileInChannel(index, g.id, into, name, bytes) } finally { bytes.fill(0) } }
+            if (tellsPlace(bytes)) askPlace = PlaceAsk(bytes) { m.slow(send, sent) } else send()
         }, sent)
     }
     // Its id outlives a rotation under the system's dialog (audit 2026-12-24, 11).

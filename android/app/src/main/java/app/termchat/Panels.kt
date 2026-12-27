@@ -36,7 +36,6 @@ import app.termchat.engine.Place
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import org.unifiedpush.android.connector.UnifiedPush
 import java.io.File
 
@@ -191,7 +190,7 @@ fun Add(m: Model) = Panel(m, "Add contact") {
     val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { add(it, false) } }
     Text("Scan their code, or paste their invite.", style = Tc.small)
     Flat("Scan QR code") {
-        scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setPrompt("").setOrientationLocked(false))
+        scan.launch(scanOptions())
     }
     Field(invite, { invite = it }, "termchat:…", Modifier.fillMaxWidth(), singleLine = false)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -751,7 +750,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     if (result.isNotEmpty() && form == null) Dialog(result, "OK") { result = "" }
     val which = form ?: return@Panel
     AlertDialog(
-        onDismissRequest = { form = null },
+        onDismissRequest = { form = null; result = "" },
         containerColor = Tc.surface,
         shape = corner,
         title = {
@@ -908,7 +907,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             }
         },
         confirmButton = {},
-        dismissButton = { Flat("Cancel", color = Tc.dim) { form = null } },
+        dismissButton = { Flat("Cancel", color = Tc.dim) { form = null; result = "" } },
     )
 }
 
@@ -976,7 +975,7 @@ fun Devices(m: Model) = Panel(m, "Devices") {
     Line()
     Text("Add a device: on it, Link to my main device; scan or paste its code here.", style = Tc.small)
     Flat("Scan QR code") {
-        scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setPrompt("").setOrientationLocked(false))
+        scan.launch(scanOptions())
     }
     Field(code, { code = it }, "termchat-link:…", Modifier.fillMaxWidth(), singleLine = false)
     Flat("Add", enabled = code.isNotBlank()) { add(code) }

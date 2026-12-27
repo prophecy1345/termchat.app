@@ -109,13 +109,28 @@ internal fun tellsPlace(bytes: ByteArray): Boolean = runCatching {
     android.media.ExifInterface(bytes.inputStream()).getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE) != null
 }.getOrDefault(false)
 
+/** A photo that waits for the answer; [send] zeroes [bytes] itself. */
+internal class PlaceAsk(val bytes: ByteArray, val send: () -> Unit)
+
 /** Asks before such a photo goes: documents travel byte for byte (ADR-017). */
 @Composable
-internal fun AskPlace(m: Model, close: () -> Unit, send: () -> Unit) = Confirm(
-    m, "Send the place too?",
-    "This photo holds the place where it was taken, and files go as they are. Whoever gets it can read the place.",
-    "Send", close, send,
-)
+internal fun AskPlace(m: Model, ask: PlaceAsk, close: () -> Unit) {
+    var sending by remember(ask) { mutableStateOf(false) }
+    // Cancelled, or the screen went away: the open photo does not stay in memory.
+    DisposableEffect(ask) { onDispose { if (!sending) ask.bytes.fill(0) } }
+    Confirm(
+        m, "Send the place too?",
+        "This photo holds the place where it was taken, and files go as they are. Whoever gets it can read the place.",
+        "Send", close, { sending = true; ask.send() },
+    )
+}
+
+/** The scanner for our QR codes. The library's words for a camera that is not
+ *  allowed say to restart the phone, in 33 languages. */
+internal fun scanOptions() = com.journeyapps.barcodescanner.ScanOptions()
+    .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+    .setBeepEnabled(false).setPrompt("").setOrientationLocked(false)
+    .addExtra("MISSING_CAMERA_PERMISSION_DIALOG_MESSAGE", "The camera did not open. Check in the phone's settings that this app may use the camera.")
 
 /** An AI attachment; an image is decoded by the isolated decoder only, never
  *  in this process (audit 2026-12-21 F-2818). Off the main thread; [bytes] is
@@ -257,8 +272,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     // Audit 2026-11-30 F8, G8: reading, encrypting and keeping it, all off
     // the main thread; a call on `a` after a lock fails, it does not crash.
     var attachmentRecipient by rememberSaveable { mutableStateOf<String?>(null) }
-    var askPlace by remember { mutableStateOf<(() -> Unit)?>(null) }
-    askPlace?.let { AskPlace(m, { askPlace = null }, it) }
+    var askPlace by remember { mutableStateOf<PlaceAsk?>(null) }
+    askPlace?.let { AskPlace(m, it) { askPlace = null } }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val recipient = attachmentRecipient ?: return@rememberLauncherForActivityResult
         attachmentRecipient = null
@@ -270,7 +285,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             when {
                 c.ai -> try { prepareAi(context, m, a, index, name, bytes) } finally { bytes.fill(0) }
                 tellsPlace(bytes) -> {
-                    askPlace = { m.slow(send) { r -> m.note = r.exceptionOrNull()?.let { it.message ?: "$it" } ?: ""; m.changed() } }
+                    askPlace = PlaceAsk(bytes) { m.slow(send) { r -> m.note = r.exceptionOrNull()?.let { it.message ?: "$it" } ?: ""; m.changed() } }
                     null
                 }
                 else -> { send(); null }
@@ -1173,10 +1188,7 @@ internal fun ContactDialog(m: Model, c: ContactView, which: String, close: () ->
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Tc.text).padding(12.dp),
                     )
                     Flat("Scan their code", color = Tc.lime) {
-                        scan.launch(
-                            com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
-                                .setBeepEnabled(false).setPrompt("").setOrientationLocked(false)
-                        )
+                        scan.launch(scanOptions())
                     }
                 }
             }
