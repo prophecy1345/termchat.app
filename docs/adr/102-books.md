@@ -68,6 +68,7 @@ Parsing rules:
 | Bookmarks per book | 200 |
 | EPUB: files in the archive | 10,000 |
 | EPUB: unpacked in total | 128 MiB, counting real bytes, not the declared size |
+| EPUB: one file once unpacked | 25 MiB; a longer picture becomes `[picture]` |
 
 A book over a limit is not added at all; it is never cut short. The exception is a single picture over an ADR-044 limit: `[picture]` replaces it. The numbers are checked by measuring memory on Android before the release.
 

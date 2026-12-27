@@ -1,7 +1,12 @@
 use super::*;
 use crate::books::{Kind, Paragraph, Span};
-use crate::engine::tests::offline;
 use crate::picture::reencode;
+
+fn offline(name: &str) -> (Box<Engine>, PathBuf) {
+    let (mut e, dir) = crate::engine::tests::offline(name);
+    e.books_on = true;
+    (e, dir)
+}
 
 fn book(chapters: u32) -> Book {
     let chapter = |n| Chapter {
@@ -268,6 +273,7 @@ async fn a_restore_over_a_state_drops_its_books() {
         panic!("not restored");
     };
     assert!(e.books().unwrap().is_empty());
+    e.books_on = true;
     add(&mut e, &book(1), &[]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -493,6 +499,70 @@ async fn a_restore_that_broke_off_leaves_no_half() {
     std::fs::create_dir_all(state.join("in the way")).unwrap();
     assert!(restore(&state, &copy, COPY.as_bytes()).is_err());
     assert!(!data::new_books_dir(&state).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Audit 2026-12-27: the state is in place, only its folder did not sync.
+#[tokio::test]
+async fn a_restore_that_landed_keeps_its_books() {
+    let (mut e, dir) = offline("shelf-landed");
+    let (copy, state) = (dir.join("copy"), dir.join("other").join("state"));
+    let id = add(&mut e, &book(1), &[]);
+    e.backup(&copy, COPY, None).unwrap();
+    // Listed already, as after a first try: that write comes before.
+    let bytes = std::fs::read(&copy).unwrap();
+    data::remember_backup(&state, &copy, &bytes[..main_end(&bytes)]).unwrap();
+    data::DIR_SYNC_FAILS.set(true);
+    let x = restore(&state, &copy, COPY.as_bytes());
+    data::DIR_SYNC_FAILS.set(false);
+    let Ok(Unlocked::Open(mut x)) = x else {
+        panic!("{:?}", x.err())
+    };
+    assert!(notes(&x).contains("did not confirm"), "{}", notes(&x));
+    x.open_book(&id).unwrap().chapter(0).unwrap();
+    drop(x);
+    let Ok(Unlocked::Open(mut x)) = Engine::unlock(&state, COPY.as_bytes()) else {
+        panic!("does not open")
+    };
+    assert!(x.books_on);
+    x.open_book(&id).unwrap().chapter(0).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Audit 2026-12-27: a stray large file is not read into memory.
+#[tokio::test]
+async fn a_backup_is_read_up_to_a_limit() {
+    let (mut e, dir) = offline("shelf-main-limit");
+    let copy = dir.join("copy");
+    let refused = |copy: &Path| {
+        let e = read_main(copy).expect_err("read");
+        assert!(e.contains("too large"), "{e}");
+    };
+    e.backup(&copy, COPY, None).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&copy).unwrap();
+    file.set_len(MAX_MAIN as u64).unwrap();
+    assert_eq!(read_main(&copy).unwrap().0.len(), MAX_MAIN);
+    file.set_len(MAX_MAIN as u64 + 1).unwrap();
+    refused(&copy);
+
+    // With books, by the length it names.
+    add(&mut e, &book(1), &[]);
+    e.backup(&copy, COPY, None).unwrap();
+    let mut bytes = std::fs::read(&copy).unwrap();
+    assert!(read_main(&copy).is_ok());
+    let at = BACKUP_HEAD - 4;
+    bytes[at..BACKUP_HEAD].copy_from_slice(&(MAX_MAIN as u32).to_le_bytes());
+    std::fs::write(&copy, &bytes).unwrap();
+    refused(&copy);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Rule 18: off is off in the engine too, not only a hidden button.
+#[tokio::test]
+async fn nothing_is_added_while_books_is_off() {
+    let (mut e, dir) = crate::engine::tests::offline("shelf-off");
+    assert!(e.begin_book().is_err());
+    assert!(!data::books_dir(&e.path).exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -113,9 +113,11 @@ impl Reading {
     }
 
     fn place(&self) -> Place {
+        // Before it is drawn, "the last page" stands past the end.
+        let last = self.chapter.paragraphs.len().saturating_sub(1);
         Place {
             chapter: self.at,
-            paragraph: u32::try_from(self.first()).unwrap_or(u32::MAX),
+            paragraph: u32::try_from(self.first().min(last)).unwrap_or(0),
         }
     }
 

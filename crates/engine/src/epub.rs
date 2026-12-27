@@ -24,10 +24,11 @@ pub(super) fn first_name(bytes: &[u8]) -> Option<&[u8]> {
 struct Files<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     left: u64,
+    cancel: &'a AtomicBool,
 }
 
 impl<'a> Files<'a> {
-    fn open(bytes: &'a [u8]) -> Result<Self, String> {
+    fn open(bytes: &'a [u8], cancel: &'a AtomicBool) -> Result<Self, String> {
         // Before the list is read: each entry of it costs memory.
         if bytes.windows(4).filter(|w| w == b"PK\x01\x02").count() > MAX_FILES {
             return Err(TOO_LARGE.into());
@@ -35,20 +36,33 @@ impl<'a> Files<'a> {
         Ok(Self {
             zip: ZipArchive::new(Cursor::new(bytes)).map_err(|_| CANNOT)?,
             left: MAX_UNPACKED,
+            cancel,
         })
     }
 
-    /// `None`: no such file.
-    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    /// `None`: no such file. One longer than `MAX_FILE` is cut right after it.
+    fn unpack(&mut self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
         let Some(n) = self.zip.index_for_name(name) else {
             return Ok(None);
         };
         let file = self.zip.by_index(n).map_err(|_| CANNOT)?;
         let mut out = Vec::new();
-        let read = file.take(self.left + 1).read_to_end(&mut out);
+        let read = file
+            .take(self.left.min(MAX_FILE as u64) + 1)
+            .read_to_end(&mut out);
         read.map_err(|_| CANNOT)?;
         self.left = (self.left.checked_sub(out.len() as u64)).ok_or(TOO_LARGE)?;
         Ok(Some(out))
+    }
+
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        match self.unpack(name)? {
+            Some(file) if file.len() > MAX_FILE => Err(TOO_LARGE.into()),
+            file => Ok(file),
+        }
     }
 
     fn need(&mut self, name: &str) -> Result<Vec<u8>, String> {
@@ -129,15 +143,16 @@ impl<'a> Sink<'a> for Lists {
 
     fn start(&mut self, up: In, e: &BytesStart) -> Result<In, String> {
         let get = |name| attribute(e, name).unwrap_or_default();
+        let mut inside = up;
         match e.local_name().as_ref() {
             b"rootfile" if self.package.is_none() => self.package = attribute(e, "full-path"),
             b"CipherReference" => drop(self.encrypted.insert(unquote(&get("URI")))),
-            b"title" if self.title.is_empty() => return Ok(In::Title),
+            b"title" if self.title.is_empty() => inside = In::Title,
             b"creator" => {
                 if !self.author.is_empty() {
                     add_short(&mut self.author, ", ");
                 }
-                return Ok(In::Creator);
+                inside = In::Creator;
             }
             b"item" => {
                 let about = (get("href"), get("media-type"), get("properties"));
@@ -147,10 +162,10 @@ impl<'a> Sink<'a> for Lists {
             b"itemref" => self.order.push(get("idref")),
             // EPUB 2: the label comes before its address. Page numbers have
             // labels too, outside the map.
-            b"navMap" => return Ok(In::Contents),
+            b"navMap" => inside = In::Contents,
             b"navLabel" if up == In::Contents => {
                 self.contents.push(Default::default());
-                return Ok(In::Label);
+                inside = In::Label;
             }
             b"content" if up == In::Contents => {
                 if let Some(last) = self.contents.last_mut() {
@@ -158,17 +173,18 @@ impl<'a> Sink<'a> for Lists {
                 }
             }
             // EPUB 3.
-            b"nav" if get("type").split(' ').any(|t| t == "toc") => return Ok(In::Contents),
+            b"nav" if get("type").split(' ').any(|t| t == "toc") => inside = In::Contents,
             b"a" if up == In::Contents => {
                 self.contents.push((get("href"), String::new()));
-                return Ok(In::Label);
+                inside = In::Label;
             }
             _ => {}
         }
-        if self.order.len().max(self.files.len()) > MAX_FILES || self.contents.len() > MAX_PIECES {
+        let files = [self.order.len(), self.files.len(), self.encrypted.len()];
+        if files.iter().any(|n| *n > MAX_FILES) || self.contents.len() > MAX_PIECES {
             return Err(TOO_LARGE.into());
         }
-        Ok(up)
+        Ok(inside)
     }
 
     fn text(&mut self, o: In, text: Cow<'a, str>) -> Result<(), String> {
@@ -291,7 +307,7 @@ impl<'a> Sink<'a> for Page<'_> {
 }
 
 pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> {
-    let mut files = Files::open(bytes)?;
+    let mut files = Files::open(bytes, cancel)?;
     let Some(container) = files.read("META-INF/container.xml")? else {
         // FB2 is often passed around as `book.fb2.zip`.
         let name = (files.zip.file_names().flatten())
@@ -299,10 +315,7 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
             .map(Cow::into_owned)
             .ok_or(CANNOT)?;
         let book = files.need(&name)?;
-        return match book.len() > MAX_FILE {
-            true => Err(TOO_LARGE.into()),
-            false => fb2(&book, cancel),
-        };
+        return fb2(&book, cancel);
     };
     let mut lists = Lists::default();
     let mut list =
@@ -385,11 +398,10 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
 
     let mut pictures = vec![None; pages.names.len()];
     for (name, &n) in &pages.names {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
         if !lists.encrypted.contains(name) {
-            pictures[n as usize] = (files.read(name)?).filter(|p| crate::picture::is_image(p));
+            // One too large to be decoded is left out here, not carried on.
+            pictures[n as usize] = (files.unpack(name)?)
+                .filter(|p| p.len() <= MAX_FILE && crate::picture::is_image(p));
         }
     }
     whole(pages.chapters, &title, &author, pictures)

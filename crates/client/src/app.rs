@@ -649,7 +649,7 @@ impl App {
         m.resort();
         for (key, request) in std::mem::take(&mut m.alerts) {
             // Already in front of the user's eyes.
-            let open = m.current().is_some_and(|c| c.key == key);
+            let open = m.chat_on_screen() == Some(key);
             if open && self.focused != Some(false) {
                 continue;
             }
@@ -679,7 +679,9 @@ impl App {
             if m.idle.elapsed() >= self.settings.lock_after() {
                 self.lock();
             } else {
+                m.engine.open = m.chat_on_screen();
                 m.engine.tick();
+                m.seen();
                 m.finish_book();
                 m.absorb();
                 if std::mem::take(&mut m.rang) {
@@ -1375,7 +1377,7 @@ impl Main {
         }
         self.refresh_threads();
         // An open group feed is read as it comes (ADR-074).
-        if let Some(g) = self.group_index() {
+        if let Some(g) = self.group_index().filter(|_| !self.reading_book()) {
             if self.engine.open_group_feed(g, self.feed).is_err() {
                 self.channel_gone();
             }
@@ -1714,16 +1716,31 @@ impl Main {
             .is_none_or(|g| g.messages.get(n).is_some_and(|m| self.feed.shows(g, m)))
     }
 
+    /// An open book covers the chat under it: nothing there is read (ADR-041).
+    fn reading_book(&self) -> bool {
+        matches!(self.popup, Some(Popup::Book(_)))
+    }
+
+    fn chat_on_screen(&self) -> Option<Ed25519Key> {
+        (self.current().filter(|_| !self.reading_book())).map(|c| c.key)
+    }
+
     fn on_relay(&mut self, ev: RelayEvent) {
-        self.engine.open = self.current().map(|c| c.key);
+        self.engine.open = self.chat_on_screen();
         let open = self.open_chat();
         self.engine.on_relay(ev);
         self.reopen(open);
         // With nothing open, a first contact shows up already open.
-        if let Some(c) = self.engine.data.contacts.get_mut(self.selected) {
+        self.seen();
+        self.absorb();
+    }
+
+    fn seen(&mut self) {
+        if !self.reading_book()
+            && let Some(c) = self.engine.data.contacts.get_mut(self.selected)
+        {
             c.unread = 0;
         }
-        self.absorb();
     }
 
     pub fn current(&self) -> Option<&Contact> {

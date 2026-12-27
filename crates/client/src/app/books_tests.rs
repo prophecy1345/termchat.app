@@ -272,3 +272,66 @@ async fn a_backup_tells_its_size_and_brings_the_section_back() {
     assert!(main(&mut fresh).menu().iter().any(|(k, _)| *k == 'B'));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Audit 2026-12-27: the chat under an open book was marked as read, and the
+/// contact was told so (ADR-041).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_under_an_open_book_is_not_read() {
+    let (dir, mut app) = deck("books-unread");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    let m = main(&mut app);
+    let bob = m.engine.index(&[7; 32]).unwrap();
+    m.select(bob);
+    m.popup = Some(Popup::Books(0));
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    reading(&mut app);
+    main(&mut app).engine.data.contacts[bob].unread = 1;
+    app.on_tick();
+    let m = main(&mut app);
+    assert_eq!(m.engine.open, None);
+    assert_eq!(m.engine.data.contacts[bob].unread, 1);
+
+    // Closed, the chat is on screen again.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    app.on_tick();
+    let m = main(&mut app);
+    assert_eq!(m.engine.open, Some([7; 32]));
+    assert_eq!(m.engine.data.contacts[bob].unread, 0);
+
+    // The same over a group.
+    let g = m.engine.create_group("trip").unwrap();
+    m.select(m.engine.data.people() + g);
+    app.on_tick();
+    assert!(main(&mut app).engine.open_group.is_some());
+    main(&mut app).popup = Some(Popup::Books(0));
+    press(&mut app, KeyCode::Enter);
+    app.on_tick();
+    assert!(main(&mut app).engine.open_group.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Audit 2026-12-27: "the last page" was saved as paragraph 4294967295.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_place_saved_is_always_in_the_chapter() {
+    let (dir, mut app) = deck("books-last-page");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    press(&mut app, KeyCode::Right);
+    draw(&app, BIG);
+    press(&mut app, KeyCode::Up);
+    // Not drawn yet: a crash here keeps this.
+    let paragraphs = reading(&mut app).chapter.paragraphs.len() as u32;
+    let place = main(&mut app).engine.books_here()[0].place;
+    assert_eq!((place.chapter, place.paragraph), (0, paragraphs - 1));
+    assert!(draw(&app, BIG).all().contains("chapter 1 line 59"));
+    let _ = std::fs::remove_dir_all(dir);
+}

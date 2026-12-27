@@ -230,7 +230,7 @@ class Model(private val context: Context) : Listener {
 
     fun bookDo(work: (Account) -> Unit) {
         val a = account ?: return
-        runCatching { work(a) }.onFailure { note = it.message ?: "$it" }
+        runCatching { work(a) }.onFailure { notice = it.message ?: "$it" }
         changed()
     }
 
@@ -785,8 +785,8 @@ class Model(private val context: Context) : Listener {
 
     /** `id uri` per line: [id] is the backup's own (`backupId`), so a wipe
      *  erases only that copy, never what replaced it at the same URI. */
-    fun rememberBackup(uri: Uri, id: ByteArray?) {
-        val line = id?.let { b64(it) + " " + uri } ?: uri.toString()
+    fun rememberBackup(uri: Uri, id: ByteArray) {
+        val line = b64(id) + " " + uri
         val known = safList.takeIf { it.exists() }?.readLines().orEmpty()
         if (line !in known) safList.appendText(line + "\n")
     }

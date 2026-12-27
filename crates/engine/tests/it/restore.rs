@@ -351,6 +351,8 @@ async fn a_restored_group_waits_for_a_newer_roster_of_another_admin() {
     e[0].backup(&backup, BACKUP_PASSWORD, None).unwrap();
     let no = e[0].data.groups[0].roster.as_ref().unwrap().no;
     settle(&mut e, 500).await;
+    // What is still on its way to Bob and Carol would leave while we look.
+    pump(&mut e, |_| waiting(&db, &theirs) == [0, 0]).await;
     let before = (waiting(&db, &theirs), db.readers(&group).unwrap());
 
     drop(e.remove(0));

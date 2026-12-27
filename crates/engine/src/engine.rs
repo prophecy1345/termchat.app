@@ -1006,10 +1006,13 @@ pub fn restore_with_device(
             // ADR-102: a folder of their own until the state is in place.
             let all = books.len();
             let lost = shelf::restore_books(state, &mut books_file, (&copy_key, &key), books);
-            if let Err(e) = data::write_atomic(state, &file) {
-                let _ = data::erase_dir(&data::new_books_dir(state));
-                return Err(e.to_string());
-            }
+            // Only the outer error leaves the state as it was. After the inner
+            // one the new state is in place, and these are its books.
+            let synced = data::write_landed(state, |f| std::io::Write::write_all(f, &file))
+                .map_err(|e| {
+                    let _ = data::erase_dir(&data::new_books_dir(state));
+                    e.to_string()
+                })?;
             if lost == all {
                 // Books of a state that was here are sealed under its key.
                 let _ = data::erase_books(state);
@@ -1040,7 +1043,10 @@ pub fn restore_with_device(
                 let failed = failed.or((lost > 0).then(|| {
                     format!("{lost} of {all} books could not be restored. Everything else was.")
                 }));
-                engine.happened.extend(failed.map(Happened::Notice));
+                let unsure = synced
+                    .err()
+                    .map(|e| format!("Restored, but the disk did not confirm it: {e}"));
+                (engine.happened).extend(failed.into_iter().chain(unsure).map(Happened::Notice));
                 Unlocked::Open(engine)
             })
         }
@@ -5701,6 +5707,9 @@ impl Engine {
             false => core.save_with_books(&key, &app),
         }
         .map_err(|e| e.to_string())?;
+        if main.len() > shelf::MAX_MAIN {
+            return Err("no backup written: it would be too large to restore".into());
+        }
         // Codex 2026-12-21 #4: listed for the wipe before the file exists, so
         // no copy is ever out of its reach; a wipe erases only a file whose
         // id matches, so a listed path that never got written harms nothing.

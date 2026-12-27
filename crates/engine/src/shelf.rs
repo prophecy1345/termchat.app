@@ -457,6 +457,9 @@ impl Engine {
 
     /// Where a book parsed by `books::read` is written.
     pub fn begin_book(&mut self) -> Result<BookWriter, String> {
+        if !self.books_on {
+            return Err("Books is off".into());
+        }
         room(self.shelf()?, 0)?;
         let mut id = BookId::default();
         getrandom::fill(&mut id).map_err(cannot_keep)?;
@@ -602,6 +605,8 @@ fn save_index(dir: &Path, key: &FileKey, index: &Index) -> Result<(), String> {
 }
 
 pub(super) const NO_BACKUP: &str = "not a termchat.app backup";
+/// The most a backup's main part takes: it is read into memory, unlike books.
+pub(super) const MAX_MAIN: usize = 64 << 20;
 
 /// The main part of a backup, and the file, which goes on with the books.
 pub(super) fn read_main(backup: &Path) -> Result<(Vec<u8>, File), String> {
@@ -614,7 +619,12 @@ pub(super) fn read_main(backup: &Path) -> Result<(Vec<u8>, File), String> {
     };
     read(BACKUP_HEAD, &mut main)?;
     let end = backup_main(&main).map_err(|_| NO_BACKUP)?;
-    read(end.unwrap_or(usize::MAX), &mut main)?;
+    if end.is_none_or(|end| end <= MAX_MAIN) {
+        read(end.unwrap_or(MAX_MAIN + 1), &mut main)?;
+    }
+    if end.unwrap_or(main.len()) > MAX_MAIN {
+        return Err(format!("{NO_BACKUP}: too large"));
+    }
     Ok((main, file))
 }
 

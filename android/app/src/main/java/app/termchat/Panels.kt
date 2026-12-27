@@ -336,7 +336,9 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-            m.rememberBackup(uri, m.idAt(android.net.Uri.fromFile(tmp)))
+            // With its id, or a wipe would erase whatever stands there by then.
+            val id = m.idAt(android.net.Uri.fromFile(tmp)) ?: error("The backup could not be read. Nothing was saved there.")
+            m.rememberBackup(uri, id)
             context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
             // ADR-093: read back; a cloud may take a moment to show what it got.
             val written = tmp.inputStream().use(::sha256)

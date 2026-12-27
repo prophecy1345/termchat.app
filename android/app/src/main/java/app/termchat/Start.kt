@@ -188,7 +188,7 @@ fun Start(m: Model) {
                         if (a == null) {
                             m.wiped("")
                         } else {
-                            m.rememberBackup(uri, restoredId)
+                            restoredId?.let { m.rememberBackup(uri, it) }
                             m.opened(a)
                         }
                     }.onFailure { error = it.message ?: "$it" }

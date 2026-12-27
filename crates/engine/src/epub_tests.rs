@@ -187,9 +187,9 @@ fn a_protected_book_says_so_and_fonts_do_not_count() {
 
 #[test]
 fn a_bomb_is_counted_by_what_comes_out() {
-    let part = vec![b' '; 40 << 20];
-    let names: Vec<String> = (0..4).map(|n| format!("O E/{n}.png")).collect();
-    let body: String = (0..4).map(|n| format!("<img src=\"{n}.png\"/>")).collect();
+    let part = vec![b' '; 24 << 20];
+    let names: Vec<String> = (0..6).map(|n| format!("O E/{n}.png")).collect();
+    let body: String = (0..6).map(|n| format!("<img src=\"{n}.png\"/>")).collect();
     let item = "<item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/>";
     let package = package(item, "<spine><itemref idref=\"a\"/></spine>");
     let page = page(&body);
@@ -210,6 +210,55 @@ fn a_bomb_is_counted_by_what_comes_out() {
     let names: Vec<String> = (0..=MAX_FILES).map(|n| n.to_string()).collect();
     let many: Vec<(&str, &[u8])> = names.iter().map(|n| (&**n, &b""[..])).collect();
     assert_eq!(failed(&zip(&many)), TOO_LARGE);
+}
+
+/// Audit 2026-12-27: one file could take all 128 MiB, and be copied on.
+#[test]
+fn no_one_file_is_unpacked_past_the_limit() {
+    let item = "<item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/>";
+    let package = package(item, "<spine><itemref idref=\"a\"/></spine>");
+    let mut long = png();
+    long.resize(MAX_FILE + 1, 0);
+    let text = page("<p>x</p><img src=\"p.png\"/>");
+    let with = |picture: &[u8]| {
+        epub(
+            &package,
+            &[("O E/a.xhtml", text.as_bytes()), ("O E/p.png", picture)],
+        )
+    };
+    assert_eq!(parse(&with(&long)).unwrap().pictures, [None]);
+    long.pop();
+    assert_eq!(parse(&with(&long)).unwrap().pictures, [Some(long)]);
+    let blank = " ".repeat(MAX_FILE);
+    assert_eq!(failed(&small(&blank)), TOO_LARGE);
+
+    let stopped = super::super::read(&small("<p>x</p>"), &AtomicBool::new(true));
+    assert!(stopped.is_err());
+}
+
+/// Audit 2026-12-27: contents and encrypted files were added past the limit.
+#[test]
+fn every_list_of_a_package_has_a_limit() {
+    let walked = |xml: &str, root| {
+        let mut lists = Lists::default();
+        let cancel = AtomicBool::new(false);
+        walk(xml, &cancel, (root, In::Other), &mut lists).map(|_| ())
+    };
+    let new = |n| format!("<html><nav type=\"toc\">{}</nav></html>", "<a/>".repeat(n));
+    let old = |n| format!("<ncx><navMap>{}</navMap></ncx>", "<navLabel/>".repeat(n));
+    let locked = |n| {
+        let all: String = (0..n)
+            .map(|i| format!("<CipherReference URI=\"{i}\"/>"))
+            .collect();
+        format!("<encryption>{all}</encryption>")
+    };
+    assert_eq!(walked(&new(MAX_PIECES), "html"), Ok(()));
+    assert_eq!(walked(&new(MAX_PIECES + 1), "html"), Err(TOO_LARGE.into()));
+    assert_eq!(walked(&old(MAX_PIECES), "ncx"), Ok(()));
+    assert_eq!(walked(&old(MAX_PIECES + 1), "ncx"), Err(TOO_LARGE.into()));
+    assert_eq!(walked(&locked(MAX_FILES), "encryption"), Ok(()));
+    let over = walked(&locked(MAX_FILES + 1), "encryption");
+    assert_eq!(over, Err(TOO_LARGE.into()));
 }
 
 #[test]
