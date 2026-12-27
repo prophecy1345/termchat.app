@@ -57,6 +57,8 @@ pub struct BookInfo {
     contents: Piece,
 }
 
+pub const BOOK_SIZES: std::ops::RangeInclusive<u8> = 12..=32;
+
 /// The colours a book is read in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BookColours {
@@ -100,6 +102,9 @@ pub(super) struct Index {
     books: Vec<BookInfo>,
     #[serde(default)]
     colours: BookColours,
+    /// 0: not chosen.
+    #[serde(default)]
+    size: u8,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -412,6 +417,21 @@ impl Engine {
 
     pub fn book_colours(&self) -> BookColours {
         (self.shelf.as_ref()).map_or_else(Default::default, |index| index.colours)
+    }
+
+    /// The size of a book's text, in points.
+    pub fn book_size(&self) -> u8 {
+        match self.shelf.as_ref().map_or(0, |index| index.size) {
+            0 => 18,
+            size => size.clamp(*BOOK_SIZES.start(), *BOOK_SIZES.end()),
+        }
+    }
+
+    pub fn set_book_size(&mut self, size: u8) -> Result<(), String> {
+        self.change_shelf(|index| {
+            index.size = size;
+            Ok(())
+        })
     }
 
     pub fn set_book_colours(&mut self, colours: BookColours) -> Result<(), String> {

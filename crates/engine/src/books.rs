@@ -71,6 +71,28 @@ pub struct Chapter {
     pub paragraphs: Vec<Paragraph>,
 }
 
+impl Paragraph {
+    /// Whether space follows it.
+    pub fn spaced(&self) -> bool {
+        match self {
+            Self::Text { kind, spans } => *kind != Kind::Verse && !spans.is_empty(),
+            Self::Picture(_) => true,
+        }
+    }
+}
+
+impl Chapter {
+    /// The first words from paragraph `n` on, or the title: a bookmark's name.
+    pub fn words(&self, n: usize) -> String {
+        let texts = self.paragraphs.iter().skip(n).map(|p| match p {
+            Paragraph::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
+            Paragraph::Picture(_) => String::new(),
+        });
+        (texts.into_iter().find(|t: &String| !t.trim().is_empty()))
+            .unwrap_or_else(|| self.title.clone())
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Book {
     pub title: String,

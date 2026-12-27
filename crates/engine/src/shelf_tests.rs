@@ -633,9 +633,12 @@ async fn colours_are_kept_and_the_size_is_told() {
     assert_eq!(e.books_size(), Ok(0));
     let id = add(&mut e, &book(9), &[]);
     e.set_book_colours(BookColours::Sepia).unwrap();
+    assert_eq!(e.book_size(), 18);
+    e.set_book_size(24).unwrap();
     again(&mut e);
     assert_eq!(e.books().unwrap().len(), 1);
     assert_eq!(e.book_colours(), BookColours::Sepia);
+    assert_eq!(e.book_size(), 24);
     let on_disk = std::fs::metadata(book_file(&e, &id)).unwrap().len();
     assert_eq!(e.books_size(), Ok(on_disk));
     std::fs::remove_dir_all(&dir).unwrap();

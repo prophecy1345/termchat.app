@@ -292,6 +292,10 @@ pub struct Chat {
     pub(crate) dialog: Option<Dialog>,
     /// ADR-046 amendment 1: which notes Notes shows.
     note_filter: NoteFilter,
+    /// ADR-102: the Books section, when it is open instead of a chat.
+    pub(crate) books: Option<crate::books::Books>,
+    /// A book on its way to the shelf.
+    pub(crate) adding: Option<termchat_engine::engine::AddingBook>,
     /// ADR-044: the received image open over the chat.
     pub(crate) viewer: Option<crate::viewer::Viewer>,
     /// What SEND does with the text (ADR-025).
@@ -375,6 +379,8 @@ enum Act {
     Star(usize),
     /// ADR-044: open a received image.
     View(usize),
+    /// ADR-102: add a received document to Books.
+    Book(usize),
     /// ADR-099: a received voice message.
     Voice(usize, Press),
     Forward(usize),
@@ -426,6 +432,8 @@ impl Chat {
             status: String::new(),
             dialog: None,
             note_filter: NoteFilter::All,
+            books: None,
+            adding: None,
             viewer: None,
             compose: Compose::New,
             thread: None,
@@ -492,6 +500,7 @@ impl Chat {
         if let Some(i) = self.engine.open.and_then(|k| self.engine.index(&k)) {
             self.engine.data.contacts[i].unread = 0;
         }
+        self.finish_book();
         self.call_step(focused, sound);
         self.toasts.retain(|t| t.until > Instant::now());
         // A note is news, not a state: it goes after a while, as on Android.
@@ -781,13 +790,22 @@ impl Chat {
     }
 
     pub(crate) fn select(&mut self, key: Key) {
+        self.close_books();
         self.stash_draft();
         self.open = Some(key);
         self.group = None;
         self.switched();
     }
 
+    /// Nothing is open, so nothing counts as read.
+    pub(crate) fn leave_chat(&mut self) {
+        self.stash_draft();
+        (self.open, self.group) = (None, None);
+        self.switched();
+    }
+
     pub(crate) fn select_group(&mut self, g: usize) {
+        self.close_books();
         self.stash_draft();
         let id = self.engine.data.groups.get(g).map(|g| g.id);
         if id != self.group {
@@ -892,6 +910,7 @@ impl Chat {
 
     /// Saves the state with the draft being typed: on lock and on quit.
     pub(crate) fn persist(&mut self) {
+        self.save_place();
         self.stash_draft();
         self.engine.persist();
     }
@@ -1070,6 +1089,13 @@ impl Chat {
                 if let Some(i) = notes {
                     if let Some(k) = self.row(ui, p, i) {
                         picked = Some(k);
+                    }
+                    ui.add_space(10.0);
+                }
+                if self.engine.books_on {
+                    if self.books_row(ui, p) {
+                        self.close_books();
+                        self.open_books();
                     }
                     ui.add_space(10.0);
                 }
@@ -1632,6 +1658,9 @@ impl Chat {
     }
 
     fn chat(&mut self, ui: &mut egui::Ui, p: &Pal, show_formatting: bool) {
+        if self.books.is_some() {
+            return self.books_pane(ui, p);
+        }
         if let Some(g) = self.open_group() {
             return self.group_chat(ui, p, g, show_formatting);
         }
@@ -1943,6 +1972,20 @@ impl Chat {
                         self.viewer = Some(crate::viewer::Viewer::open(id, name, bytes));
                     }
                     Err(e) => self.status = e,
+                }
+            }
+            Act::Book(n) => {
+                if let Open::Chat(i) = at {
+                    let read = self.engine.document_read(i, n);
+                    let started = read.ok_or("no book here".into()).and_then(|(_, mut read)| {
+                        self.start_book(move || {
+                            read.read().ok_or("cannot read the document".into())
+                        })
+                    });
+                    self.status = match started {
+                        Ok(()) => "adding the book: it will be in Books, on the left".into(),
+                        Err(e) => e,
+                    };
                 }
             }
             Act::Voice(n, press) => self.play_message(at, n, press),
@@ -3952,6 +3995,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                     if image && ui.link(RichText::new("View").color(p.accent)).clicked() {
                         act = Some(Act::View(n));
+                    }
+                    // ADR-102: read only on this click.
+                    if v.ssh.is_some_and(|(e, i)| e.books_on && e.has_book(i, n))
+                        && ui
+                            .link(RichText::new("Add to Books").color(p.accent))
+                            .clicked()
+                    {
+                        act = Some(Act::Book(n));
                     }
                     if unsaved && ui.link(RichText::new("Save").color(p.accent)).clicked() {
                         act = Some(Act::Save(n));

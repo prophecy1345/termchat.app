@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod badge;
+mod books;
 mod chat;
 mod dialog;
 mod logo;
@@ -287,7 +288,11 @@ impl eframe::App for App {
                 Screen::Setup(form) => match first_run(ui, pal, form, path) {
                     Some(FirstRun::New(engine, false)) => self.screen = open(engine),
                     Some(FirstRun::New(engine, true)) => self.screen = open_to_link(engine),
-                    Some(FirstRun::Restored(engine)) => self.screen = open(engine),
+                    Some(FirstRun::Restored(engine)) => {
+                        // A backup with books turned it on.
+                        self.settings.books = engine.books_on;
+                        self.screen = open(engine);
+                    }
                     Some(FirstRun::Wiped) => wiped = true,
                     None => {}
                 },

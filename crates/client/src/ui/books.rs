@@ -7,7 +7,7 @@ use ratatui::text::Text;
 use ratatui::widgets;
 
 use super::*;
-use crate::app::books::{List, Reading, spaced};
+use crate::app::books::{List, Reading};
 
 pub(super) fn list(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, at: usize) {
     let books = m.engine.books_here();
@@ -98,7 +98,7 @@ fn paragraph(p: &Paragraph) -> Text<'_> {
         }
     };
     let mut lines = vec![line];
-    lines.extend(spaced(p).then(Line::default));
+    lines.extend(p.spaced().then(Line::default));
     Text::from(lines)
 }
 

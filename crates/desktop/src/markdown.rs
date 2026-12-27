@@ -13,7 +13,7 @@ use crate::{chat::Pal, sprites};
 
 const BOLD_FONT: &str = "Hack Bold";
 
-fn bold_family() -> egui::FontFamily {
+pub(crate) fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name(BOLD_FONT.into())
 }
 

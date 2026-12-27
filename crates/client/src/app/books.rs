@@ -1,6 +1,6 @@
 //! ADR-102: the Books section: the list, adding a book, and reading one.
 
-use termchat_engine::books::{Chapter, Kind as Line, Paragraph};
+use termchat_engine::books::Chapter;
 use termchat_engine::engine::{AddingBook, BookId, BookInfo, BookReader, Place};
 
 use super::*;
@@ -107,7 +107,7 @@ impl Reading {
         let n = page.paragraph();
         let only_its_gap = page.starts.get(n + 1) == Some(&(page.top + 1))
             && n + 1 < self.chapter.paragraphs.len()
-            && self.chapter.paragraphs.get(n).is_some_and(spaced);
+            && self.chapter.paragraphs.get(n).is_some_and(|p| p.spaced());
         n + usize::from(only_its_gap)
     }
 
@@ -125,26 +125,6 @@ impl Reading {
         }
         self.page = Page::at(to.paragraph);
         Ok(())
-    }
-
-    /// The first words of the page, or the chapter's name.
-    fn words(&self) -> String {
-        let texts = self.chapter.paragraphs.iter().skip(self.first());
-        texts
-            .map(|p| match p {
-                Paragraph::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
-                Paragraph::Picture(_) => String::new(),
-            })
-            .find(|t: &String| !t.trim().is_empty())
-            .unwrap_or_else(|| self.chapter.title.clone())
-    }
-}
-
-/// Whether an empty row follows this paragraph.
-pub fn spaced(p: &Paragraph) -> bool {
-    match p {
-        Paragraph::Text { kind, spans } => *kind != Line::Verse && !spans.is_empty(),
-        Paragraph::Picture(_) => true,
     }
 }
 
@@ -265,7 +245,7 @@ impl Main {
             KeyCode::Char('t') => r.list = Some((List::Contents, r.at as usize)),
             KeyCode::Char('m') => r.list = Some((List::Bookmarks, 0)),
             KeyCode::Char('b') => {
-                match (self.engine).switch_bookmark(&r.id, r.place(), &r.words()) {
+                match (self.engine).switch_bookmark(&r.id, r.place(), &r.chapter.words(r.first())) {
                     Ok(true) => self.status = "bookmark added".into(),
                     Ok(false) => self.status = "bookmark removed".into(),
                     Err(e) => self.status = e,

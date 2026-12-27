@@ -45,6 +45,12 @@ pub enum Dialog {
     Carry,
     /// ADR-098: what turning calls on means.
     Calls,
+    /// ADR-102: Books goes off and there are some: erase or keep?
+    BooksOff,
+    RemoveBook {
+        id: termchat_engine::engine::BookId,
+        title: String,
+    },
     /// ADR-099: what recording means, before it is on.
     VoiceMessages,
     /// ADR-097: what waits for the open contact, into a file.
@@ -3364,6 +3370,25 @@ impl Chat {
                                 false => "They ring here if your main device has calls on too.",
                             },
                         );
+                        // ADR-102.
+                        let mut books = s.books;
+                        if ui.checkbox(&mut books, "Books").changed() {
+                            // A damaged list may hide some.
+                            let empty = self.engine.books().is_ok_and(|b| b.is_empty());
+                            if books || empty {
+                                s.books = books;
+                                self.engine.books_on = books;
+                                self.close_books();
+                                self.adding = None;
+                            } else {
+                                next = Some(Dialog::BooksOff);
+                            }
+                        }
+                        hint(
+                            ui,
+                            p,
+                            "Read FB2 and EPUB here. Kept encrypted on this device.",
+                        );
                         // ADR-099.
                         let mut voice = s.voice_messages;
                         if ui.checkbox(&mut voice, "Record voice messages").changed() {
@@ -4038,6 +4063,49 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::BooksOff => {
+                ui.heading("Turn off Books");
+                ui.label(
+                    "Erase your books, or keep them for when you turn Books on again? Kept books \
+                     stay encrypted on this device and in new backups.",
+                );
+                ui.add_space(10.0);
+                let mut erase = None;
+                let mut stay = true;
+                actions(ui, |ui| {
+                    let size = egui::vec2(110.0, 32.0);
+                    if crate::synth::button(ui, p, "Keep", size).clicked() {
+                        erase = Some(false);
+                    }
+                    let button = egui::Button::new("Erase books").min_size(size);
+                    if ui.add(button).raised().clicked() {
+                        erase = Some(true);
+                    }
+                    let button = egui::Button::new("Cancel").min_size(size);
+                    stay = !ui.add(button).raised().clicked();
+                });
+                let Some(erase) = erase else {
+                    return stay;
+                };
+                match self.books_off(erase) {
+                    Ok(()) => s.books = false,
+                    Err(e) => self.dialog = Some(Dialog::Notice(e)),
+                }
+                false
+            }
+            Dialog::RemoveBook { id, title } => {
+                ui.heading("Remove this book?");
+                ui.label(title.as_str());
+                ui.label("Its text, place and bookmarks are erased from this device.");
+                let (go, stay) = buttons(ui, p, "Remove");
+                if go {
+                    if let Err(e) = self.engine.remove_book(id) {
+                        self.status = e;
+                    }
+                    return false;
+                }
+                stay
+            }
             Dialog::CarrySave { error } => {
                 let Some(i) = open else {
                     return false;
@@ -4182,6 +4250,10 @@ impl Chat {
                         )
                         .color(p.warn),
                     );
+                }
+                if let Ok(bytes @ 1..) = self.engine.books_size() {
+                    let mib = bytes.div_ceil(1 << 20);
+                    ui.label(format!("With your books the file takes about {mib} MiB."));
                 }
                 egui::Grid::new("backup").num_columns(2).show(ui, |ui| {
                     ui.label("Save to");

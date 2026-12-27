@@ -100,8 +100,8 @@ pub use group::GroupScriptError;
 pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
 pub use shelf::{
-    AddingBook, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader, BookWriter,
-    Bookmark, Place, WrittenBackup, WrittenBook,
+    AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
+    BookWriter, Bookmark, Place, WrittenBackup, WrittenBook,
 };
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
