@@ -18,6 +18,11 @@
 //! AAD. The same seal sits in the device-bound wrapper next to the slots, so
 //! a body opens only with the wrapper written for it. A new seal comes with a
 //! new platform key, and a copy of the files from before opens nothing.
+//!
+//! Version 4 (ADR-102) is a backup with books, never a state:
+//! `header | len u32 | nonce | body | book records`, where `len` counts the
+//! nonce and the body, and `header | len` is the body's AAD. The body lists
+//! the books, so a cut or damaged record costs a book, not the identity.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -29,6 +34,7 @@ use crate::Error;
 const FORMAT_V1: u16 = 1;
 const FORMAT_V2: u16 = 2;
 const FORMAT_V3: u16 = 3;
+const FORMAT_BOOKS: u16 = 4;
 /// ADR-088: random bytes binding a version-3 body to its device file.
 pub const SEAL: usize = 16;
 const SALT: usize = 16;
@@ -37,6 +43,8 @@ const WRAPPED: usize = 32 + 16;
 const SLOT: usize = SALT + NONCE + WRAPPED;
 const HEADER: usize = 2 + 4 * 3 + 2 * SLOT;
 const SLOTS_AT: usize = HEADER - 2 * SLOT;
+/// As much of a backup as tells its id and where its main part ends.
+pub const BACKUP_HEAD: usize = HEADER + 4;
 /// ADR-070: the plaintext carried by the device-bound wrapper.
 pub const DEVICE_SLOTS: usize = 2 * SLOT;
 /// ADR-070: platform AES-GCM output in the side file: iv, ciphertext and tag.
@@ -222,17 +230,33 @@ pub fn written_with(key: &FileKey, file: &[u8]) -> bool {
 
 /// Whole file bytes: header, fresh nonce, body encrypted with the header as AAD.
 pub fn seal(key: &FileKey, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    seal_body(key, &key.header, plaintext)
+}
+
+/// ADR-102: the main part of a backup with books; their records follow it.
+pub fn seal_with_books(key: &FileKey, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    let len = u32::try_from(NONCE + plaintext.len() + 16).map_err(|_| Error::CorruptState)?;
+    if key_version(key) != FORMAT_V1 {
+        return Err(Error::CorruptState);
+    }
+    let mut header = key.header.clone();
+    header[..2].copy_from_slice(&FORMAT_BOOKS.to_le_bytes());
+    header.extend_from_slice(&len.to_le_bytes());
+    seal_body(key, &header, plaintext)
+}
+
+fn seal_body(key: &FileKey, header: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     let nonce = random::<NONCE>()?;
     let body = aead(key.dek.as_slice())?
         .encrypt(
             &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
-                aad: &key.header,
+                aad: header,
             },
         )
         .map_err(|_| Error::CorruptState)?;
-    Ok([key.header.as_slice(), &nonce, &body].concat())
+    Ok([header, &nonce, &body].concat())
 }
 
 /// ADR-043: bytes a spool record adds to what it holds.
@@ -343,6 +367,11 @@ pub fn device_plaintext(key: &FileKey) -> Zeroizing<Vec<u8>> {
 /// opens; no password needed, so a picked file can be checked before use.
 pub fn params(file: &[u8]) -> Result<KdfParams, Error> {
     state_version(file)?;
+    header_params(file)
+}
+
+/// `file` holds a whole header.
+fn header_params(file: &[u8]) -> Result<KdfParams, Error> {
     let le = |i: usize| u32::from_le_bytes(arr(&file[i..i + 4]));
     let params = KdfParams {
         m_kib: le(2),
@@ -361,10 +390,25 @@ pub fn params(file: &[u8]) -> Result<KdfParams, Error> {
 /// Parameters of a portable backup. Version 2 is local device-bound state and
 /// is never accepted as a backup (ADR-070).
 pub fn backup_params(file: &[u8]) -> Result<KdfParams, Error> {
-    if state_version(file)? != FORMAT_V1 {
-        return Err(Error::CorruptState);
+    match backup_main(file)? {
+        None => params(file),
+        Some(_) => header_params(file),
     }
-    params(file)
+}
+
+/// Where the main part of a backup ends and its books begin (ADR-102), from
+/// its first `BACKUP_HEAD` bytes; `None`: no books, all of it is the main part.
+pub fn backup_main(head: &[u8]) -> Result<Option<usize>, Error> {
+    let head = head.get(..BACKUP_HEAD).ok_or(Error::CorruptState)?;
+    match u16::from_le_bytes(arr(&head[..2])) {
+        FORMAT_V1 => Ok(None),
+        FORMAT_BOOKS => {
+            let len = u32::from_le_bytes(arr(&head[HEADER..])) as usize;
+            let end = BACKUP_HEAD.checked_add(len).ok_or(Error::CorruptState)?;
+            Ok(Some(end))
+        }
+        _ => Err(Error::CorruptState),
+    }
 }
 
 /// ADR-070: validate the fixed-size side file and return its platform payload
@@ -407,13 +451,14 @@ pub fn slots(key: &FileKey) -> &[u8] {
 fn open_with_slots(
     password: &[u8],
     file: &[u8],
+    header: usize,
     slots: &[u8],
 ) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
-    if slots.len() != DEVICE_SLOTS {
+    if slots.len() != DEVICE_SLOTS || file.len() < header + NONCE + 16 {
         return Err(Error::CorruptState);
     }
-    let params = params(file)?;
-    let (header, rest) = file.split_at(header_len(state_version(file)?));
+    let params = header_params(file)?;
+    let (header, rest) = file.split_at(header);
     let (nonce, body) = rest.split_at(NONCE);
 
     // Derive for both slots and decrypt the body exactly once on every path
@@ -466,7 +511,21 @@ pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>
     if state_version(file)? != FORMAT_V1 {
         return Err(Error::CorruptState);
     }
-    open_with_slots(password, file, &file[SLOTS_AT..HEADER])
+    open_with_slots(password, file, HEADER, &file[SLOTS_AT..HEADER])
+}
+
+/// Opens a backup, with books or without; `file` may end with its main part.
+/// The key comes back as a version-1 one.
+pub fn open_backup(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+    let Some(end) = backup_main(file)? else {
+        return open(password, file);
+    };
+    // Cut short, it does not open, but the duress password still counts.
+    let main = file.get(..end).unwrap_or(file);
+    let (mut key, plain) = open_with_slots(password, main, BACKUP_HEAD, &main[SLOTS_AT..HEADER])?;
+    key.header.truncate(HEADER);
+    key.header[..2].copy_from_slice(&FORMAT_V1.to_le_bytes());
+    Ok((key, plain))
 }
 
 /// Open version-2 or version-3 device-bound state with what the platform
@@ -479,7 +538,12 @@ pub fn open_device(
     if !device_fits(file, plain) {
         return Err(Error::CorruptState);
     }
-    open_with_slots(password, file, &plain[..DEVICE_SLOTS])
+    open_with_slots(
+        password,
+        file,
+        header_len(state_version(file)?),
+        &plain[..DEVICE_SLOTS],
+    )
 }
 
 /// Decrypt a state body with an already unlocked key. Used for migration;

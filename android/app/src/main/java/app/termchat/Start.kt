@@ -166,7 +166,7 @@ fun Start(m: Model) {
                         val input = context.contentResolver.openInputStream(uri)
                             ?: throw IOException("cannot read backup")
                         // Streamed with a cap: a large stray file must not fill memory
-                        // (audit 2026-12-07, finding 10). Backups hold no conversations.
+                        // (audit 2026-12-07, finding 10).
                         input.use { i -> tmp.outputStream().use { o -> copyCapped(i, o, MAX_BACKUP, "termchat.app backup") } }
                         val opened = m.idAt(Uri.fromFile(tmp))
                         restoredId = opened
@@ -219,8 +219,8 @@ fun Start(m: Model) {
     }
 }
 
-/** A backup holds keys and contacts, never conversations: far below this. */
-private const val MAX_BACKUP = 64L shl 20
+/** ADR-102: up to 256 MiB of books; keys and contacts are far below the rest. */
+private const val MAX_BACKUP = 320L shl 20
 
 internal fun copyCapped(input: java.io.InputStream, output: java.io.OutputStream, cap: Long, what: String) {
     val buf = ByteArray(1 shl 16)

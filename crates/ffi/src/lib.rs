@@ -4049,14 +4049,12 @@ impl Account {
     /// (Codex review 2026-12-05, 8).
     pub fn backup(&self, path: String, password: String, duress: Option<String>) -> Result<()> {
         let (password, duress) = (Zeroizing::new(password), duress.map(Zeroizing::new));
-        let mut e = self.lock();
-        let written = e.backup_staged(
-            Path::new(&path),
-            &password,
-            duress.as_deref().map(String::as_str),
-        );
-        e.persist();
-        Ok(written?)
+        let duress = duress.as_deref().map(String::as_str);
+        let begun = (self.lock()).begin_backup(Path::new(&path), &password, duress)?;
+        // Not under the lock: with books it takes seconds, and the interface
+        // thread waits for the lock.
+        let written = begun.write()?;
+        Ok(self.lock().finish_backup(written)?)
     }
 
     /// The copy of `backup` reached the place the user picked.

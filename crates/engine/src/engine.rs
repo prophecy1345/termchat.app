@@ -99,7 +99,10 @@ use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
-pub use shelf::{BookId, BookInfo, BookReader, BookWriter, Bookmark, Place, WrittenBook};
+pub use shelf::{
+    BackupWriter, BookId, BookInfo, BookReader, BookWriter, Bookmark, Place, WrittenBackup,
+    WrittenBook,
+};
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 
@@ -963,12 +966,11 @@ pub fn restore_with_device(
     password: &[u8],
     device: Option<Arc<dyn DeviceWrapper>>,
 ) -> Result<Unlocked, String> {
-    let bytes = std::fs::read(backup).map_err(|e| format!("cannot read backup: {e}"))?;
     // Audit 2026-11-25, finding 8: a wrong file would leave a state that never opens.
     // ADR-070: version 2 is local device-bound state, never a portable backup.
-    termchat_core::store::backup_params(&bytes)
-        .map_err(|_| "not a termchat.app backup".to_string())?;
-    match Client::load(password, &bytes) {
+    let (bytes, mut books_file) = shelf::read_main(backup)?;
+    termchat_core::store::backup_params(&bytes).map_err(|_| shelf::NO_BACKUP)?;
+    match Client::load_backup(password, &bytes) {
         Err(CoreError::Duress) => {
             wipe_state(state, device.as_ref());
             data::shred_backup(backup, &bytes);
@@ -985,21 +987,31 @@ pub fn restore_with_device(
             // or told to the relay again.
             data.forget_push();
             data.reset_after_restore(&mut core)?;
+            let books = std::mem::take(&mut data.books);
             let app = data.to_json(&[]).map_err(|e| e.to_string())?;
             // ADR-070 amendment 1: the state gets its own DEK, so the backup
             // and its password do not open what is written after the restore.
             // The duress slot carries over. A backup holds no documents, so
             // no older key is needed.
-            let mut key = store::fresh_dek(&key, password).map_err(|e| e.to_string())?;
+            let copy_key = key;
+            let mut key = store::fresh_dek(&copy_key, password).map_err(|e| e.to_string())?;
             store::forget_previous(&mut key);
             let file = core.save(&key, &app).map_err(|e| e.to_string())?;
             // ADR-003: the copy brought onto this device is erased with it.
             // Registered first: a failure here must leave the state as it was
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
-            data::write_atomic(state, &file).map_err(|e| e.to_string())?;
-            // ADR-102: books of a state that was here are sealed under its key.
-            let _ = data::erase_books(state);
+            // ADR-102: a folder of their own until the state is in place.
+            let all = books.len();
+            let lost = shelf::restore_books(state, &mut books_file, (&copy_key, &key), books);
+            if let Err(e) = data::write_atomic(state, &file) {
+                let _ = data::erase_dir(&data::new_books_dir(state));
+                return Err(e.to_string());
+            }
+            if lost == all {
+                // Books of a state that was here are sealed under its key.
+                let _ = data::erase_books(state);
+            }
             // ADR-070: a restore over lost device-bound state starts with a
             // fresh platform key. Only after the write: a key that was only
             // unavailable for a moment must still open the old file if the
@@ -1016,7 +1028,15 @@ pub fn restore_with_device(
                 Some(password),
                 true,
             )
-            .map(Unlocked::Open)
+            .map(|mut engine| {
+                // Takes the new folder, over the books of a state before.
+                let failed = engine.books().err();
+                let failed = failed.or((lost > 0).then(|| {
+                    format!("{lost} of {all} books could not be restored. Everything else was.")
+                }));
+                engine.happened.extend(failed.map(Happened::Notice));
+                Unlocked::Open(engine)
+            })
         }
     }
 }
@@ -2125,7 +2145,8 @@ impl Engine {
         let saved = match resealed {
             true => Ok(Ok(())),
             false => self.sealed(&self.key).and_then(|bytes| {
-                data::write_landed(&self.path, &bytes).map_err(|e| e.to_string())
+                data::write_landed(&self.path, |f| std::io::Write::write_all(f, &bytes))
+                    .map_err(|e| e.to_string())
             }),
         };
         self.save_failed = !matches!(saved, Ok(Ok(())));
@@ -5589,28 +5610,30 @@ impl Engine {
         password: &str,
         duress: Option<&str>,
     ) -> Result<(), String> {
-        self.backup_inner(to, password, duress, true)
+        // shortcut: writes the books on the interface thread, up to 256 MiB,
+        // about a second on a computer; split as Android does if it is felt.
+        let written = self.begin_backup(to, password, duress)?.write()?;
+        self.finish_backup(written)?;
+        self.data.backed_up = true;
+        self.data.changed_since_backup = false;
+        self.persist();
+        Ok(())
     }
 
-    /// Android writes a temporary file first; it becomes the user's backup
-    /// only after the shell copies it to the chosen document. Such a file is
-    /// registered for wipe but must not yet make ADR-070 migration eligible.
-    pub fn backup_staged(
+    /// The first of three steps, so that books are written away from the
+    /// engine: then `BackupWriter::write` and `finish_backup`. Android writes
+    /// a temporary file; it becomes the user's backup only after the shell
+    /// copies it to the chosen document. Such a file is registered for wipe
+    /// but must not yet make ADR-070 migration eligible.
+    pub fn begin_backup(
         &mut self,
         to: &Path,
         password: &str,
         duress: Option<&str>,
-    ) -> Result<(), String> {
-        self.backup_inner(to, password, duress, false)
-    }
-
-    fn backup_inner(
-        &mut self,
-        to: &Path,
-        password: &str,
-        duress: Option<&str>,
-        count_now: bool,
-    ) -> Result<(), String> {
+    ) -> Result<BackupWriter, String> {
+        if self.gone {
+            return Err("this account is closing".into());
+        }
         if !self.is_primary() {
             return Err(
                 "back up on your main device; a lost linked device is simply linked again".into(),
@@ -5643,28 +5666,33 @@ impl Engine {
         let mut copy = self.data.clone();
         copy.backed_up = true;
         copy.strip_conversations();
+        // A damaged list must not cost the identity its backup.
+        let (books, note) = match self.books() {
+            Ok(books) => (books.to_vec(), None),
+            Err(e) => (
+                Vec::new(),
+                Some(format!("Your books are not in this backup: {e}")),
+            ),
+        };
+        copy.books.clone_from(&books);
         let states = (1..self.cores.len())
             .map(|s| self.core_at(s).without_sessions().export())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         let app = copy.to_json(&states).map_err(|e| e.to_string())?;
-        let bytes = self
-            .core()
-            .without_sessions()
-            .save(&key, &app)
-            .map_err(|e| e.to_string())?;
+        let core = self.core().without_sessions();
+        // Without books the version older apps open, too.
+        let main = match books.is_empty() {
+            true => core.save(&key, &app),
+            false => core.save_with_books(&key, &app),
+        }
+        .map_err(|e| e.to_string())?;
         // Codex 2026-12-21 #4: listed for the wipe before the file exists, so
         // no copy is ever out of its reach; a wipe erases only a file whose
         // id matches, so a listed path that never got written harms nothing.
-        data::remember_backup(&self.path, to, &bytes)
+        data::remember_backup(&self.path, to, &main)
             .map_err(|e| format!("no backup written: a wipe could not find it ({e})"))?;
-        data::write_atomic(to, &bytes).map_err(|e| e.to_string())?;
-        if count_now {
-            self.data.backed_up = true;
-            self.data.changed_since_backup = false;
-            self.persist();
-        }
-        Ok(())
+        Ok(BackupWriter::new(self, to, key, main, books, note))
     }
 
     fn check_current(&self, current: &str) -> Result<(), String> {

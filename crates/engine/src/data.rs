@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// A group's reactions by message id: (member, reaction) each.
 pub type Reactions = HashMap<u64, Vec<(Ed25519Key, u8)>>;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
-use termchat_core::store::file_id;
+use termchat_core::store::{BACKUP_HEAD, file_id};
 use termchat_proto::{
     self as proto, AdminGrant, AdminList, Body, DeviceList, Ed25519Key, EventUpdate, GroupId,
     Identity, InviteCode, ModeratorList, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster,
@@ -254,6 +254,9 @@ pub struct Addr {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
+    /// ADR-102: only in a backup, whose records these are, in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) books: Vec<crate::engine::BookInfo>,
     /// ADR-030 amendment 1: per relay, when a link to it was last up.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub synced_at: BTreeMap<String, u64>,
@@ -3314,13 +3317,16 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Temp file, fsync, rename: a crash leaves either the old or the new state.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_landed(path, bytes)?
+    write_landed(path, |f| f.write_all(bytes))?
 }
 
 /// As [`write_atomic`], telling the two failures apart (audit 2026-12-24,
 /// finding 1). Outer error: `path` is as it was. Inner: the new bytes are in
 /// place, but may not outlive a power cut.
-pub(crate) fn write_landed(path: &Path, bytes: &[u8]) -> io::Result<io::Result<()>> {
+pub(crate) fn write_landed(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<io::Result<()>> {
     // A backup may go to a folder others can write to: the temp file is new
     // and ours (`create_new`, so a planted link is never written through),
     // and nothing else there is touched (audit 2026-11-30 G1).
@@ -3336,8 +3342,7 @@ pub(crate) fn write_landed(path: &Path, bytes: &[u8]) -> io::Result<io::Result<(
             opened => break (tmp, opened?),
         }
     };
-    let written = file
-        .write_all(bytes)
+    let written = write(&mut file)
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&tmp, path));
     if let Err(e) = written {
@@ -3958,9 +3963,20 @@ pub fn books_dir(state: &Path) -> PathBuf {
     state.with_file_name(name)
 }
 
+/// ADR-102: a restore's books, until the state they belong to is in place.
+pub(crate) fn new_books_dir(state: &Path) -> PathBuf {
+    let mut name = books_dir(state).into_os_string();
+    name.push(".new");
+    name.into()
+}
+
 pub(crate) fn erase_books(state: &Path) -> io::Result<()> {
-    sweep(&books_dir(state), &BTreeSet::new());
-    remove_all(&books_dir(state))
+    erase_dir(&new_books_dir(state)).and(erase_dir(&books_dir(state)))
+}
+
+pub(crate) fn erase_dir(dir: &Path) -> io::Result<()> {
+    sweep(dir, &BTreeSet::new());
+    remove_all(dir)
 }
 
 /// Deletes spool files no message holds bytes in any more; best effort.
@@ -4060,11 +4076,19 @@ fn backup_line(line: &str) -> Option<(&str, PathBuf)> {
     Some((id, p.into()))
 }
 
+/// The id of the backup at `p`, from its first bytes: with books it is large.
+fn id_at(p: &Path) -> io::Result<Option<[u8; 16]>> {
+    let mut head = Vec::new();
+    let file = fs::File::open(p)?;
+    file.take(BACKUP_HEAD as u64).read_to_end(&mut head)?;
+    Ok(file_id(&head))
+}
+
 /// Whether backup `id` is still at `p`; `false`: gone, or another file is
 /// there: a planted line must not name anything else.
 fn backup_there(id: &str, p: &Path) -> io::Result<bool> {
-    match fs::read(p) {
-        Ok(b) => Ok(file_id(&b).is_some_and(|there| B64.encode(there) == id)),
+    match id_at(p) {
+        Ok(there) => Ok(there.is_some_and(|there| B64.encode(there) == id)),
         Err(e)
             if matches!(
                 e.kind(),
@@ -4116,6 +4140,7 @@ pub(crate) fn reserved(state: &Path, file: &Path) -> bool {
         state.with_file_name("lock"),
         spool_dir(state),
         books_dir(state),
+        new_books_dir(state),
         tor_dir(state),
     ];
     // Any case: "Settings.json" is the same file on macOS and Windows.
@@ -4131,19 +4156,24 @@ pub(crate) fn reserved(state: &Path, file: &Path) -> bool {
     let home = dir(state);
     own.iter().any(|o| same_file(o, file))
         || same_file(&home, &dir(file)) && named(file)
-        || [spool_dir(state), books_dir(state), tor_dir(state)]
-            .iter()
-            .any(|d| {
-                let inside = d.canonicalize().ok();
-                inside.is_some_and(|d| dir(file).canonicalize().is_ok_and(|f| f.starts_with(d)))
-            })
+        || [
+            spool_dir(state),
+            books_dir(state),
+            new_books_dir(state),
+            tor_dir(state),
+        ]
+        .iter()
+        .any(|d| {
+            let inside = d.canonicalize().ok();
+            inside.is_some_and(|d| dir(file).canonicalize().is_ok_and(|f| f.starts_with(d)))
+        })
 }
 
 /// The file chosen for restore is erased only when a fresh read still has the
 /// salt of the file the duress password opened (ADR-003, amendment 1).
 pub(crate) fn shred_backup(backup: &Path, opened: &[u8]) {
     if let Some(id) = file_id(opened)
-        && fs::read(backup).ok().and_then(|b| file_id(&b)) == Some(id)
+        && id_at(backup).ok().flatten() == Some(id)
     {
         let _ = shred(backup);
     }

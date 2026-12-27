@@ -304,3 +304,246 @@ async fn a_picture_loses_everything_but_its_pixels() {
     assert!(r.picture(1).unwrap().is_none(), "a broken one is left out");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+const COPY: &str = "other mellow canyon pebble drift";
+
+fn restored(state: &Path, copy: &Path) -> Box<Engine> {
+    match restore(state, copy, COPY.as_bytes()) {
+        Ok(Unlocked::Open(e)) => e,
+        Ok(Unlocked::Wiped) => panic!("wiped"),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn notes(e: &Engine) -> String {
+    let all = e.happened.iter().filter_map(|h| match h {
+        Happened::Notice(n) => Some(n.as_str()),
+        _ => None,
+    });
+    all.collect::<Vec<_>>().join("\n")
+}
+
+/// Where the books of a backup begin.
+fn main_end(copy: &[u8]) -> usize {
+    backup_main(copy).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_backup_brings_the_books_back() {
+    let (mut e, dir) = offline("shelf-backup");
+    let copy = dir.join("copy");
+    e.backup(&copy, COPY, None).unwrap();
+    let without = std::fs::read(&copy).unwrap();
+    assert_eq!(without[..2], [1, 0], "older apps open it");
+
+    let picture = vec![7; PART + 5];
+    let a = add(&mut e, &book(9), &[Some(&picture), None]);
+    let b = add(&mut e, &book(1), &[]);
+    let place = Place {
+        chapter: 3,
+        paragraph: 1,
+    };
+    e.set_place(&a, place).unwrap();
+    e.switch_bookmark(&a, place, "here").unwrap();
+    e.backup(&copy, COPY, None).unwrap();
+    assert_eq!(notes(&e), "");
+    let with = std::fs::read(&copy).unwrap();
+    assert_eq!(with[..2], [4, 0]);
+    let records: u32 = e.books().unwrap().iter().map(|b| b.records).sum();
+    assert_eq!(with.len(), main_end(&with) + records as usize * RECORD);
+    // It is a backup, not a state, and an app from before says so.
+    assert!(Client::load(COPY.as_bytes(), &with).is_err());
+    assert!(termchat_core::store::state_version(&with).is_err());
+
+    // Over a state with a book of its own, which goes.
+    let state = dir.join("other").join("state");
+    drop(restored(&state, &copy));
+    let mut x = restored(&state, &copy);
+    assert_eq!(notes(&x), "");
+    let own = add(&mut x, &book(1), &[]);
+    drop(x);
+    let mut x = restored(&state, &copy);
+    assert!(x.open_book(&own).is_err());
+    assert_eq!(files(&x).len(), 3);
+    assert!(!data::new_books_dir(&state).exists());
+    assert!(x.data.books.is_empty(), "the list is in one place only");
+    let info = x.books().unwrap()[0].clone();
+    assert_eq!((info.id, info.place, info.bookmarks.len()), (a, place, 1));
+    let mut r = x.open_book(&a).unwrap();
+    assert_eq!(r.chapter(8).unwrap(), book(9).chapters[8]);
+    assert_eq!(**r.picture(0).unwrap().as_ref().unwrap(), picture);
+    x.open_book(&b).unwrap().chapter(0).unwrap();
+    // Sealed anew: the backup's key opens none of it.
+    let (_, copy_key, _) = Client::load_backup(COPY.as_bytes(), &with).unwrap();
+    let sealed = std::fs::read(book_file(&x, &a)).unwrap();
+    assert!(open_record(&copy_key, &aad(&a, 0), &sealed[..RECORD]).is_err());
+
+    // A backup without books over it: they go, as they always did.
+    std::fs::write(&copy, &without).unwrap();
+    drop((r, x));
+    assert!(restored(&state, &copy).books().unwrap().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_backup_loses_books_and_not_the_identity() {
+    let (mut e, dir) = offline("shelf-backup-damaged");
+    let (copy, state) = (dir.join("copy"), dir.join("other").join("state"));
+    let me = e.me();
+    let a = add(&mut e, &book(9), &[]);
+    let b = add(&mut e, &book(1), &[]);
+    e.backup(&copy, COPY, None).unwrap();
+    let whole = std::fs::read(&copy).unwrap();
+    let end = main_end(&whole);
+
+    let try_with = |bytes: &[u8], left: &[BookId]| {
+        std::fs::write(&copy, bytes).unwrap();
+        let mut x = restored(&state, &copy);
+        assert_eq!(x.me(), me);
+        let ids: Vec<_> = x.books().unwrap().iter().map(|b| b.id).collect();
+        assert_eq!(ids, left);
+        for id in left {
+            x.open_book(id).unwrap().chapter(0).unwrap();
+        }
+        let lost = 2 - left.len();
+        assert_eq!(
+            notes(&x),
+            format!("{lost} of 2 books could not be restored. Everything else was.")
+        );
+        assert!(!data::new_books_dir(&state).exists());
+        assert_eq!(data::books_dir(&state).exists(), !left.is_empty());
+    };
+    let mut flipped = whole.clone();
+    flipped[end + 100] ^= 1;
+    try_with(&flipped, &[b]);
+    let mut swapped = whole.clone();
+    swapped[end..end + RECORD].copy_from_slice(&whole[end + RECORD..end + 2 * RECORD]);
+    try_with(&swapped, &[b]);
+    try_with(&whole[..whole.len() - 1], &[a]);
+    try_with(&whole[..end + 1], &[]);
+    try_with(&whole[..end], &[]);
+
+    // The identity itself is damaged: an error, and the state here stays.
+    let before = std::fs::read(&state).unwrap();
+    let mut longer = whole.clone();
+    longer[BACKUP_HEAD - 1] = 0xff;
+    let mut shorter = whole.clone();
+    shorter[BACKUP_HEAD - 4] ^= 1;
+    let mut old = whole.clone();
+    old[0] = 1;
+    let mut device = whole.clone();
+    device[0] = 2;
+    for bad in [
+        &whole[..end - 1],
+        &whole[..50],
+        &[],
+        &longer,
+        &shorter,
+        &old,
+        &device,
+    ] {
+        std::fs::write(&copy, bad).unwrap();
+        assert!(restore(&state, &copy, COPY.as_bytes()).is_err());
+        assert_eq!(std::fs::read(&state).unwrap(), before);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_restore_that_broke_off_leaves_no_half() {
+    let (mut e, dir) = offline("shelf-backup-crash");
+    let (copy, state) = (dir.join("copy"), dir.join("other").join("state"));
+    let id = add(&mut e, &book(1), &[]);
+    e.backup(&copy, COPY, None).unwrap();
+    let mut x = restored(&state, &copy);
+    let (books, new) = (data::books_dir(&state), data::new_books_dir(&state));
+
+    // After the state, before the folder took its place.
+    std::fs::rename(&books, &new).unwrap();
+    std::fs::create_dir(&books).unwrap();
+    std::fs::write(books.join("index"), b"under another key").unwrap();
+    again(&mut x);
+    x.open_book(&id).unwrap().chapter(0).unwrap();
+    assert!(!new.exists());
+
+    // Before the state: the books here stay, the others go.
+    for index in [Some(b"under another key"), None] {
+        std::fs::create_dir(&new).unwrap();
+        std::fs::write(new.join("left"), b"x").unwrap();
+        if let Some(bytes) = index {
+            std::fs::write(new.join("index"), bytes).unwrap();
+        }
+        again(&mut x);
+        x.open_book(&id).unwrap().chapter(0).unwrap();
+        assert!(!new.exists());
+    }
+    // A backup saved there would go; so would these with a wipe.
+    std::fs::create_dir(&new).unwrap();
+    assert!(data::reserved(&state, &new) && data::reserved(&state, &new.join("copy")));
+    x.finish_wipe("");
+    assert!(!new.exists() && !books.exists());
+
+    // The state cannot be written: nothing is left of the books.
+    let state = dir.join("third").join("state");
+    std::fs::create_dir_all(state.join("in the way")).unwrap();
+    assert!(restore(&state, &copy, COPY.as_bytes()).is_err());
+    assert!(!data::new_books_dir(&state).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn damaged_books_do_not_stop_a_backup() {
+    let (mut e, dir) = offline("shelf-backup-local");
+    let (copy, state) = (dir.join("copy"), dir.join("other").join("state"));
+    let a = add(&mut e, &book(9), &[]);
+    let b = add(&mut e, &book(1), &[]);
+    std::fs::remove_file(book_file(&e, &a)).unwrap();
+    e.backup(&copy, COPY, None).unwrap();
+    assert_eq!(
+        notes(&e),
+        "Damaged, so not in this backup: 1 of 2 books. Your identity and contacts are in it."
+    );
+    let mut x = restored(&state, &copy);
+    x.open_book(&b).unwrap().chapter(0).unwrap();
+    assert_eq!(x.books().unwrap().len(), 1);
+
+    std::fs::write(data::books_dir(&e.path).join("index"), b"noise").unwrap();
+    again(&mut e);
+    e.happened.clear();
+    e.backup(&copy, COPY, None).unwrap();
+    assert!(notes(&e).starts_with("Your books are not in this backup"));
+    assert_eq!(restored(&state, &copy).me(), e.me());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_wipe_finds_a_backup_with_books() {
+    let (mut e, dir) = offline("shelf-backup-wipe");
+    let (copy, state) = (dir.join("copy"), dir.join("other").join("state"));
+    let duress = "seven purple lanterns under water";
+    add(&mut e, &book(1), &[]);
+    e.backup(&copy, COPY, Some(duress)).unwrap();
+    let whole = std::fs::read(&copy).unwrap();
+    // Also when the identity in it is cut off.
+    for bytes in [&whole[..], &whole[..main_end(&whole) - 1]] {
+        std::fs::write(&copy, bytes).unwrap();
+        assert!(matches!(
+            restore(&state, &copy, duress.as_bytes()),
+            Ok(Unlocked::Wiped)
+        ));
+        assert!(!copy.exists());
+    }
+
+    e.backup(&copy, COPY, None).unwrap();
+    let late = dir.join("late");
+    let writing = e.begin_backup(&late, COPY, None).unwrap();
+    assert!(e.leave(true));
+    assert!(!copy.exists());
+    // Written all the while, it is not left behind.
+    if let Ok(written) = writing.write() {
+        assert!(e.finish_backup(written).is_err());
+    }
+    assert!(!late.exists());
+    assert!(e.begin_backup(&late, COPY, None).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

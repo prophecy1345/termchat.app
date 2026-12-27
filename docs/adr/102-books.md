@@ -94,7 +94,7 @@ Checked on 2026-12-27 for `zip` 9.10.1: it brings two more new crates, `typed-pa
 
 Books, pictures, reading positions and bookmarks are in the backup.
 
-- A backup today is one sealed piece held in memory whole. With books it can grow to 256 MiB, a lot for a phone. So a backup with books has a **new format version**: first what there is now, then the books in 64 KiB records. The same functions seal them, with that backup's key. It is written and read in parts.
+- A backup today is one sealed piece held in memory whole. With books it can grow to 256 MiB, a lot for a phone. So a backup with books has a **new format version**: first what there is now, then the books in 64 KiB records. The same functions seal them, with that backup's key. It is written and read in parts. Version 4: the header with the length of the main part, the main part with the list of books in it, then the records of each book in that order.
 - Without books the file has the old version, as now. An older app does not open a backup with books and says it is not a termchat.app backup; the guide warns about this.
 - The backup screen shows the size beforehand. The Android limit on reading a backup goes from 64 to 320 MiB. The check after writing (ADR-093) compares in parts.
 - **The identity comes before the books.** If a book's record is damaged or the file is cut off, the identity and contacts are restored, and the app says how many books were lost.

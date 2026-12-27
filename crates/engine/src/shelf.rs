@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use serde::{Deserialize, Serialize};
+use termchat_core::store::{BACKUP_HEAD, backup_main};
 use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 
 use super::*;
@@ -244,15 +245,21 @@ impl Engine {
         }
         if self.shelf.is_none() {
             let dir = data::books_dir(&self.path);
-            let index: Index = match std::fs::read(dir.join("index")) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Index::default(),
-                // Any other failure is said, and nothing is swept: the books
-                // may still be fine.
-                Err(e) => return Err(format!("cannot read your books: {e}")),
-                Ok(sealed) => open_record(&self.key, INDEX_AAD, &sealed)
-                    .ok()
-                    .and_then(|json| serde_json::from_slice(&json).ok())
-                    .ok_or("the list of your books is damaged")?,
+            let new = data::new_books_dir(&self.path);
+            if new.exists() {
+                // A restore made it. If it broke off before its state was in
+                // place, this state's key does not open the list.
+                let ours = read_index(&new, &self.key)?;
+                let moved = match matches!(ours, Listed::Whole(_)) {
+                    true => data::erase_dir(&dir).and_then(|()| std::fs::rename(&new, &dir)),
+                    false => data::erase_dir(&new),
+                };
+                moved.map_err(|e| format!("cannot restore your books: {e}"))?;
+            }
+            let index = match read_index(&dir, &self.key)? {
+                Listed::Whole(index) => index,
+                Listed::None => Index::default(),
+                Listed::Damaged => return Err("the list of your books is damaged".into()),
             };
             // Left by a crash while a book was added or removed.
             let mut keep: BTreeSet<_> = index.books.iter().map(|b| file_name(&b.id)).collect();
@@ -270,11 +277,7 @@ impl Engine {
     ) -> Result<T, String> {
         let mut index = self.shelf()?.clone();
         let out = change(&mut index)?;
-        let json = Zeroizing::new(serde_json::to_vec(&index).map_err(cannot_save)?);
-        let sealed = seal_record(&self.key, INDEX_AAD, &json).map_err(cannot_save)?;
-        // The inner result: it is in place, and only a power cut could undo it.
-        let _ = data::write_landed(&data::books_dir(&self.path).join("index"), &sealed)
-            .map_err(cannot_save)?;
+        save_index(&data::books_dir(&self.path), &self.key, &index)?;
         self.shelf = Some(index);
         Ok(out)
     }
@@ -347,6 +350,19 @@ impl Engine {
             .map_err(|e| format!("the book is off the list, but its file stays: {e}"))
     }
 
+    /// The last step of a backup: says what is not in it.
+    pub fn finish_backup(&mut self, written: WrittenBackup) -> Result<(), String> {
+        // Erased while it was written: the wipe has not seen this file.
+        if self.gone {
+            let _ = data::shred(&written.to);
+            return Err("this account is closing".into());
+        }
+        if let Some(note) = written.note {
+            self.happened.push(Happened::Notice(note));
+        }
+        Ok(())
+    }
+
     pub fn erase_books(&mut self) -> Result<(), String> {
         self.shelf = None;
         data::erase_books(&self.path).map_err(|e| format!("cannot erase the books: {e}"))
@@ -385,6 +401,179 @@ impl Engine {
                     Ok(true)
                 }
             }
+        })
+    }
+}
+
+enum Listed {
+    Whole(Index),
+    Damaged,
+    None,
+}
+
+/// An error: it cannot be read now, and nothing may be erased for that.
+fn read_index(dir: &Path, key: &FileKey) -> Result<Listed, String> {
+    match std::fs::read(dir.join("index")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Listed::None),
+        Err(e) => Err(format!("cannot read your books: {e}")),
+        Ok(sealed) => Ok(open_record(key, INDEX_AAD, &sealed)
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .map_or(Listed::Damaged, Listed::Whole)),
+    }
+}
+
+fn save_index(dir: &Path, key: &FileKey, index: &Index) -> Result<(), String> {
+    let json = Zeroizing::new(serde_json::to_vec(index).map_err(cannot_save)?);
+    let sealed = seal_record(key, INDEX_AAD, &json).map_err(cannot_save)?;
+    // The inner result: it is in place, and only a power cut could undo it.
+    let _ =
+        data::write_landed(&dir.join("index"), |f| f.write_all(&sealed)).map_err(cannot_save)?;
+    Ok(())
+}
+
+pub(super) const NO_BACKUP: &str = "not a termchat.app backup";
+
+/// The main part of a backup, and the file, which goes on with the books.
+pub(super) fn read_main(backup: &Path) -> Result<(Vec<u8>, File), String> {
+    let cannot = |e| format!("cannot read backup: {e}");
+    let mut file = File::open(backup).map_err(cannot)?;
+    let mut main = Vec::new();
+    let mut read = |n: usize, main: &mut Vec<u8>| {
+        let more = (&mut file).take((n - main.len()) as u64).read_to_end(main);
+        more.map(drop).map_err(cannot)
+    };
+    read(BACKUP_HEAD, &mut main)?;
+    let end = backup_main(&main).map_err(|_| NO_BACKUP)?;
+    read(end.unwrap_or(usize::MAX), &mut main)?;
+    Ok((main, file))
+}
+
+/// The next record of a book, from under one key to under another; `None`:
+/// it is damaged or not there.
+fn reseal(from: &mut File, keys: (&FileKey, &FileKey), id: &BookId, n: u32) -> Option<Vec<u8>> {
+    let mut sealed = vec![0; RECORD];
+    from.read_exact(&mut sealed).ok()?;
+    let open = open_record(keys.0, &aad(id, n), &sealed).ok()?;
+    seal_record(keys.1, &aad(id, n), &open).ok()
+}
+
+/// The books of a backup, into the folder a new state takes them from.
+/// Says how many were lost; that never stops the restore.
+pub(super) fn restore_books(
+    state: &Path,
+    from: &mut File,
+    keys: (&FileKey, &FileKey),
+    books: Vec<BookInfo>,
+) -> usize {
+    let all = books.len();
+    let dir = data::new_books_dir(state);
+    let _ = data::erase_dir(&dir);
+    let write = || -> Result<usize, String> {
+        data::private_dir(&dir).map_err(cannot_keep)?;
+        let mut index = Index::default();
+        for info in books {
+            room(&index, info.records)?;
+            let path = dir.join(file_name(&info.id));
+            let mut out = data::open_new(&path).map_err(cannot_keep)?;
+            let mut whole = true;
+            for n in 0..info.records {
+                match reseal(from, keys, &info.id, n) {
+                    Some(record) => out.write_all(&record).map_err(cannot_keep)?,
+                    // The rest is read all the same: the next book is after it.
+                    None => whole = false,
+                }
+            }
+            if whole {
+                out.sync_all().map_err(cannot_keep)?;
+                index.books.push(info);
+            } else {
+                drop(out);
+                std::fs::remove_file(&path).map_err(cannot_keep)?;
+            }
+        }
+        save_index(&dir, keys.1, &index)?;
+        Ok(index.books.len())
+    };
+    let kept = match all {
+        0 => 0,
+        // No room, say: the state needs what there is.
+        _ => write().unwrap_or(0),
+    };
+    if kept == 0 {
+        let _ = data::erase_dir(&dir);
+    }
+    all - kept
+}
+
+/// A backup about to be written, away from the engine.
+pub struct BackupWriter {
+    to: PathBuf,
+    main: Vec<u8>,
+    books: Vec<BookInfo>,
+    dir: PathBuf,
+    /// The state's and the backup's.
+    keys: (FileKey, FileKey),
+    note: Option<String>,
+}
+
+/// A backup in its file, for `Engine::finish_backup`.
+pub struct WrittenBackup {
+    to: PathBuf,
+    note: Option<String>,
+}
+
+impl BackupWriter {
+    pub(super) fn new(
+        engine: &Engine,
+        to: &Path,
+        key: FileKey,
+        main: Vec<u8>,
+        books: Vec<BookInfo>,
+        note: Option<String>,
+    ) -> Self {
+        Self {
+            to: to.into(),
+            main,
+            books,
+            dir: data::books_dir(&engine.path),
+            keys: (engine.key.clone(), key),
+            note,
+        }
+    }
+
+    /// Slow with many books: not for the interface thread.
+    pub fn write(self) -> Result<WrittenBackup, String> {
+        let keys = (&self.keys.0, &self.keys.1);
+        let mut lost = 0;
+        let written = data::write_landed(&self.to, |out| {
+            out.write_all(&self.main)?;
+            for book in &self.books {
+                let mut from = File::open(self.dir.join(file_name(&book.id))).ok();
+                let mut whole = true;
+                for n in 0..book.records {
+                    let record = from.as_mut().and_then(|f| reseal(f, keys, &book.id, n));
+                    whole &= record.is_some();
+                    // Opens as damaged, and keeps the place of the next ones.
+                    out.write_all(&record.unwrap_or_else(|| vec![0; RECORD]))?;
+                }
+                lost += usize::from(!whole);
+            }
+            Ok(())
+        });
+        written
+            .and_then(|synced| synced)
+            .map_err(|e| e.to_string())?;
+        Ok(WrittenBackup {
+            to: self.to,
+            note: match lost {
+                0 => self.note,
+                n => Some(format!(
+                    "Damaged, so not in this backup: {n} of {} books. \
+                     Your identity and contacts are in it.",
+                    self.books.len()
+                )),
+            },
         })
     }
 }

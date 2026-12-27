@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.AiPreset
-import app.termchat.engine.backupId
 import app.termchat.engine.changelog
 import app.termchat.engine.Place
 import com.google.zxing.BarcodeFormat
@@ -273,6 +272,17 @@ fun News(m: Model) = Panel(m, "What's new") {
     }
 }
 
+/** In parts: a backup with books does not fit in memory (ADR-102). */
+private fun sha256(input: java.io.InputStream): ByteArray {
+    val hash = java.security.MessageDigest.getInstance("SHA-256")
+    val part = ByteArray(1 shl 16)
+    while (true) {
+        val n = input.read(part)
+        if (n < 0) return hash.digest()
+        hash.update(part, 0, n)
+    }
+}
+
 /** Of the settings, for those who open it from elsewhere. */
 internal const val AI_TAB = 6
 
@@ -326,14 +336,14 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-            m.rememberBackup(uri, backupId(tmp.readBytes()))
+            m.rememberBackup(uri, m.idAt(android.net.Uri.fromFile(tmp)))
             context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
             // ADR-093: read back; a cloud may take a moment to show what it got.
-            val bytes = tmp.readBytes()
+            val written = tmp.inputStream().use(::sha256)
             val arrived = (0 until 5).any { n ->
                 if (n > 0) Thread.sleep(1000)
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }.contentEquals(bytes)
+                    context.contentResolver.openInputStream(uri)?.use(::sha256).contentEquals(written)
                 }.getOrDefault(false)
             }
             if (!arrived) error("The backup could not be read back from there. Save it somewhere else.")

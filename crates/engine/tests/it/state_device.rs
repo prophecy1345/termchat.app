@@ -359,7 +359,9 @@ async fn a_staged_android_backup_does_not_migrate_until_confirmed() {
     let d = dir("staged");
     let device = TestDevice::new(1);
     let mut e = setup(&d, device.clone());
-    e.backup_staged(&d.join("backup.tmp"), PASSWORD, None)
+    e.begin_backup(&d.join("backup.tmp"), PASSWORD, None)
+        .and_then(|b| b.write())
+        .and_then(|b| e.finish_backup(b))
         .unwrap();
     drop(e);
     let mut e = open(unlock(&d, PASSWORD, device.clone()).unwrap());

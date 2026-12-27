@@ -562,6 +562,11 @@ impl Client {
         store::seal(key, &self.state_json(app, store::previous(key))?)
     }
 
+    /// ADR-102: the main part of a backup with books; their records follow.
+    pub fn save_with_books(&self, key: &FileKey, app: &str) -> Result<Vec<u8>, Error> {
+        store::seal_with_books(key, &self.state_json(app, store::previous(key))?)
+    }
+
     /// The crypto state alone, unencrypted: an extra identity kept inside the
     /// app data of the main one, which is sealed with it (ADR-014).
     pub fn export(&self) -> Result<Zeroizing<String>, Error> {
@@ -611,6 +616,15 @@ impl Client {
     /// Returns the client, the key to save it again, and the app data.
     pub fn load(password: &[u8], file: &[u8]) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
         let (key, plain) = store::open(password, file)?;
+        Self::load_parts(key, plain)
+    }
+
+    /// A portable backup, with books or without (ADR-102).
+    pub fn load_backup(
+        password: &[u8],
+        file: &[u8],
+    ) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
+        let (key, plain) = store::open_backup(password, file)?;
         Self::load_parts(key, plain)
     }
 
