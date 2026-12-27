@@ -3,6 +3,7 @@
 
 use crate::common::{befriend, engine, pump, settle};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use termchat_engine::Engine;
 use termchat_engine::engine::{IntroAnswer, PendingIntro, Unlocked, restore};
@@ -232,6 +233,8 @@ async fn a_backup_restored_twice_drops_the_device_linked_between() {
     let told = their_list(&e[1], &alice).1;
     drop(e.remove(2));
     drop(e.remove(0));
+    // The list's number counts seconds: two restores within one get the same.
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     e.insert(0, restored(&dir, "alice-3", &backup));
     pump(&mut e, |e| their_list(&e[1], &alice).0 == 1).await;

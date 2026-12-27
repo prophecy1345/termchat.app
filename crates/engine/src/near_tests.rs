@@ -1482,6 +1482,38 @@ async fn a_refused_claim_for_a_device_goes_again() {
     pump(&mut e, |e| texts(&e[2], a) == ["one"]).await;
 }
 
+/// A restore finds no key of a contact's on the relay: they still hear of it,
+/// and get what was written, once they have made new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_contact_without_keys_is_claimed_again() {
+    let net = Net::new("no-keys").await;
+    let mut e = friends(&net).await;
+    settle(&mut e).await;
+    let (a, b) = (e[0].me(), e[1].me());
+    // Bob does not get to the relay's news that his keys are used up.
+    (0..=CONTACT_KEYS).for_each(|_| e[0].claim(b));
+    settle(&mut e[..1]).await;
+    assert!(e[0].reclaim.is_some());
+    // As a restore leaves the contact.
+    e[0].core().forget_sessions(&b);
+    e[0].data.contacts[0].told = 0;
+    e[0].reclaim = None;
+    e[0].send(0, "one").unwrap();
+    settle(&mut e[..1]).await;
+    assert!(e[0].reclaim.is_some());
+    e[0].data.contacts[0].blocked = true;
+    assert!(!e[0].owes(0), "nobody asks for a blocked contact's keys");
+    e[0].data.contacts[0].blocked = false;
+
+    // Now he does.
+    e[0].reclaim = None;
+    settle(&mut e).await;
+    assert!(texts(&e[1], a).is_empty());
+    e[0].reclaim = Some(Instant::now());
+    pump(&mut e, |e| texts(&e[1], a) == ["one"]).await;
+    assert_eq!(chat(&e[0], b).told, proto::UNDERSTANDS);
+}
+
 /// Short visits without a message are remembered, or two weeks of them would
 /// read as two weeks away.
 #[tokio::test(flavor = "multi_thread")]

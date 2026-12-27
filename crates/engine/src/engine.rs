@@ -2404,6 +2404,22 @@ impl Engine {
         self.send_chunks();
     }
 
+    /// Something waits for contact `i`, and may go.
+    fn owes(&self, i: usize) -> bool {
+        let c = &self.data.contacts[i];
+        if c.blocked || c.left {
+            return false;
+        }
+        c.request_pending
+            || c.offer_pending
+            || c.accept_pending
+            || !c.outbox.is_empty()
+            || c.messages.iter().any(|m| m.status == Status::Queued)
+            || self.owes_understands(i)
+            // ADR-028, amendment of 2026-11-26: a contact our devices await.
+            || (!c.handed && self.is_primary() && self.data.devices.is_some())
+    }
+
     /// Contact `i` has not heard what we read (ADR-025), and may: never a
     /// stranger whose request is not accepted.
     fn owes_understands(&self, i: usize) -> bool {
@@ -2560,17 +2576,7 @@ impl Engine {
                             .out_addr(i)
                             .is_some_and(|a| same_url(&a.relay_url, &link.relay))
                     {
-                        let c = &self.data.contacts[i];
-                        let owed = c.request_pending
-                            || c.offer_pending
-                            || c.accept_pending
-                            || !c.outbox.is_empty()
-                            || c.messages.iter().any(|m| m.status == Status::Queued);
-                        let owed = owed || self.owes_understands(i);
-                        // ADR-028, amendment of 2026-11-26: a contact our devices await.
-                        let owed =
-                            owed || (!c.handed && self.is_primary() && self.data.devices.is_some());
-                        if owed {
+                        if self.owes(i) {
                             self.deliver(i);
                         }
                         self.resume_large(i);
@@ -4000,10 +4006,9 @@ impl Engine {
                 }
             }
             for i in 0..self.data.contacts.len() {
-                let c = &self.data.contacts[i];
-                let owed = c.request_pending || c.offer_pending || c.accept_pending;
-                if owed && !self.has_session(&c.key) {
-                    self.claim(c.key);
+                let key = self.data.contacts[i].key;
+                if !self.has_session(&key) && self.owes(i) {
+                    self.claim(key);
                 }
                 self.reclaim_devices(i, None);
             }
