@@ -58,8 +58,10 @@ pub struct Reading {
 struct Page {
     /// Column width and text size it was laid out for.
     laid: Option<(f32, u8)>,
-    /// The height of each paragraph, the space after it included.
+    /// The height of each paragraph, the space after it included: a guess
+    /// until it comes near the screen, a whole chapter takes too long.
     heights: Vec<f32>,
+    measured: Vec<bool>,
     /// Where each starts, then where the chapter ends.
     starts: Vec<f32>,
     /// Scrolled to, and how much of the chapter is in view.
@@ -126,6 +128,17 @@ fn indent(p: &Paragraph, size: f32) -> f32 {
         } => size * 2.0,
         _ => 0.0,
     }
+}
+
+fn guess(p: &Paragraph, width: f32, size: f32) -> f32 {
+    let letters: usize = match p {
+        Paragraph::Text { spans, .. } => spans.iter().map(|s| s.text.chars().count()).sum(),
+        Paragraph::Picture(_) => 0,
+    };
+    let lines = (letters as f32 * size * 0.5 / width.max(size))
+        .ceil()
+        .max(1.0);
+    lines * size * 1.45 + gap(p, size)
 }
 
 fn text(p: &Paragraph, width: f32, size: f32, colour: Color32) -> LayoutJob {
@@ -243,6 +256,22 @@ impl Reading {
         self.page.pictures.insert(n, shown);
     }
 
+    /// Lays out what is within a screen of the view.
+    fn measure(&mut self, ui: &egui::Ui, width: f32, size: f32) {
+        let screen = ui.available_height();
+        let top = self.page.y - screen;
+        let mut n = (self.page.starts.partition_point(|s| *s <= top)).saturating_sub(1);
+        while n < self.page.heights.len() && self.page.starts[n] < self.page.y + 2.0 * screen {
+            if !std::mem::replace(&mut self.page.measured[n], true) {
+                let p = &self.chapter.paragraphs[n];
+                let job = text(p, width, size, Color32::WHITE);
+                let height = ui.fonts_mut(|f| f.layout_job(job)).size().y;
+                self.page.resize(n, height + gap(p, size));
+            }
+            n += 1;
+        }
+    }
+
     /// The text, scrolled. True: on to the next chapter.
     fn text(&mut self, ui: &mut egui::Ui, p: &Pal, size: u8, colour: Color32, last: bool) -> bool {
         let laid = Some((ui.available_width().min(COLUMN), size));
@@ -251,21 +280,17 @@ impl Reading {
             let to = self.place().paragraph;
             self.page = Page::at(to);
             self.page.laid = laid;
-            for p in &self.chapter.paragraphs {
-                let job = text(p, width, points, colour);
-                let galley = ui.fonts_mut(|f| f.layout_job(job));
-                (self.page.heights).push(galley.size().y + gap(p, points));
-            }
+            let paragraphs = &self.chapter.paragraphs;
+            self.page.heights = paragraphs.iter().map(|p| guess(p, width, points)).collect();
+            self.page.measured = vec![false; paragraphs.len()];
             self.page.add_up();
         }
         self.take_pictures(ui.ctx(), width, points);
         if let Some(to) = self.page.want.take() {
-            // Past the end: the last screenful, for a step back.
-            self.page.y = match to < self.page.heights.len() {
-                true => self.page.starts[to],
-                false => (self.page.end() - ui.available_height()).max(0.0),
-            };
+            let last = self.page.heights.len().saturating_sub(1);
+            self.page.y = self.page.starts[to.min(last)];
         }
+        self.measure(ui, width, points);
         let mut next = false;
         let mut near = 0..0;
         let page = &self.page;
@@ -286,6 +311,10 @@ impl Reading {
                 near = at(view.min.y - view.height()).min(count)
                     ..(at(view.max.y + view.height()) + 1).min(count);
                 let seen = at(view.min.y).min(count)..(at(view.max.y) + 1).min(count);
+                // Scrolled far at once: right in the next frame.
+                if page.measured[seen.clone()].contains(&false) {
+                    ui.ctx().request_repaint();
+                }
                 for n in seen {
                     let p = &self.chapter.paragraphs[n];
                     let x = left + indent(p, points);
@@ -937,6 +966,7 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("chapter 1 line 79"), "only what is in view");
+        assert!(w.reading().page.measured.contains(&false), "nor laid out");
         w.wait(|w| {
             let pictures = &w.reading().page.pictures;
             pictures.values().any(|p| matches!(p, Shown::Texture(_)))
