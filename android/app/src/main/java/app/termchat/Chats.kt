@@ -421,8 +421,13 @@ internal fun ShareTo(m: Model) {
         m.screen = screen
         m.changed()
     }
+    val cancel = {
+        // Not while it is being sent from this very array.
+        if (!m.busy) share.bytes?.fill(0)
+        m.share = null
+    }
     AlertDialog(
-        onDismissRequest = { m.share = null },
+        onDismissRequest = cancel,
         containerColor = Tc.surface,
         shape = corner,
         title = { Text("Share to…", style = Tc.name) },
@@ -468,7 +473,7 @@ internal fun ShareTo(m: Model) {
             }
         },
         confirmButton = {},
-        dismissButton = { Flat("Cancel", color = Tc.dim) { m.share = null } },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = cancel) },
     )
 }
 

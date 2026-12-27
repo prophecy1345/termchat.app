@@ -881,7 +881,7 @@ fn peer_addr_ok(ours: &str, relay_url: &str, onion_url: Option<&str>) -> bool {
 }
 
 /// One relay, however its address is spelled: the default port may be named,
-/// the host in any case, the last slash left out.
+/// the host in any case or with a dot at its end, the last slash left out.
 fn same_url(a: &str, b: &str) -> bool {
     let parts = |url: &str| {
         let uri: Uri = url.parse().ok()?;
@@ -890,7 +890,8 @@ fn same_url(a: &str, b: &str) -> bool {
         let port = port.unwrap_or(if scheme == "wss" { 443 } else { 80 });
         let path = uri.path_and_query().map_or("", |p| p.as_str());
         let path = path.trim_end_matches('/').to_owned();
-        Some((scheme, uri.host()?.to_ascii_lowercase(), port, path))
+        let host = uri.host()?.trim_end_matches('.').to_ascii_lowercase();
+        Some((scheme, host, port, path))
     };
     match (parts(a), parts(b)) {
         (Some(a), Some(b)) => a == b,
@@ -7158,6 +7159,7 @@ mod tests {
         // The default ports by name: the same addresses.
         let port = |url: &str, n| format!("{}:{n}/", url.trim_end_matches('/'));
         let (relay_port, onion_port) = (port(DEFAULT_RELAY, 443), port(DEFAULT_ONION, 80));
+        let dot = format!("{}./", DEFAULT_RELAY.trim_end_matches('/'));
         for (n, (relay_url, onion_url, tor, fits)) in [
             (own, Some(DEFAULT_ONION), true, false),
             (own, Some(DEFAULT_ONION), false, false),
@@ -7165,6 +7167,7 @@ mod tests {
             (own, Some(own_onion), false, true),
             (own, Some(&*onion_port), true, false),
             (&*relay_port, Some(DEFAULT_ONION), false, true),
+            (&*dot, Some(DEFAULT_ONION), false, true),
             (own, None, false, true),
             (DEFAULT_RELAY, None, false, true),
             (

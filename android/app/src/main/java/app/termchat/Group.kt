@@ -107,7 +107,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
-    var askPlace by remember { mutableStateOf<PlaceAsk?>(null) }
+    var askPlace by remember(g.id) { mutableStateOf<PlaceAsk?>(null) }
     askPlace?.let { AskPlace(m, it) { askPlace = null } }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult

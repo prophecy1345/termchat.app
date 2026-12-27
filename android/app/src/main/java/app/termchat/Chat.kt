@@ -130,6 +130,8 @@ internal fun AskPlace(m: Model, ask: PlaceAsk, close: () -> Unit) {
 internal fun scanOptions() = com.journeyapps.barcodescanner.ScanOptions()
     .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
     .setBeepEnabled(false).setPrompt("").setOrientationLocked(false)
+    // Without this one the library ignores the message.
+    .addExtra("SHOW_MISSING_CAMERA_PERMISSION_DIALOG", true)
     .addExtra("MISSING_CAMERA_PERMISSION_DIALOG_MESSAGE", "The camera did not open. Check in the phone's settings that this app may use the camera.")
 
 /** An AI attachment; an image is decoded by the isolated decoder only, never
@@ -272,7 +274,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     // Audit 2026-11-30 F8, G8: reading, encrypting and keeping it, all off
     // the main thread; a call on `a` after a lock fails, it does not crash.
     var attachmentRecipient by rememberSaveable { mutableStateOf<String?>(null) }
-    var askPlace by remember { mutableStateOf<PlaceAsk?>(null) }
+    // Of this chat alone: over another one, Send would seem to go there.
+    var askPlace by remember(index) { mutableStateOf<PlaceAsk?>(null) }
     askPlace?.let { AskPlace(m, it) { askPlace = null } }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val recipient = attachmentRecipient ?: return@rememberLauncherForActivityResult
