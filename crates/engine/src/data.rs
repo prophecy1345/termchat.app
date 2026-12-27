@@ -3951,9 +3951,26 @@ pub fn spool_dir(state: &Path) -> PathBuf {
     state.with_file_name(name)
 }
 
+/// ADR-102: the books, sealed, and their list.
+pub fn books_dir(state: &Path) -> PathBuf {
+    let mut name = state.file_name().unwrap_or_default().to_os_string();
+    name.push(".books");
+    state.with_file_name(name)
+}
+
+pub(crate) fn erase_books(state: &Path) -> io::Result<()> {
+    sweep(&books_dir(state), &BTreeSet::new());
+    remove_all(&books_dir(state))
+}
+
 /// Deletes spool files no message holds bytes in any more; best effort.
 pub fn sweep_spool(state: &Path, keep: &BTreeSet<String>) {
-    let Ok(entries) = fs::read_dir(spool_dir(state)) else {
+    sweep(&spool_dir(state), keep);
+}
+
+/// Deletes the files of a folder that are not in `keep`; best effort.
+pub(crate) fn sweep(dir: &Path, keep: &BTreeSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -4028,6 +4045,7 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     }
     done = done.and(shred(&list));
     sweep_spool(path, &BTreeSet::new());
+    done = done.and(erase_books(path));
     done.and(remove_all(&spool_dir(path)))
         .and(remove_tor_dir(path))
 }
@@ -4097,6 +4115,7 @@ pub(crate) fn reserved(state: &Path, file: &Path) -> bool {
         backups(state),
         state.with_file_name("lock"),
         spool_dir(state),
+        books_dir(state),
         tor_dir(state),
     ];
     // Any case: "Settings.json" is the same file on macOS and Windows.
@@ -4112,10 +4131,12 @@ pub(crate) fn reserved(state: &Path, file: &Path) -> bool {
     let home = dir(state);
     own.iter().any(|o| same_file(o, file))
         || same_file(&home, &dir(file)) && named(file)
-        || [spool_dir(state), tor_dir(state)].iter().any(|d| {
-            let inside = d.canonicalize().ok();
-            inside.is_some_and(|d| dir(file).canonicalize().is_ok_and(|f| f.starts_with(d)))
-        })
+        || [spool_dir(state), books_dir(state), tor_dir(state)]
+            .iter()
+            .any(|d| {
+                let inside = d.canonicalize().ok();
+                inside.is_some_and(|d| dir(file).canonicalize().is_ok_and(|f| f.starts_with(d)))
+            })
 }
 
 /// The file chosen for restore is erased only when a fresh read still has the
@@ -4128,7 +4149,7 @@ pub(crate) fn shred_backup(backup: &Path, opened: &[u8]) {
     }
 }
 
-fn shred(p: &Path) -> io::Result<()> {
+pub(crate) fn shred(p: &Path) -> io::Result<()> {
     // Not followed: a link goes itself, its target is never overwritten
     // (audit 2026-11-30d, finding 3).
     let Ok(meta) = fs::symlink_metadata(p) else {

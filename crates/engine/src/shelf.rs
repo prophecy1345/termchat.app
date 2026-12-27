@@ -1,0 +1,415 @@
+//! ADR-102: the books kept on this device. A folder beside the state: one
+//! file of sealed records for each book, and `index`, one sealed record with
+//! the list, the places and the bookmarks.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+use serde::{Deserialize, Serialize};
+use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
+
+use super::*;
+use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, TOO_LARGE};
+
+/// What one record holds; the last is filled up, so a file tells its size
+/// only to this much.
+const PART: usize = 64 << 10;
+const RECORD: usize = PART + RECORD_OVERHEAD;
+const MAX_BOOKS: usize = 200;
+const MAX_SHELF: u64 = 256 << 20;
+const MAX_BOOKMARKS: usize = 200;
+/// A book's pictures together, as we store them.
+const MAX_PICTURE_BYTES: u64 = 64 << 20;
+const INDEX_AAD: &[u8] = b"book index";
+const DAMAGED: &str = "this book's copy is damaged";
+
+pub type BookId = [u8; 16];
+
+/// Where in a book: a chapter and a paragraph in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Place {
+    pub chapter: u32,
+    pub paragraph: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub place: Place,
+    /// The first words there.
+    pub words: String,
+}
+
+/// A piece of a book's file: where it starts and how long it is.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Piece(u64, u32);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BookInfo {
+    pub id: BookId,
+    pub title: String,
+    pub author: String,
+    pub place: Place,
+    pub bookmarks: Vec<Bookmark>,
+    records: u32,
+    contents: Piece,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Index {
+    books: Vec<BookInfo>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Contents {
+    chapters: Vec<(String, Piece)>,
+    /// `None`: a picture that cannot be shown.
+    pictures: Vec<Option<Piece>>,
+}
+
+fn aad(id: &BookId, record: u32) -> Vec<u8> {
+    [b"book".as_slice(), id, &record.to_le_bytes()].concat()
+}
+
+fn file_name(id: &BookId) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A file that goes unless it is kept.
+struct NewFile(Option<PathBuf>);
+
+impl Drop for NewFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Writes a parsed book away from the engine; dropped, the file is gone.
+pub struct BookWriter {
+    // Closed before `made` removes it.
+    file: File,
+    made: NewFile,
+    key: FileKey,
+    id: BookId,
+    part: Zeroizing<Vec<u8>>,
+    records: u32,
+    at: u64,
+    pictures: Vec<Option<Piece>>,
+    picture_bytes: u64,
+}
+
+/// A book in its file, for `Engine::add_book`.
+pub struct WrittenBook {
+    made: NewFile,
+    info: BookInfo,
+}
+
+fn cannot_keep(e: impl std::fmt::Display) -> String {
+    format!("the book could not be kept: {e}")
+}
+
+impl BookWriter {
+    /// The book's next picture, from `picture::reencode` or
+    /// `prepare_ai_pixels`; `None`: it cannot be shown.
+    pub fn picture(&mut self, bytes: Option<&[u8]>) -> Result<(), String> {
+        let piece = match bytes {
+            None => None,
+            Some(bytes) => {
+                self.picture_bytes += bytes.len() as u64;
+                if self.picture_bytes > MAX_PICTURE_BYTES {
+                    return Err(TOO_LARGE.into());
+                }
+                Some(self.put(bytes)?)
+            }
+        };
+        self.pictures.push(piece);
+        Ok(())
+    }
+
+    /// After all pictures: the text, and the file is whole.
+    pub fn finish(mut self, book: &Book) -> Result<WrittenBook, String> {
+        let mut contents = Contents {
+            chapters: Vec::with_capacity(book.chapters.len()),
+            pictures: std::mem::take(&mut self.pictures),
+        };
+        for c in &book.chapters {
+            let json = Zeroizing::new(serde_json::to_vec(c).map_err(cannot_keep)?);
+            contents.chapters.push((c.title.clone(), self.put(&json)?));
+        }
+        let json = Zeroizing::new(serde_json::to_vec(&contents).map_err(cannot_keep)?);
+        let contents = self.put(&json)?;
+        if !self.part.is_empty() {
+            self.part.resize(PART, 0);
+            self.seal()?;
+        }
+        self.file.sync_all().map_err(cannot_keep)?;
+        Ok(WrittenBook {
+            info: BookInfo {
+                id: self.id,
+                title: match book.title.is_empty() {
+                    true => "Untitled".into(),
+                    false => book.title.clone(),
+                },
+                author: book.author.clone(),
+                place: Place::default(),
+                bookmarks: Vec::new(),
+                records: self.records,
+                contents,
+            },
+            made: self.made,
+        })
+    }
+
+    fn put(&mut self, mut bytes: &[u8]) -> Result<Piece, String> {
+        let len = u32::try_from(bytes.len()).map_err(|_| TOO_LARGE)?;
+        let piece = Piece(self.at, len);
+        self.at += u64::from(len);
+        while !bytes.is_empty() {
+            let (now, later) = bytes.split_at(bytes.len().min(PART - self.part.len()));
+            self.part.extend_from_slice(now);
+            bytes = later;
+            if self.part.len() == PART {
+                self.seal()?;
+            }
+        }
+        Ok(piece)
+    }
+
+    fn seal(&mut self) -> Result<(), String> {
+        let record = seal_record(&self.key, &aad(&self.id, self.records), &self.part)
+            .map_err(cannot_keep)?;
+        self.file.write_all(&record).map_err(cannot_keep)?;
+        self.records += 1;
+        self.part.clear();
+        Ok(())
+    }
+}
+
+/// An open book: reads chapters and pictures away from the engine.
+pub struct BookReader {
+    file: File,
+    key: FileKey,
+    id: BookId,
+    records: u32,
+    contents: Contents,
+}
+
+impl BookReader {
+    pub fn chapter_titles(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.contents.chapters.iter().map(|(t, _)| t.as_str())
+    }
+
+    pub fn chapter(&mut self, n: u32) -> Result<Chapter, String> {
+        let &(_, piece) = self.contents.chapters.get(n as usize).ok_or(DAMAGED)?;
+        serde_json::from_slice(&self.get(piece)?).map_err(|_| DAMAGED.into())
+    }
+
+    /// A picture made by our own encoder; `None`: it cannot be shown.
+    pub fn picture(&mut self, n: u32) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let piece = *self.contents.pictures.get(n as usize).ok_or(DAMAGED)?;
+        piece.map(|p| self.get(p)).transpose()
+    }
+
+    fn get(&mut self, Piece(at, len): Piece) -> Result<Zeroizing<Vec<u8>>, String> {
+        let part = PART as u64;
+        let end = at.checked_add(len.into()).ok_or(DAMAGED)?;
+        if end > u64::from(self.records) * part {
+            return Err(DAMAGED.into());
+        }
+        let mut out = Zeroizing::new(Vec::with_capacity(len as usize));
+        let mut sealed = vec![0; RECORD];
+        let mut at = at;
+        while at < end {
+            let n = at / part;
+            let broken = |_| DAMAGED.to_string();
+            self.file
+                .seek(SeekFrom::Start(n * RECORD as u64))
+                .map_err(broken)?;
+            self.file.read_exact(&mut sealed).map_err(broken)?;
+            let open =
+                open_record(&self.key, &aad(&self.id, n as u32), &sealed).map_err(|_| DAMAGED)?;
+            let to = (end - n * part).min(part) as usize;
+            out.extend_from_slice(open.get((at % part) as usize..to).ok_or(DAMAGED)?);
+            at = (n + 1) * part;
+        }
+        Ok(out)
+    }
+}
+
+impl Engine {
+    fn shelf(&mut self) -> Result<&mut Index, String> {
+        if self.gone {
+            return Err("this account is closing".into());
+        }
+        if self.shelf.is_none() {
+            let dir = data::books_dir(&self.path);
+            let index: Index = match std::fs::read(dir.join("index")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Index::default(),
+                // Any other failure is said, and nothing is swept: the books
+                // may still be fine.
+                Err(e) => return Err(format!("cannot read your books: {e}")),
+                Ok(sealed) => open_record(&self.key, INDEX_AAD, &sealed)
+                    .ok()
+                    .and_then(|json| serde_json::from_slice(&json).ok())
+                    .ok_or("the list of your books is damaged")?,
+            };
+            // Left by a crash while a book was added or removed.
+            let mut keep: BTreeSet<_> = index.books.iter().map(|b| file_name(&b.id)).collect();
+            keep.insert("index".into());
+            data::sweep(&dir, &keep);
+            self.shelf = Some(index);
+        }
+        self.shelf.as_mut().ok_or_else(|| CANNOT.into())
+    }
+
+    /// Changes the list; if it cannot be saved, nothing has changed.
+    fn change_shelf<T>(
+        &mut self,
+        change: impl FnOnce(&mut Index) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut index = self.shelf()?.clone();
+        let out = change(&mut index)?;
+        let json = Zeroizing::new(serde_json::to_vec(&index).map_err(cannot_save)?);
+        let sealed = seal_record(&self.key, INDEX_AAD, &json).map_err(cannot_save)?;
+        // The inner result: it is in place, and only a power cut could undo it.
+        let _ = data::write_landed(&data::books_dir(&self.path).join("index"), &sealed)
+            .map_err(cannot_save)?;
+        self.shelf = Some(index);
+        Ok(out)
+    }
+
+    pub fn books(&mut self) -> Result<&[BookInfo], String> {
+        Ok(&self.shelf()?.books)
+    }
+
+    /// Where a book parsed by `books::read` is written.
+    pub fn begin_book(&mut self) -> Result<BookWriter, String> {
+        room(self.shelf()?, 0)?;
+        let mut id = BookId::default();
+        getrandom::fill(&mut id).map_err(cannot_keep)?;
+        let dir = data::books_dir(&self.path);
+        data::private_dir(&dir).map_err(cannot_keep)?;
+        let path = dir.join(file_name(&id));
+        let file = data::open_new(&path).map_err(cannot_keep)?;
+        Ok(BookWriter {
+            file,
+            made: NewFile(Some(path)),
+            key: self.key.clone(),
+            id,
+            part: Zeroizing::new(Vec::with_capacity(PART)),
+            records: 0,
+            at: 0,
+            pictures: Vec::new(),
+            picture_bytes: 0,
+        })
+    }
+
+    pub fn add_book(&mut self, mut book: WrittenBook) -> Result<BookId, String> {
+        let info = book.info.clone();
+        let id = info.id;
+        // All books may have been erased while this one was written.
+        if !(book.made.0.as_ref()).is_some_and(|p| p.exists()) {
+            return Err("the books were erased: add this one again".into());
+        }
+        self.change_shelf(|index| {
+            room(index, info.records)?;
+            index.books.push(info);
+            Ok(())
+        })?;
+        book.made.0 = None;
+        Ok(id)
+    }
+
+    pub fn open_book(&mut self, id: &BookId) -> Result<BookReader, String> {
+        let info = find(self.shelf()?, id)?;
+        let (records, contents) = (info.records, info.contents);
+        let path = data::books_dir(&self.path).join(file_name(id));
+        let mut reader = BookReader {
+            file: File::open(path).map_err(|e| format!("cannot read this book: {e}"))?,
+            key: self.key.clone(),
+            id: *id,
+            records,
+            contents: Contents::default(),
+        };
+        let json = reader.get(contents)?;
+        reader.contents = serde_json::from_slice(&json).map_err(|_| DAMAGED)?;
+        Ok(reader)
+    }
+
+    pub fn remove_book(&mut self, id: &BookId) -> Result<(), String> {
+        self.change_shelf(|index| {
+            find(index, id)?;
+            index.books.retain(|b| b.id != *id);
+            Ok(())
+        })?;
+        data::shred(&data::books_dir(&self.path).join(file_name(id)))
+            .map_err(|e| format!("the book is off the list, but its file stays: {e}"))
+    }
+
+    pub fn erase_books(&mut self) -> Result<(), String> {
+        self.shelf = None;
+        data::erase_books(&self.path).map_err(|e| format!("cannot erase the books: {e}"))
+    }
+
+    pub fn set_place(&mut self, id: &BookId, place: Place) -> Result<(), String> {
+        if find(self.shelf()?, id)?.place == place {
+            return Ok(());
+        }
+        self.change_shelf(|index| {
+            find(index, id)?.place = place;
+            Ok(())
+        })
+    }
+
+    /// Adds a bookmark, or takes the one there away. `true`: added.
+    pub fn switch_bookmark(
+        &mut self,
+        id: &BookId,
+        place: Place,
+        words: &str,
+    ) -> Result<bool, String> {
+        self.change_shelf(|index| {
+            let marks = &mut find(index, id)?.bookmarks;
+            match marks.binary_search_by_key(&place, |m| m.place) {
+                Ok(n) => {
+                    marks.remove(n);
+                    Ok(false)
+                }
+                Err(_) if marks.len() >= MAX_BOOKMARKS => {
+                    Err(format!("at most {MAX_BOOKMARKS} bookmarks in a book"))
+                }
+                Err(n) => {
+                    let words = clean(words).chars().take(MAX_TITLE).collect();
+                    marks.insert(n, Bookmark { place, words });
+                    Ok(true)
+                }
+            }
+        })
+    }
+}
+
+fn cannot_save(e: impl std::fmt::Display) -> String {
+    format!("the list of your books could not be saved: {e}")
+}
+
+fn find<'a>(index: &'a mut Index, id: &BookId) -> Result<&'a mut BookInfo, String> {
+    let mut all = index.books.iter_mut();
+    all.find(|b| b.id == *id)
+        .ok_or_else(|| "this book is not here any more".into())
+}
+
+fn room(index: &Index, records: u32) -> Result<(), String> {
+    if index.books.len() >= MAX_BOOKS {
+        return Err(format!("at most {MAX_BOOKS} books: remove one first"));
+    }
+    let used: u64 = index.books.iter().map(|b| u64::from(b.records)).sum();
+    if (used + u64::from(records)) * PART as u64 > MAX_SHELF {
+        return Err("your books take up to 256 MiB together: remove one first".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "shelf_tests.rs"]
+mod tests;

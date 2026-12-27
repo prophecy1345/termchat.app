@@ -1,0 +1,595 @@
+//! ADR-102: a book someone added, parsed once into plain paragraphs. The file
+//! comes from anywhere: everything here is bounded, and nothing of it is kept
+//! but text and the pictures it names.
+
+#![forbid(unsafe_code)]
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use quick_xml::Reader;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesStart, Event};
+use serde::{Deserialize, Serialize};
+use termchat_proto::is_unsafe_char;
+
+/// The document limit (ADR-043).
+pub const MAX_FILE: usize = termchat_proto::MAX_LARGE_FILE_BYTES as usize;
+pub const MAX_TEXT: usize = 16 << 20;
+pub const MAX_CHAPTERS: usize = 5_000;
+pub const MAX_PARAGRAPH: usize = 64 << 10;
+pub const MAX_PICTURES: usize = 1_000;
+/// Paragraphs and spans together: each costs far more memory than the few
+/// bytes of markup that make it.
+pub const MAX_PIECES: usize = 300_000;
+/// A chapter is opened whole, so a book without titles is cut here.
+pub const MAX_CHAPTER: usize = 256 << 10;
+/// Characters in a book's or a chapter's title, and in the authors.
+pub const MAX_TITLE: usize = 200;
+const MAX_DEPTH: usize = 64;
+const MAX_BINARIES: usize = 10_000;
+
+pub const CANNOT: &str = "this book cannot be opened";
+pub const TOO_LARGE: &str = "this book is too large";
+const ENCODING: &str =
+    "this book's text encoding is not supported: only UTF-8 and windows-1251 are";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Text,
+    Heading,
+    Quote,
+    Verse,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Paragraph {
+    /// No spans: an empty line.
+    Text { kind: Kind, spans: Vec<Span> },
+    /// A number in the book's pictures; `None`: it is not in the file.
+    Picture(Option<u32>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chapter {
+    pub title: String,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Book {
+    pub title: String,
+    pub author: String,
+    pub chapters: Vec<Chapter>,
+}
+
+/// A parsed book and the pictures it shows, still as they came: they go
+/// through `picture::reencode` (Android: the sandbox) before they are kept.
+/// `None`: not a picture we decode.
+#[derive(Default)]
+pub struct Parsed {
+    pub book: Book,
+    pub pictures: Vec<Option<Vec<u8>>>,
+}
+
+/// Whether the first bytes look like a book. Parses nothing.
+pub fn is_book(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(12).any(|w| w == b"<FictionBook")
+}
+
+/// Parses a book. Slow: not for the interface thread. `cancel` stops it.
+pub fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> {
+    if bytes.len() > MAX_FILE {
+        return Err(TOO_LARGE.into());
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let text = decode(bytes)?;
+        Fb2::default().read(&text, cancel)
+    }))
+    .unwrap_or_else(|_| Err(CANNOT.into()))
+}
+
+/// The file as UTF-8. Many Russian FB2 files are in windows-1251.
+fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let head = &bytes[..bytes.len().min(200)];
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let name = head
+        .strip_prefix("<?xml")
+        .and_then(|h| h.split_once("?>"))
+        .and_then(|(h, _)| h.split_once("encoding"))
+        .and_then(|(_, h)| h.trim_start().strip_prefix('='))
+        .and_then(|h| h.trim_start().split(['"', '\'']).nth(1));
+    match name {
+        None | Some("utf-8" | "utf8") => std::str::from_utf8(bytes)
+            .map(Cow::Borrowed)
+            .map_err(|_| ENCODING.into()),
+        Some("windows-1251" | "cp1251") => {
+            Ok(Cow::Owned(bytes.iter().map(|&b| cp1251(b)).collect()))
+        }
+        Some(_) => Err(ENCODING.into()),
+    }
+}
+
+fn cp1251(b: u8) -> char {
+    const HIGH: [char; 64] = [
+        'Ђ', 'Ѓ', '‚', 'ѓ', '„', '…', '†', '‡', '€', '‰', 'Љ', '‹', 'Њ', 'Ќ', 'Ћ', 'Џ', //
+        'ђ', '‘', '’', '“', '”', '•', '–', '—', '\u{fffd}', '™', 'љ', '›', 'њ', 'ќ', 'ћ',
+        'џ', //
+        '\u{a0}', 'Ў', 'ў', 'Ј', '¤', 'Ґ', '¦', '§', 'Ё', '©', 'Є', '«', '¬', '\u{ad}', '®',
+        'Ї', //
+        '°', '±', 'І', 'і', 'ґ', 'µ', '¶', '·', 'ё', '№', 'є', '»', 'ј', 'Ѕ', 'ѕ', 'ї',
+    ];
+    match b {
+        0..=0x7f => b.into(),
+        0x80..=0xbf => HIGH[usize::from(b - 0x80)],
+        // А to я, in order.
+        0xc0.. => char::from_u32(0x410 + u32::from(b - 0xc0)).unwrap_or('\u{fffd}'),
+    }
+}
+
+/// Adds to a one-line text of at most `MAX_TITLE` characters.
+fn add_short(to: &mut String, text: &str) {
+    let mut room = MAX_TITLE.saturating_sub(to.chars().count());
+    for c in text.chars() {
+        let space = c.is_whitespace();
+        if room == 0 {
+            break;
+        }
+        if (space && (to.is_empty() || to.ends_with(' '))) || (!space && is_unsafe_char(c)) {
+            continue;
+        }
+        to.push(if space { ' ' } else { c });
+        room -= 1;
+    }
+}
+
+/// Collects paragraphs and chapters, and keeps the limits.
+#[derive(Default)]
+struct Pages {
+    chapters: Vec<Chapter>,
+    spans: Vec<Span>,
+    /// Bytes in the paragraph and in the chapter being made.
+    paragraph: usize,
+    chapter: usize,
+    text: usize,
+    pieces: usize,
+    /// Pictures by the name the book gives them.
+    names: HashMap<String, u32>,
+}
+
+impl Pages {
+    fn piece(&mut self) -> Result<(), String> {
+        self.pieces += 1;
+        match self.pieces > MAX_PIECES {
+            true => Err(TOO_LARGE.into()),
+            false => Ok(()),
+        }
+    }
+
+    fn open(&mut self, title: &str) -> Result<(), String> {
+        self.chapter = 0;
+        if let Some(last) = self.chapters.last_mut()
+            && last.paragraphs.is_empty()
+        {
+            last.title = title.into();
+            return Ok(());
+        }
+        if self.chapters.len() >= MAX_CHAPTERS {
+            return Err(TOO_LARGE.into());
+        }
+        self.chapters.push(Chapter {
+            title: title.into(),
+            ..Chapter::default()
+        });
+        Ok(())
+    }
+
+    fn last(&mut self) -> Result<&mut Chapter, String> {
+        if self.chapters.is_empty() || self.chapter > MAX_CHAPTER {
+            self.open("")?;
+        }
+        self.chapters.last_mut().ok_or_else(|| CANNOT.into())
+    }
+
+    fn push(&mut self, p: Paragraph) -> Result<(), String> {
+        self.piece()?;
+        self.last()?.paragraphs.push(p);
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str, kind: Kind, bold: bool, italic: bool) -> Result<(), String> {
+        for c in text.chars() {
+            let space = matches!(c, ' ' | '\n' | '\t' | '\r');
+            let after_space = (self.spans.last()).is_none_or(|s| s.text.ends_with(' '));
+            if (space && after_space) || (!space && is_unsafe_char(c)) {
+                continue;
+            }
+            if self.paragraph + c.len_utf8() > MAX_PARAGRAPH {
+                self.end(kind)?;
+            }
+            if (self.spans.last()).is_none_or(|s| (s.bold, s.italic) != (bold, italic)) {
+                self.piece()?;
+                self.spans.push(Span {
+                    text: String::new(),
+                    bold,
+                    italic,
+                });
+            }
+            if let Some(span) = self.spans.last_mut() {
+                span.text.push(if space { ' ' } else { c });
+            }
+            self.paragraph += c.len_utf8();
+            self.text += c.len_utf8();
+            if self.text > MAX_TEXT {
+                return Err(TOO_LARGE.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the paragraph being made, if there is one.
+    fn end(&mut self, kind: Kind) -> Result<(), String> {
+        let mut spans = std::mem::take(&mut self.spans);
+        let size = std::mem::take(&mut self.paragraph);
+        if let Some(last) = spans.last_mut()
+            && last.text.ends_with(' ')
+        {
+            last.text.pop();
+            if last.text.is_empty() {
+                spans.pop();
+            }
+        }
+        if spans.is_empty() {
+            return Ok(());
+        }
+        spans.shrink_to_fit();
+        self.push(Paragraph::Text { kind, spans })?;
+        self.chapter += size;
+        Ok(())
+    }
+
+    /// One empty line, never two, and none at the start of a chapter.
+    fn blank(&mut self) -> Result<(), String> {
+        let last = self.chapters.last().and_then(|c| c.paragraphs.last());
+        match last {
+            None => Ok(()),
+            Some(Paragraph::Text { spans, .. }) if spans.is_empty() => Ok(()),
+            Some(_) => self.push(Paragraph::Text {
+                kind: Kind::Text,
+                spans: Vec::new(),
+            }),
+        }
+    }
+
+    /// `name`: the picture inside the book; `None`: an address elsewhere.
+    fn picture(&mut self, name: Option<&str>) -> Result<(), String> {
+        let number = match name {
+            None => None,
+            Some(name) => Some(match self.names.get(name) {
+                Some(&n) => n,
+                None if self.names.len() >= MAX_PICTURES => return Err(TOO_LARGE.into()),
+                None => {
+                    let n = self.names.len() as u32;
+                    self.names.insert(name.into(), n);
+                    n
+                }
+            }),
+        };
+        self.push(Paragraph::Picture(number))
+    }
+}
+
+/// Where in an FB2 file an element is.
+#[derive(Clone, Copy, PartialEq)]
+enum Area {
+    /// Nothing inside is read.
+    Skip,
+    Root,
+    Description,
+    TitleInfo,
+    Cover,
+    BookTitle,
+    Author,
+    AuthorName,
+    Body,
+    Binary,
+}
+
+/// An open element: what the text in it is.
+#[derive(Clone, Copy)]
+struct Open {
+    area: Area,
+    kind: Kind,
+    bold: bool,
+    italic: bool,
+    /// Starts and ends a paragraph.
+    block: bool,
+    /// An empty line follows it.
+    gap: bool,
+    /// A section or a body: a title right in it names a chapter.
+    section: bool,
+    /// Inside such a title.
+    names: bool,
+}
+
+#[derive(Default)]
+struct Fb2<'a> {
+    pages: Pages,
+    /// Chapters of the body, while the notes are being read.
+    body: Vec<Chapter>,
+    notes: Vec<Chapter>,
+    in_notes: bool,
+    title: String,
+    author: String,
+    binary: Option<String>,
+    binaries: HashMap<String, &'a str>,
+}
+
+fn attribute(e: &BytesStart, name: &str) -> Option<String> {
+    // Without the check for repeated names: it compares each with each.
+    let mut all = e.attributes();
+    let found = all
+        .with_checks(false)
+        .flatten()
+        .find(|a| a.key.local_name().as_ref() == name.as_bytes())?;
+    Some(String::from_utf8_lossy(&found.value).into_owned())
+}
+
+impl<'a> Fb2<'a> {
+    fn read(mut self, text: &'a str, cancel: &AtomicBool) -> Result<Parsed, String> {
+        let bad = |_| CANNOT.to_string();
+        let mut reader = Reader::from_str(text);
+        let config = reader.config_mut();
+        config.expand_empty_elements = true;
+        config.allow_dangling_amp = true;
+        let mut open: Vec<Open> = Vec::new();
+        let mut begun = false;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            match reader.read_event().map_err(bad)? {
+                Event::Start(e) => {
+                    let next = match open.last() {
+                        Some(o) => self.start(*o, &e)?,
+                        None if !begun && e.local_name().as_ref() == b"FictionBook" => {
+                            begun = true;
+                            Open {
+                                area: Area::Root,
+                                kind: Kind::Text,
+                                bold: false,
+                                italic: false,
+                                block: false,
+                                gap: false,
+                                section: false,
+                                names: false,
+                            }
+                        }
+                        None => return Err(CANNOT.into()),
+                    };
+                    if open.len() >= MAX_DEPTH {
+                        return Err(CANNOT.into());
+                    }
+                    open.push(next);
+                }
+                Event::End(_) => {
+                    let o = open.pop().ok_or(CANNOT)?;
+                    self.end(o)?;
+                }
+                Event::Text(t) => {
+                    let t = t.decode().map_err(|_| CANNOT)?;
+                    if let (Some(name), Cow::Borrowed(t)) = (&self.binary, &t) {
+                        self.binaries.entry(name.clone()).or_insert(*t);
+                    } else {
+                        self.text(open.last(), &t)?;
+                    }
+                }
+                Event::CData(t) => self.text(open.last(), &t.decode().map_err(|_| CANNOT)?)?,
+                Event::GeneralRef(r) => {
+                    let name = r.decode().map_err(|_| CANNOT)?;
+                    match (r.resolve_char_ref(), resolve_predefined_entity(&name)) {
+                        (Ok(Some(c)), _) => self.text(open.last(), c.encode_utf8(&mut [0; 4]))?,
+                        (_, Some(s)) => self.text(open.last(), s)?,
+                        // Never looked up: it stays as written.
+                        _ => self.text(open.last(), &format!("&{name};"))?,
+                    }
+                }
+                // The DTD is not read.
+                Event::DocType(_) | Event::Decl(_) | Event::PI(_) | Event::Comment(_) => {}
+                Event::Empty(_) => return Err(CANNOT.into()),
+                Event::Eof => break,
+            }
+        }
+        if !open.is_empty() || !begun {
+            return Err(CANNOT.into());
+        }
+        self.finish()
+    }
+
+    fn start(&mut self, up: Open, e: &BytesStart) -> Result<Open, String> {
+        let name = e.local_name();
+        let name = name.as_ref();
+        let area = match (up.area, name) {
+            (Area::Root, b"description") => Area::Description,
+            (Area::Root, b"body") => Area::Body,
+            (Area::Root, b"binary") => Area::Binary,
+            (Area::Description, b"title-info") => Area::TitleInfo,
+            (Area::TitleInfo, b"book-title") => Area::BookTitle,
+            (Area::TitleInfo, b"author") => Area::Author,
+            (Area::TitleInfo, b"coverpage") => Area::Cover,
+            (Area::Author, b"first-name" | b"middle-name" | b"last-name" | b"nickname") => {
+                Area::AuthorName
+            }
+            (Area::Cover, _) => Area::Cover,
+            (Area::Body, _) => Area::Body,
+            _ => Area::Skip,
+        };
+        let mut o = Open {
+            area,
+            block: false,
+            gap: false,
+            section: false,
+            ..up
+        };
+        match area {
+            Area::Author if !self.author.is_empty() => add_short(&mut self.author, ", "),
+            Area::AuthorName if !self.author.is_empty() => add_short(&mut self.author, " "),
+            Area::Binary => {
+                if self.binaries.len() >= MAX_BINARIES {
+                    return Err(TOO_LARGE.into());
+                }
+                self.binary = attribute(e, "id");
+            }
+            Area::Cover | Area::Body if name == b"image" => {
+                self.pages.end(up.kind)?;
+                let to = attribute(e, "href");
+                self.pages
+                    .picture(to.as_deref().and_then(|t| t.strip_prefix('#')))?;
+            }
+            Area::Body => {
+                if up.area == Area::Root {
+                    let name = attribute(e, "name").unwrap_or_default().to_lowercase();
+                    self.notes_from(matches!(&*name, "notes" | "comments" | "footnotes"))?;
+                }
+                self.element(up, &mut o, name)?;
+            }
+            _ => {}
+        }
+        Ok(o)
+    }
+
+    /// An element of the text itself.
+    fn element(&mut self, up: Open, o: &mut Open, name: &[u8]) -> Result<(), String> {
+        o.block = true;
+        match name {
+            b"body" | b"section" => o.section = true,
+            b"title" => {
+                o.kind = Kind::Heading;
+                o.names = up.section && !self.in_notes;
+            }
+            b"subtitle" => o.kind = Kind::Heading,
+            b"cite" | b"epigraph" | b"annotation" => o.kind = Kind::Quote,
+            b"poem" | b"stanza" => (o.kind, o.gap) = (Kind::Verse, true),
+            b"p" | b"v" | b"text-author" | b"date" | b"tr" => {}
+            b"empty-line" => o.gap = true,
+            b"strong" => (o.block, o.bold) = (false, true),
+            b"emphasis" => (o.block, o.italic) = (false, true),
+            _ => o.block = false,
+        }
+        if o.block {
+            self.pages.end(up.kind)?;
+        }
+        if o.names && !up.names {
+            self.pages.open("")?;
+        }
+        // Cells of a table row, and lines of a chapter's title.
+        if matches!(name, b"td" | b"th") {
+            self.pages.text(" ", o.kind, false, false)?;
+        }
+        if o.names
+            && o.block
+            && let Some(c) = self.pages.chapters.last_mut()
+        {
+            add_short(&mut c.title, " ");
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, o: Open) -> Result<(), String> {
+        if o.area == Area::Binary {
+            self.binary = None;
+        }
+        if o.block {
+            self.pages.end(o.kind)?;
+        }
+        if o.gap {
+            self.pages.blank()?;
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, open: Option<&Open>, text: &str) -> Result<(), String> {
+        let Some(o) = open else { return Ok(()) };
+        match o.area {
+            Area::BookTitle => add_short(&mut self.title, text),
+            Area::AuthorName => add_short(&mut self.author, text),
+            Area::Body => {
+                if o.names
+                    && let Some(c) = self.pages.chapters.last_mut()
+                {
+                    add_short(&mut c.title, text);
+                }
+                self.pages.text(text, o.kind, o.bold, o.italic)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Bodies named so hold the notes: one chapter, after all others.
+    fn notes_from(&mut self, notes: bool) -> Result<(), String> {
+        if notes != self.in_notes {
+            self.in_notes = notes;
+            let (from, to) = match notes {
+                true => (&mut self.body, &mut self.notes),
+                false => (&mut self.notes, &mut self.body),
+            };
+            *from = std::mem::replace(&mut self.pages.chapters, std::mem::take(to));
+        }
+        if notes && self.pages.chapters.is_empty() {
+            self.pages.open("Notes")?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Parsed, String> {
+        self.notes_from(false)?;
+        let mut chapters = std::mem::take(&mut self.pages.chapters);
+        chapters.append(&mut self.notes);
+        chapters.retain(|c| !c.paragraphs.is_empty());
+        for c in &mut chapters {
+            c.title.truncate(c.title.trim_end().len());
+        }
+        if chapters.is_empty() {
+            return Err("there is no text in this book".into());
+        }
+        if chapters.len() > MAX_CHAPTERS {
+            return Err(TOO_LARGE.into());
+        }
+        let mut pictures = vec![None; self.pages.names.len()];
+        for (name, &n) in &self.pages.names {
+            pictures[n as usize] = self.binaries.get(name).and_then(|b| {
+                let packed: Vec<u8> = b.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+                B64.decode(packed)
+                    .ok()
+                    .filter(|p| crate::picture::is_image(p))
+            });
+        }
+        Ok(Parsed {
+            book: Book {
+                title: self.title.trim_end().into(),
+                author: self.author.trim_end_matches([' ', ',']).into(),
+                chapters,
+            },
+            pictures,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "books_tests.rs"]
+pub(crate) mod tests;

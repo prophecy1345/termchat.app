@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [envelope, inner, client_frame, server_frame, invite, group, group_code, picture, alert, markdown, emoji_pack, signature, device_state, ssh_keys, near, lora, carried, board, voice, voice_file]
+        target: [envelope, inner, client_frame, server_frame, invite, group, group_code, picture, alert, markdown, emoji_pack, signature, device_state, ssh_keys, near, lora, carried, board, voice, voice_file, book]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install nightly --profile minimal
@@ -37,6 +37,7 @@ jobs:
           case "$TARGET" in
             inner|group) max=-max_len=65536 ;;
             envelope|client_frame|server_frame|emoji_pack|near) max=-max_len=73728 ;;
+            book) max=-max_len=131072 ;;
             markdown) max=-max_len=16384 ;;
             signature|carried) max=-max_len=1100000 ;;
             picture) max=-max_len=1048576 ;;

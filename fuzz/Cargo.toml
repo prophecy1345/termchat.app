@@ -114,6 +114,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "book"
+path = "fuzz_targets/book.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "voice"
 path = "fuzz_targets/voice.rs"
 

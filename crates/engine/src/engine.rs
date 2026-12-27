@@ -89,6 +89,8 @@ pub use status::{STATUS_DURATIONS, status_label, status_text};
 mod join;
 #[path = "search.rs"]
 mod search;
+#[path = "shelf.rs"]
+mod shelf;
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
@@ -97,6 +99,7 @@ use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
+pub use shelf::{BookId, BookInfo, BookReader, BookWriter, Bookmark, Place, WrittenBook};
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 
@@ -474,6 +477,8 @@ pub struct Engine {
     spooling: Weak<PathBuf>,
     /// ADR-097 amendment 2: documents from a file are being written.
     arriving: Weak<carry_files::Gate>,
+    /// ADR-102: the list of books, once it was asked for.
+    shelf: Option<shelf::Index>,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -993,6 +998,8 @@ pub fn restore_with_device(
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
             data::write_atomic(state, &file).map_err(|e| e.to_string())?;
+            // ADR-102: books of a state that was here are sealed under its key.
+            let _ = data::erase_books(state);
             // ADR-070: a restore over lost device-bound state starts with a
             // fresh platform key. Only after the write: a key that was only
             // unavailable for a moment must still open the old file if the
@@ -1250,6 +1257,8 @@ impl Engine {
         if !engine.persist() {
             return Err(engine.take_note());
         }
+        // ADR-102: left by a state that is gone, sealed under its key.
+        let _ = data::erase_books(path);
         Ok(engine)
     }
 
@@ -1407,6 +1416,7 @@ impl Engine {
             gone: false,
             spooling: Weak::new(),
             arriving: Weak::new(),
+            shelf: None,
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
@@ -2988,6 +2998,7 @@ impl Engine {
         self.radio_stop();
         self.calls = call::Calls::new(false);
         self.choices = choice::Choices::default();
+        self.shelf = None;
         self.delete_device_key();
         // A file may be read just now: it makes nothing in the spool any more.
         if let Some(gate) = self.arriving.upgrade() {

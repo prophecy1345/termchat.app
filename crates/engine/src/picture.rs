@@ -152,6 +152,13 @@ pub fn prepare_ai(bytes: &[u8]) -> Result<AiImage, String> {
     encode_ai(img.into_rgba8())
 }
 
+/// ADR-102: a book's picture, decoded once within the viewer's limits and
+/// written anew by our own encoder; that is all that is kept of it.
+pub fn reencode(bytes: &[u8]) -> Result<AiImage, String> {
+    let img = decode_image(bytes, MAX_INPUT, AI_SIDE, MAX_PIXELS, false)?;
+    encode_ai(img.into_rgba8())
+}
+
 /// The same from pixels the Android isolated decoder made: premultiplied
 /// RGBA, at most `MAX_SHOWN` a side. Its answer is not trusted: the size is
 /// checked here, and the pixels are only shrunk and encoded, never decoded.

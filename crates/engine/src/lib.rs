@@ -5,6 +5,7 @@
 pub mod ai;
 #[cfg(not(target_os = "android"))]
 pub mod board;
+pub mod books;
 pub mod contact_icons;
 pub mod data;
 pub mod emoji;
