@@ -17,6 +17,8 @@ termchat = { path = "../crates/client", default-features = false }
 termchat-engine = { path = "../crates/engine", default-features = false }
 # ADR-070: fixed sizes for the device-side state parser.
 termchat-core = { path = "../crates/core" }
+# ADR-102: makes an EPUB of the parts; the same crate the engine reads it with.
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 # ADR-098: the voice decoder.
 termchat-voice = { path = "../crates/voice" }
 

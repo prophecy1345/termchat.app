@@ -22,8 +22,8 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 http-body-util = "0.1.5"
 # ADR-044: received images viewed on a tap; pure Rust, four formats only.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# ADR-102: books are XML; no unsafe, and brings only memchr.
-quick-xml = { version = "0.41.0", default-features = false }
+# ADR-102: books are XML; no unsafe, and brings only memchr. The names of HTML entities.
+quick-xml = { version = "0.41.0", default-features = false, features = ["escape-html"] }
 # ADR-091: a TLS key for each contact nearby; rustls brings ring already.
 ring = { version = "0.17.14", default-features = false, features = ["std"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
@@ -38,6 +38,8 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-native-roots"] }
 tor-rtcompat = { version = "0.49", default-features = false, optional = true }
 zeroize = "1.9.1"
+# ADR-102: EPUB; deflate only, by the flate2 that `image` brings.
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 zxcvbn = { version = "3.1.1", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

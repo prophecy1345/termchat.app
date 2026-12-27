@@ -20,7 +20,7 @@ fn failed(text: &str) -> String {
 }
 
 /// Each paragraph as `kind:text`, with `*` for bold and `/` for italic.
-fn plain(c: &Chapter) -> Vec<String> {
+pub(crate) fn plain(c: &Chapter) -> Vec<String> {
     let line = |p: &Paragraph| match p {
         Paragraph::Picture(n) => format!("picture:{n:?}"),
         Paragraph::Text { kind, spans } => {
@@ -39,7 +39,7 @@ fn plain(c: &Chapter) -> Vec<String> {
     c.paragraphs.iter().map(line).collect()
 }
 
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(3, 2)
         .write_to(&mut out, image::ImageFormat::Png)
@@ -130,13 +130,13 @@ fn nothing_unsafe_reaches_the_screen() {
 
 #[test]
 fn entities_and_the_dtd_are_not_expanded() {
-    let text = fb2("<body><p>&a;&file;</p></body>").replace(
+    let text = fb2("<body><p>&a;&file;&nbsp;</p></body>").replace(
         "?>\n",
         "?>\n<!DOCTYPE x [<!ENTITY a \"boom\"><!ENTITY file SYSTEM \"file:///etc/passwd\">]>",
     );
     assert_eq!(
         plain(&parse(&text).unwrap().book.chapters[0]),
-        ["Text:&a;&file;"]
+        ["Text:&a;&file;&nbsp;"]
     );
 }
 

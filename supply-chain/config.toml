@@ -379,6 +379,11 @@ criteria = "safe-to-deploy"
 version = "0.10.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.constant_time_eq]]
+version = "0.6.2"
+criteria = "safe-to-deploy"
+notes = "ADR-102: part of zip, which calls it only for encrypted archives; no build of ours turns those on. Not read line by line. Unsafe SIMD compares."
+
 [[exemptions.convert_case]]
 version = "0.10.0"
 criteria = "safe-to-deploy"
@@ -2199,6 +2204,11 @@ criteria = "safe-to-deploy"
 version = "3.5.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.typed-path]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "ADR-102: part of zip, for names when unpacking to disk, which we never do. Not read line by line. Unsafe casts between path types."
+
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
@@ -2511,6 +2521,11 @@ criteria = "safe-to-deploy"
 [[exemptions.zerotrie]]
 version = "0.2.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.zip]]
+version = "9.10.1"
+criteria = "safe-to-deploy"
+notes = "ADR-102: reads EPUB and zipped FB2, from anywhere. Reading was looked through, not line by line; its unsafe is in AES, writing archives, unpacking to disk and dates."
 
 [[exemptions.zlib-rs]]
 version = "0.6.8"
