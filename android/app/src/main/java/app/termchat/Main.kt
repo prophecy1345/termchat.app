@@ -86,9 +86,9 @@ class Main : ComponentActivity() {
         model.note = "reading the shared file…"
         // Audit 2026-11-30 F8: a cloud provider may take long; not on the main thread.
         lifecycleScope.launch {
-            val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@Main, uri) } }
+            val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@Main, uri).let { (name, bytes) -> Share(null, name, bytes, tellsPlace(bytes)) } } }
             if (seq != model.shareSeq) return@launch
-            read.onSuccess { (name, bytes) -> model.share = Share(null, name, bytes); model.note = "" }
+            read.onSuccess { model.share = it; model.note = "" }
                 .onFailure { model.note = it.message ?: "this file cannot be shared" }
         }
     }
@@ -211,7 +211,7 @@ private fun Root(m: Model) {
 }
 
 @Composable
-private fun Dialog(text: String, ok: String?, close: () -> Unit) = AlertDialog(
+internal fun Dialog(text: String, ok: String?, close: () -> Unit) = AlertDialog(
     onDismissRequest = { if (ok != null) close() },
     containerColor = Tc.surface,
         shape = corner,

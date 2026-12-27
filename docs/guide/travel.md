@@ -17,7 +17,7 @@ Do this a few days ahead, not at the airport.
 
 - **Your message history on this phone, notes and documents included.** A backup holds your identity and contacts, never messages. Save the documents you need somewhere else first.
 - **Linked devices.** A restore drops them: link them again.
-- **Messages in between.** What people send between the backup and your first message after the restore may never open. Warn those who matter.
+- **Messages in between.** What people send between the backup and the first connection of the restored app may never open. Warn those who matter.
 - **Your contacts on the trip.** The phone does not have them.
 
 ## Way 1: the account stays on a computer at home

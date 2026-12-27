@@ -11,9 +11,9 @@ From 0.96.0 two contacts can talk by voice. Calls are off by default: until you 
 
 ## Turn them on, both of you
 
-- **Desktop:** settings, **Contacts and devices**, **Voice calls**.
-- **Android:** ⋮ → **Settings → Security → Voice calls**. Android asks for the microphone and for notifications, which is how the phone rings.
-- **Terminal:** **Ctrl+P**, **s**, the **security** tab, **voice calls**. The terminal app has no sound: it shows who calls and lets you decline. Talk in the desktop app or on Android.
+- **Desktop:** settings, **Features**, **Voice calls**.
+- **Android:** ⋮ → **Settings → Features → Voice calls**. Android asks for the microphone and for notifications, which is how the phone rings.
+- **Terminal:** **Ctrl+P**, **s**, the **features** tab, **voice calls**. The terminal app has no sound: it shows who calls and lets you decline. Talk in the desktop app or on Android.
 
 Your accepted contacts are told that you take calls, nobody else. This goes along with your next message to them, or by itself a little later. With several devices, turn calls on on your main device too: it is the one that tells your contacts.
 

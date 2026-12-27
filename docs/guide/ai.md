@@ -13,7 +13,7 @@ The boundary is strict: the AI never reads your other chats. Only text you type 
 
 ## Turning it on
 
-Until you turn on **AI contacts** in the settings, the apps show no AI menu, tab or button: terminal **Ctrl+P → s**, tab **interface**; desktop **Settings → Appearance**; Android ⋮ → **Settings → Appearance**. Once an AI contact exists, everything stays visible even with the setting off. Then:
+Until you turn on **AI contacts** in the settings, the apps show no AI menu, tab or button: terminal **Ctrl+P → s**, tab **features**; on the desktop and on Android **Settings → Features**. Once an AI contact exists, everything stays visible even with the setting off. Then:
 
 - **Terminal:** **Ctrl+P**, then **q** for the AI settings, or **d** in the same menu to add one directly. (`i` already means an incognito invite.)
 - **Desktop:** **Settings → AI → Add AI contact**, or **Add → AI contact** at the bottom left. **Fill in** puts a preset address into the form.

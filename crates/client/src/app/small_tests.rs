@@ -237,7 +237,7 @@ async fn a_small_window_follows_the_cursor() {
 }
 
 /// ADR-094: nearby asks before it turns on, goes off at once, is kept for the
-/// next start, and never takes the place of the wipe.
+/// next start.
 #[tokio::test(flavor = "multi_thread")]
 async fn nearby_asks_before_it_turns_on() {
     let (dir, mut app) = deck("nearby");
@@ -245,17 +245,25 @@ async fn nearby_asks_before_it_turns_on() {
         let s = app.settings.clone();
         main(app).settings_rows(&s, 3)[at].0.clone()
     };
-    assert!(label(&mut app, 8).starts_with("nearby"));
-    assert!(label(&mut app, 9).starts_with("LoRa radio"));
-    assert!(label(&mut app, 10).starts_with("carry messages"));
-    assert!(label(&mut app, 11).starts_with("voice calls"));
-    assert!(label(&mut app, 12).starts_with("no voice messages"));
-    assert!(label(&mut app, 13).starts_with("wipe"));
+    for (at, name) in [
+        "AI contacts",
+        "status",
+        "voice calls",
+        "no voice messages",
+        "nearby",
+        "carry messages",
+        "LoRa radio",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(label(&mut app, at).starts_with(name), "{name}");
+    }
     let choose = |app: &mut App, at| {
         main(app).popup = Some(Popup::Settings { tab: 3, at });
         press(app, KeyCode::Enter);
     };
-    choose(&mut app, 8);
+    choose(&mut app, 4);
     assert!(matches!(main(&mut app).popup, Some(Popup::Nearby)));
     let shot = draw(&app, (80, 24)).all();
     assert!(
@@ -266,29 +274,32 @@ async fn nearby_asks_before_it_turns_on() {
     press(&mut app, KeyCode::Esc);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
 
-    choose(&mut app, 8);
+    choose(&mut app, 4);
     press(&mut app, KeyCode::Char('y'));
     assert!(app.settings.nearby && main(&mut app).engine.nearby_running());
     let path = settings::path(&main(&mut app).path);
     assert!(Settings::load(&path).nearby);
-    choose(&mut app, 8);
+    choose(&mut app, 4);
     assert!(!app.settings.nearby && !main(&mut app).engine.nearby_running());
     assert!(!Settings::load(&path).nearby);
-    choose(&mut app, 13);
-    assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
-    // A linked device has only the calls, and the wipe stays the last one.
+    // A linked device has only what is not between main devices.
     main(&mut app).engine.data.primary = Some(termchat_core::proto::Identity {
         ed25519: [1; 32],
         curve25519: [2; 32],
         signature: [3; 64],
     });
-    assert!(label(&mut app, 8).starts_with("voice calls"));
-    choose(&mut app, 8);
+    let s = app.settings.clone();
+    assert_eq!(main(&mut app).settings_rows(&s, 3).len(), 3);
+    choose(&mut app, 2);
     press(&mut app, KeyCode::Esc);
     let back = &main(&mut app).popup;
-    assert!(matches!(back, Some(Popup::Settings { tab: 3, at: 8 })));
-    assert!(label(&mut app, 9).starts_with("wipe"));
-    choose(&mut app, 9);
+    assert!(matches!(back, Some(Popup::Settings { tab: 3, at: 2 })));
+    // The wipe stays the last one of its own tab.
+    let rows = main(&mut app).settings_rows(&s, 4);
+    let last = rows.len() - 1;
+    assert!(rows[last].0.starts_with("wipe"));
+    main(&mut app).popup = Some(Popup::Settings { tab: 4, at: last });
+    press(&mut app, KeyCode::Enter);
     assert!(matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.kind == Kind::Wipe));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -340,7 +351,7 @@ async fn messages_go_and_come_in_files() {
         rows.iter().filter(|(_, l)| l.contains("messages")).count()
     };
     assert_eq!(rows(&mut app), 0);
-    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 10 });
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 5 });
     press(&mut app, KeyCode::Enter);
     assert!(matches!(main(&mut app).popup, Some(Popup::Carry)));
     press(&mut app, KeyCode::Enter);
@@ -427,7 +438,7 @@ async fn messages_go_and_come_in_files() {
     assert!(
         matches!(&main(&mut app).popup, Some(Popup::Form(f)) if f.error.contains("not a file with"))
     );
-    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 10 });
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 5 });
     press(&mut app, KeyCode::Enter);
     assert!(!app.settings.carry && !Settings::load(&path).carry);
     assert_eq!(rows(&mut app), 0);
@@ -441,7 +452,7 @@ async fn the_radio_asks_for_a_board() {
     use termchat_engine::engine::RadioView;
     let (dir, mut app) = deck("lora");
     let choose = |app: &mut App| {
-        main(app).popup = Some(Popup::Settings { tab: 3, at: 9 });
+        main(app).popup = Some(Popup::Settings { tab: 3, at: 6 });
         press(app, KeyCode::Enter);
     };
     choose(&mut app);
@@ -728,7 +739,7 @@ async fn a_call_shows_who_and_is_declined() {
     press(&mut app, KeyCode::Enter);
     assert!(main(&mut app).status.starts_with("unknown command"));
     main(&mut app).input = Input::default();
-    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 11 });
+    main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 2 });
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Enter);
     assert!(!app.settings.calls);
@@ -742,7 +753,7 @@ async fn a_call_shows_who_and_is_declined() {
     assert!(app.settings.calls && Settings::load(&path).calls);
     // ADR-100: the row below, without a question; Enter again takes it back.
     for on in [true, false] {
-        main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 12 });
+        main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 3 });
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.settings.no_voice, on);
         assert_eq!(Settings::load(&path).no_voice, on);

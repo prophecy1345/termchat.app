@@ -203,7 +203,7 @@ fun Add(m: Model) = Panel(m, "Add contact") {
         Line()
         Text("AI CONTACT", style = Tc.caps)
         Text("AI is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
-        Flat("Add AI contact") { m.aiForm = true; m.screen = Screen.Settings(4) }
+        Flat("Add AI contact") { m.aiForm = true; m.screen = Screen.Settings(AI_TAB) }
     }
     if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
 }
@@ -273,6 +273,9 @@ fun News(m: Model) = Panel(m, "What's new") {
         }
     }
 }
+
+/** Of the settings, for those who open it from elsewhere. */
+internal const val AI_TAB = 6
 
 @Composable
 fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
@@ -446,8 +449,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     // Two rows of two: four tabs in a row do not fit a phone in monospace.
     // Rule 18: no AI tab until the setting is on or an AI contact exists.
     val ai = m.aiShown()
-    listOf("Appearance", "Notifications", "Security", "About", "AI", "Emoji").withIndex()
-        .filter { (i, _) -> ai || i != 4 }.chunked(2).forEach { pair ->
+    listOf("Appearance", "Notifications", "Features", "Security", "Emoji", "About", "AI").withIndex()
+        .filter { (i, _) -> ai || i != AI_TAB }.chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { (i, name) ->
                 val on = i == tab
@@ -458,7 +461,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
                     Text(name, style = Tc.mono.copy(color = if (on) Tc.lime else Tc.text), maxLines = 1)
-                    if (i == 2 && !a.backedUp()) PixelIcon("dot", Tc.lime, 10.dp)
+                    if (i == 3 && !a.backedUp()) PixelIcon("dot", Tc.lime, 10.dp)
                 }
             }
         }
@@ -503,10 +506,6 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     MenuRow("Show formatting: ${if (m.showFormatting) "on" else "off"}", "Display Markdown in messages") {
         m.toggleFormatting()
     }
-    MenuRow(
-        "AI contacts: ${if (m.aiContactsOn) "on" else "off"}",
-        "Chat with an AI model of your choice. AI contacts are not end-to-end encrypted.",
-    ) { m.aiContactsOn(!m.aiContactsOn) }
     }
     if (tab == 1) {
     MenuRow(
@@ -538,11 +537,6 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             "Off: neither.",
     ) { m.receiptsOn(m.receipts, !m.readReceipts) }
     MenuRow(
-        "Status: ${if (m.statusEnabled) "on" else "off"}",
-        "Set yours with the menu in the chat list; the contacts see it inside the encryption, " +
-            "and you see theirs. Off: nothing is shown to anyone.",
-    ) { m.statusOn(!m.statusEnabled) }
-    MenuRow(
         "Stay connected in the background: ${if (m.stay) "on" else "off"}",
         "Messages arrive while the app is closed. Costs battery, shows a permanent " +
             "\"termchat.app is connected\" notice, and keeps your keys in memory: " +
@@ -572,6 +566,44 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     }
     }
     if (tab == 2) {
+    MenuRow(
+        "AI contacts: ${if (m.aiContactsOn) "on" else "off"}",
+        "Chat with an AI model of your choice. AI contacts are not end-to-end encrypted.",
+    ) { m.aiContactsOn(!m.aiContactsOn) }
+    MenuRow(
+        "Status: ${if (m.statusEnabled) "on" else "off"}",
+        "Set yours with the menu in the chat list; the contacts see it inside the encryption, " +
+            "and you see theirs. Off: nothing is shown to anyone.",
+    ) { m.statusOn(!m.statusEnabled) }
+    MenuRow(
+        "Voice calls: ${if (m.callsOn) "on" else "off"}",
+        if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
+        else "They ring here if your main device has calls on too.",
+    ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
+    MenuRow(
+        "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
+        "A microphone over the message box. Those you receive can be played anyway.",
+    ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
+    // ADR-100: the main device tells the contacts.
+    if (a.isPrimary()) MenuRow(
+        "Do not send me voice messages: ${if (m.noVoiceOn) "on" else "off"}",
+        "Your contacts are told, and their app does not record one for you. One that comes anyway, in a group too, is erased.",
+    ) { m.noVoiceOn(!m.noVoiceOn) }
+    // Between main devices only (ADR-091): a linked one has nothing to switch.
+    if (a.isPrimary()) {
+        val denied = m.nearbyOn && !Nearby.allowed(context)
+        MenuRow(
+            "Nearby: ${if (denied) "no permission" else if (m.nearbyOn) "on" else "off"}",
+            if (denied) "Android does not let termchat.app use the local network. Turn nearby off and on to be asked again, or allow \"Nearby devices\" in Android's settings."
+            else "Messages to contacts on the same Wi-Fi go from phone to phone, without the relay and without the internet. Text only, no groups.",
+        ) { if (m.nearbyOn) m.nearbyOn(false) else askNearby = true }
+        MenuRow(
+            "Carry messages by hand: ${if (m.carryOn) "on" else "off"}",
+            "Messages and documents to a contact in a file, on a USB stick, when there is no network at all. Not for groups.",
+        ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
+    }
+    }
+    if (tab == 3) {
     MenuRow("Back up your identity", "Identity and contacts, no messages. Keep it off this phone.", dot = !a.backedUp()) { open("backup") }
     MenuRow("Change password") { open("password") }
     MenuRow("Duress password", "Typing it at unlock erases everything") { open("duress") }
@@ -616,39 +648,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         "With Tor, chats connect over 30 s after unlock so the relay cannot tie them together. " +
             "On: the chat you open skips that wait, and the relay may see which chat you opened.",
     ) { a.setHurryOpen(!a.hurryOpen()); m.changed() }
-    // Between main devices only (ADR-091): a linked one has nothing to switch.
-    if (a.isPrimary()) {
-        val denied = m.nearbyOn && !Nearby.allowed(context)
-        MenuRow(
-            "Nearby: ${if (denied) "no permission" else if (m.nearbyOn) "on" else "off"}",
-            if (denied) "Android does not let termchat.app use the local network. Turn nearby off and on to be asked again, or allow \"Nearby devices\" in Android's settings."
-            else "Messages to contacts on the same Wi-Fi go from phone to phone, without the relay and without the internet. Text only, no groups.",
-        ) { if (m.nearbyOn) m.nearbyOn(false) else askNearby = true }
-        MenuRow(
-            "Carry messages by hand: ${if (m.carryOn) "on" else "off"}",
-            "Messages and documents to a contact in a file, on a USB stick, when there is no network at all. Not for groups.",
-        ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
-    MenuRow(
-        "Voice calls: ${if (m.callsOn) "on" else "off"}",
-        if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
-        else "They ring here if your main device has calls on too.",
-    ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
-    MenuRow(
-        "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
-        "A microphone over the message box. Those you receive can be played anyway.",
-    ) { if (m.voiceOn) m.voiceOn(false) else askVoice = true }
-    // ADR-100: the main device tells the contacts.
-    if (a.isPrimary()) MenuRow(
-        "Do not send me voice messages: ${if (m.noVoiceOn) "on" else "off"}",
-        "Your contacts are told, and their app does not record one for you. Groups stay as they are.",
-    ) { m.noVoiceOn(!m.noVoiceOn) }
-    }
-    if (tab == 3) {
+    if (tab == 5) {
     MenuRow("What's new") { m.screen = Screen.News }
     MenuRow("termchat.app ${app.termchat.engine.version()}", "Your fingerprint ${a.fingerprint()}") {}
     }
-    if (tab == 5) {
+    if (tab == 4) {
     Text("Packs travel as encrypted documents and install only after you choose Add pack.", style = Tc.small)
     Flat("Add pack") { addPack.launch(arrayOf("*/*")) }
     val packs = runCatching { a.emojiPacks() }.getOrDefault(emptyList())
@@ -699,7 +704,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         })
     }
     }
-    if (tab == 4) {
+    if (tab == AI_TAB) {
     Text("AI is not a person. Everything sent there goes to the provider, without termchat end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
     Text("A preset fills only the base URL; type the model yourself. HTTPS is required except on localhost.", style = Tc.small)
     for ((label, preset) in listOf(
@@ -742,7 +747,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     }
     }
 
-    if (result.isNotEmpty() && form == null) Text(result, style = Tc.small.copy(color = Tc.lime))
+    // Over the page: at its end the line would be off the screen.
+    if (result.isNotEmpty() && form == null) Dialog(result, "OK") { result = "" }
     val which = form ?: return@Panel
     AlertDialog(
         onDismissRequest = { form = null },

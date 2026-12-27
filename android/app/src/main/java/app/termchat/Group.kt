@@ -107,12 +107,20 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
+    var askPlace by remember { mutableStateOf<(() -> Unit)?>(null) }
+    askPlace?.let { AskPlace(m, { askPlace = null }, it) }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        m.slow({ readDocument(context, uri, MAX_GROUP_FILE).let { (name, bytes) -> a.sendGroupFileInChannel(index, g.id, channel, name, bytes) } }) { r ->
+        val sent = { r: Result<Unit> ->
             r.onSuccess { m.note = "" }.onFailure(fail)
             m.changed()
         }
+        val into = channel
+        m.slow({
+            val (name, bytes) = readDocument(context, uri, MAX_GROUP_FILE)
+            val send: () -> Unit = { a.sendGroupFileInChannel(index, g.id, into, name, bytes) }
+            if (tellsPlace(bytes)) askPlace = { m.slow(send, sent) } else send()
+        }, sent)
     }
     // Its id outlives a rotation under the system's dialog (audit 2026-12-24, 11).
     var saving by rememberSaveable(g.id) { mutableStateOf<Long?>(null) }
@@ -367,7 +375,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             leading = {
                 if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime, Modifier.padding(start = 10.dp, bottom = 14.dp))
                 Box(
-                    Modifier.size(40.dp).clickable(enabled = !g.left) { attach.launch(arrayOf("*/*")) },
+                    Modifier.size(40.dp).semantics { contentDescription = "Attach a file" }.clickable(enabled = !g.left) { attach.launch(arrayOf("*/*")) },
                     contentAlignment = Alignment.Center,
                 ) { Paperclip(if (g.left) Tc.line else Tc.dim) }
             },

@@ -52,7 +52,7 @@ Messages arrive while the app is open. For new messages while it is closed, pick
 
 ## Nearby, without the internet
 
-Two contacts on the same Wi-Fi can write to each other from phone to phone, with no relay and no internet. It is off by default: **Settings → Security → Nearby**, on both phones.
+Two contacts on the same Wi-Fi can write to each other from phone to phone, with no relay and no internet. It is off by default: **Settings → Features → Nearby**, on both phones.
 
 - You must be contacts already, and both apps must have had internet once after Nearby was turned on, to give each other the keys for it. That takes about a minute.
 - **NEARBY** under the name in a chat means the two phones talk directly now. What you write goes that way first; the relay hears nothing of a message the other phone has confirmed.

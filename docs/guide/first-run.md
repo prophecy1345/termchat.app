@@ -14,7 +14,7 @@ The first start makes your identity: a key pair on this device, sealed with your
 | Field | What it is |
 |---|---|
 | Relay URL | Filled in with the project's public relay, `wss://relay.termchat.app/`. Keep it, or type the address of [your own relay](../self-host.md). |
-| Relay onion URL | The same relay as a Tor onion address. Needed only with Tor; for another relay, its own onion address or nothing. |
+| Relay onion URL | The same relay as a Tor onion address. Needed only with Tor; for another relay, its own onion address or nothing. The app refuses the public relay's onion address beside another relay URL (since 0.98.1). |
 | Use Tor | Yes hides your IP address from the relay and from your internet provider. The first connection then takes 10 to 30 seconds. No connects directly and is faster. See [Tor and bridges](tor.md). |
 | Nickname | What your contacts see. It is the only thing anyone learns about you; no real name needed. Up to 64 bytes. |
 | Password | Encrypts everything on your disk. Make it strong, and write it down: it cannot be recovered. |

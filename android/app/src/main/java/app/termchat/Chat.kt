@@ -103,6 +103,20 @@ internal fun readDocument(
     return name to bytes
 }
 
+/** A photo that says inside where it was taken (EXIF). Only for one the user
+ *  sends, never for a received file (rule 9). */
+internal fun tellsPlace(bytes: ByteArray): Boolean = runCatching {
+    android.media.ExifInterface(bytes.inputStream()).getAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE) != null
+}.getOrDefault(false)
+
+/** Asks before such a photo goes: documents travel byte for byte (ADR-017). */
+@Composable
+internal fun AskPlace(m: Model, close: () -> Unit, send: () -> Unit) = Confirm(
+    m, "Send the place too?",
+    "This photo holds the place where it was taken, and files go as they are. Whoever gets it can read the place.",
+    "Send", close, send,
+)
+
 /** An AI attachment; an image is decoded by the isolated decoder only, never
  *  in this process (audit 2026-12-21 F-2818). Off the main thread; [bytes] is
  *  zeroed by the decoder for an image, by the caller otherwise. */
@@ -243,6 +257,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     // Audit 2026-11-30 F8, G8: reading, encrypting and keeping it, all off
     // the main thread; a call on `a` after a lock fails, it does not crash.
     var attachmentRecipient by rememberSaveable { mutableStateOf<String?>(null) }
+    var askPlace by remember { mutableStateOf<(() -> Unit)?>(null) }
+    askPlace?.let { AskPlace(m, { askPlace = null }, it) }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val recipient = attachmentRecipient ?: return@rememberLauncherForActivityResult
         attachmentRecipient = null
@@ -250,15 +266,14 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         val instruction = text.text
         m.slow({
             val (name, bytes) = readDocument(context, uri)
-            try {
-                if (c.ai) {
-                    prepareAi(context, m, a, index, name, bytes)
-                } else {
-                    a.sendFile(index, recipient, name, bytes)
+            val send = { try { a.sendFile(index, recipient, name, bytes) } finally { bytes.fill(0) } }
+            when {
+                c.ai -> try { prepareAi(context, m, a, index, name, bytes) } finally { bytes.fill(0) }
+                tellsPlace(bytes) -> {
+                    askPlace = { m.slow(send) { r -> m.note = r.exceptionOrNull()?.let { it.message ?: "$it" } ?: ""; m.changed() } }
                     null
                 }
-            } finally {
-                bytes.fill(0)
+                else -> { send(); null }
             }
         }) { r ->
             r.onSuccess { preview ->
@@ -583,6 +598,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 }
                 Box(
                     Modifier.size(40.dp)
+                        .semantics { contentDescription = "Attach a file" }
                         .clickable(enabled = !closed && !c.request) {
                             attachmentRecipient = c.fingerprint
                             attach.launch(arrayOf("*/*"))
@@ -789,7 +805,7 @@ internal fun AiMenu(m: Model, c: ContactView, item: @Composable (String, () -> U
     item("Disappearing: ${span(c.expiresIn)}") { runCatching { a.nextTimer(c.index) }; m.changed() }
     KeepOpen("Mute: ${c.mute}") { runCatching { a.nextMute(c.index) }; m.changed() }
     item("Icon") { m.picking = Place.Chat(c.index) }
-    item("AI settings") { m.screen = Screen.Settings(4) }
+    item("AI settings") { m.screen = Screen.Settings(AI_TAB) }
     item("Clear history") { ask("clear") }
     item("Delete") { ask("delete") }
 }

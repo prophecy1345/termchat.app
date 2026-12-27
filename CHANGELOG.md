@@ -3,6 +3,31 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.98.1
+
+- **Panic wipe on Android** waits its three seconds by the clock. With
+  animations turned off in Android, one tap on the title erased everything.
+- **Your own relay:** the first screen no longer accepts your relay URL next to
+  the public relay's onion address. With Tor on, only the public relay was used,
+  and nothing said so. In the terminal and the desktop app too.
+- **After a restore** your contacts hear of it at the first connection. If the
+  backup came from an account with linked devices or restored before, they heard
+  only with your first message: what they wrote until then was lost, and went to
+  the dropped devices too (ADR-087, amendment 1).
+- Android: before a photo that holds the place where it was taken goes out, the
+  app says so. Results in Settings show in a window, not below the screen. The
+  attach button has a name for TalkBack. The scanner says what to check when the
+  camera is not allowed.
+
+- **Do not send me voice messages** now means it: one that comes anyway, from an
+  older version or in a group, is erased, and the chat shows "Voice message not
+  taken". Before, it stayed as a document without Play (ADR-100, amendment 2).
+- **Settings → Features**, in every app: AI contacts, status, voice calls, voice
+  messages, nearby, carrying by hand and LoRa are in one place now, no longer
+  spread over Security, Appearance and Notifications.
+
+Most of this was found by an F-Droid tester; thank you.
+
 ## 0.98.0
 
 - **Voice calls and voice messages** are no longer marked experimental: both now

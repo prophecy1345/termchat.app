@@ -29,9 +29,6 @@ import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.sizeText
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -434,6 +431,7 @@ internal fun ShareTo(m: Model) {
                 Text(what, style = Tc.small)
                 if (share.name != null) Text("It goes as soon as you pick a chat. termchat never opens files.", style = Tc.small)
                 else Text("It goes into the message field; you send it.", style = Tc.small)
+                if (share.place) Text("This photo holds the place where it was taken. Whoever gets it can read the place.", style = Tc.small.copy(color = Tc.warn))
                 if (chats.isEmpty() && groups.isEmpty()) Text("No chat to share to yet.", style = Tc.mono.copy(color = Tc.dim))
                 chats.forEach { c ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
@@ -478,22 +476,28 @@ internal fun ShareTo(m: Model) {
 @Composable
 private fun PanicHold(wipe: () -> Unit, content: @Composable () -> Unit) {
     val run by rememberUpdatedState(wipe)
-    val progress = remember { Animatable(0f) }
+    var progress by remember { mutableFloatStateOf(0f) }
     Column(
         Modifier.pointerInput(Unit) {
             coroutineScope {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
-                    val hold = launch { progress.animateTo(1f, tween(3000, easing = LinearEasing)); run() }
+                    // By the clock, not an animation: with animations off in
+                    // Android one ends at once, and a tap would wipe.
+                    val hold = launch {
+                        val start = withFrameMillis { it }
+                        while (progress < 1f) progress = withFrameMillis { (it - start) / 3000f }
+                        run()
+                    }
                     waitForUpOrCancellation()
                     hold.cancel()
-                    launch { progress.snapTo(0f) }
+                    progress = 0f
                 }
             }
         // TalkBack has no hold: a custom action, reached only on purpose.
         }.semantics { customActions = listOf(CustomAccessibilityAction("Panic wipe") { run(); true }) },
     ) {
         content()
-        if (progress.value > 0f) Box(Modifier.fillMaxWidth(progress.value).height(2.dp).background(Tc.danger))
+        if (progress > 0f) Box(Modifier.fillMaxWidth(progress.coerceAtMost(1f)).height(2.dp).background(Tc.danger))
     }
 }

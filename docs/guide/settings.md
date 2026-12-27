@@ -9,8 +9,8 @@ description: "termchat.app settings in the terminal, desktop and Android apps: c
 
 ## Opening settings
 
-- **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI (once **AI contacts** is on in the interface tab). **Tab** or a click switches tabs (theme, notifications, interface, security, ai), **↑/↓** move, **Enter** or a click changes the value.
-- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
+- **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI (once **AI contacts** is on in the features tab). **Tab** or a click switches tabs (theme, notifications, interface, features, security, ai, emoji), **↑/↓** move, **Enter** or a click changes the value.
+- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Features**, **Security**, **AI**, **Emoji**. What you turn on when you want it (AI contacts, status, calls, voice messages, nearby, carrying by hand) is under **Features** in every app since 0.98.1.
 - **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 
 The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe, and on Android the app icon and panic wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md). The optional AI pseudo-contact is described in [AI contact](ai.md).
@@ -57,7 +57,7 @@ The **interface** tab turns the mouse on or off. While it is on, the terminal's 
 
 From 0.93.0 the terminal and desktop apps can write to a contact on the same local network with no relay and no internet, to another computer or to an [Android phone](android.md#nearby-without-the-internet) with 0.91.0 or later. It is off by default and works on your main device only.
 
-- **Terminal:** **Ctrl+P**, **s**, the **security** tab, **nearby**. **Desktop:** settings, **Contacts and devices**, **Nearby**.
+- **Terminal:** **Ctrl+P**, **s**, the **features** tab, **nearby**. **Desktop:** settings, **Features**, **Nearby**.
 - The rules are those of the phone: you are contacts already, both have it on, both were online once after that; texts, edits, deletes and reactions in a chat between two people; the rest waits for the relay.
 - **nearby** in the chat's header means the two devices talk directly now. A message that went that way is marked until you lock or close the app.
 - It works while the app is open and unlocked. `termchat daemon` and the other commands do not use it.
@@ -74,7 +74,7 @@ Kilometres instead of one network: [the LoRa radio](raspberry-pi.md#lora-radio-e
 
 From 0.94.0 messages, and from 0.95.0 documents too, can go to a contact in a file, on a USB stick or a memory card, for when neither of you has a network. It is off by default and works on your main device only, in the terminal, the desktop app and on Android. Both of you need 0.94.0 or later, for documents 0.95.0.
 
-- **Turn it on, both of you.** **Terminal:** **Ctrl+P**, **s**, the **security** tab, **carry messages by hand**. **Desktop:** settings, **Contacts and devices**. **Android:** **Settings → Security**. Do it before you lose the network: what the relay took earlier is not in the file.
+- **Turn it on, both of you.** **Terminal:** **Ctrl+P**, **s**, the **features** tab, **carry messages by hand**. **Desktop:** settings, **Features**. **Android:** **Settings → Features**. Do it before you lose the network: what the relay took earlier is not in the file.
 - **Save:** open the chat, then **History** → **Save messages to a file** in its menu (**Ctrl+P**, **r** in the terminal), and choose the stick. The file holds everything that contact has not confirmed. If it is lost, save a new one: it has everything again.
 - **Open:** **History** → **Open a file with messages** in the menu of any chat with a contact (**Ctrl+P**, **j**). The app finds out by itself who it is from. Opening it twice does no harm.
 - **Documents** of up to 25 MiB go along, up to 32 of them and 64 MiB in one file, the oldest first. What does not fit waits for the next file, and the app says so. The contact finds them in the chat and saves or discards them there, as usual; nothing opens by itself. If there is no room for one, they save or discard others and open the file again.

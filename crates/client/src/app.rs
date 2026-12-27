@@ -463,13 +463,15 @@ pub enum Doc {
 }
 
 /// The AI tab of the settings window.
-pub const AI_TAB: usize = 4;
+pub const AI_TAB: usize = 5;
+const EMOJI_TAB: usize = 6;
 
 /// Tabs of the settings window.
-pub const TABS: [&str; 6] = [
+pub const TABS: [&str; 7] = [
     "theme",
     "notifications",
     "interface",
+    "features",
     "security",
     "ai",
     "emoji",
@@ -1136,11 +1138,6 @@ impl Main {
         let i = self.engine.index(&key)?;
         (stage == engine::CallStage::Ringing)
             .then(|| crate::ui::name(self, &self.engine.data.contacts[i]))
-    }
-
-    /// Where voice calls are in the settings: after what only a main device has.
-    fn calls_row(&self) -> usize {
-        if self.engine.is_primary() { 11 } else { 8 }
     }
 
     fn public_invite(&mut self, renew: bool) -> Option<Popup> {
@@ -2964,7 +2961,7 @@ impl Main {
 
     pub fn settings_rows(&self, s: &Settings, tab: usize) -> Vec<(String, bool)> {
         let row = |label: &str, on: bool| (label.to_string(), on);
-        if tab == 5 {
+        if tab == EMOJI_TAB {
             let mut rows = vec![row("add pack from file", false)];
             rows.extend(self.engine.emoji_packs().iter().map(|pack| {
                 let bad = if pack.valid { "" } else { " — invalid" };
@@ -2998,16 +2995,47 @@ impl Main {
                     row("system notification: \"termchat: new message\"", s.notify),
                     row("delivery receipts: tell contacts it arrived", s.receipts),
                     row("read receipts: send yours, see theirs", s.read_receipts),
-                    row("Status: show yours, see theirs", s.status),
                 ]
             }
             2 => vec![
                 row("mouse (off: the terminal selects text)", s.mouse),
                 row("show formatting", s.show_formatting),
                 row("Vim keys", s.vim_keys),
-                row("AI contacts (not end-to-end encrypted)", s.ai_contacts),
             ],
-            3 => [
+            3 => {
+                let mut rows = vec![
+                    row("AI contacts (not end-to-end encrypted)", s.ai_contacts),
+                    row("status: show yours, see theirs", s.status),
+                    // ADR-098.
+                    row("voice calls: see who calls", s.calls),
+                ];
+                // ADR-091, ADR-095, ADR-097, ADR-100: on the main device only.
+                if self.engine.is_primary() {
+                    let lora = match s.lora {
+                        Some(_) => {
+                            format!("LoRa radio (experimental): {}", self.engine.radio_says())
+                        }
+                        None => "LoRa radio (experimental)".into(),
+                    };
+                    rows.extend([
+                        row(
+                            "no voice messages, please: your contacts are told",
+                            s.no_voice,
+                        ),
+                        row(
+                            "nearby: contacts on the same network, also without the internet",
+                            s.nearby,
+                        ),
+                        row(
+                            "carry messages by hand: in a file, without any network",
+                            s.carry,
+                        ),
+                        row(&lora, s.lora.is_some()),
+                    ]);
+                }
+                rows
+            }
+            4 => vec![
                 row(
                     &format!(
                         "back up your identity{}",
@@ -3041,44 +3069,8 @@ impl Main {
                     ),
                     false,
                 ),
-            ]
-            .into_iter()
-            // ADR-091, ADR-095: between main devices only.
-            .chain(self.engine.is_primary().then(|| {
-                row(
-                    "nearby: contacts on the same network, also without the internet",
-                    s.nearby,
-                )
-            }))
-            .chain(self.engine.is_primary().then(|| {
-                let says = match s.lora {
-                    Some(_) => format!("LoRa radio (experimental): {}", self.engine.radio_says()),
-                    None => "LoRa radio (experimental)".into(),
-                };
-                row(&says, s.lora.is_some())
-            }))
-            // ADR-097.
-            .chain(self.engine.is_primary().then(|| {
-                row(
-                    "carry messages by hand: in a file, without any network",
-                    s.carry,
-                )
-            }))
-            // ADR-098.
-            .chain([
-                row("voice calls: see who calls", s.calls),
-            ])
-            // ADR-100: the main device tells the contacts.
-            .chain(self.engine.is_primary().then(|| {
-                row(
-                    "no voice messages, please: your contacts are told",
-                    s.no_voice,
-                )
-            }))
-            .chain([
                 row("wipe everything from this device", false),
-            ])
-            .collect(),
+            ],
             _ => self
                 .ai_rows()
                 .into_iter()
@@ -3135,7 +3127,7 @@ impl Main {
     }
 
     fn settings_act(&mut self, tab: usize, at: usize, s: &mut Settings) -> Option<Popup> {
-        if tab == 5 {
+        if tab == EMOJI_TAB {
             return match at {
                 0 => Some(Popup::AddPack(Input::default())),
                 n => Some(Popup::Pack {
@@ -3156,36 +3148,16 @@ impl Main {
             };
         }
         match (tab, at) {
-            (3, 0) => return Some(self.backup_form()),
-            (3, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
-            (3, 2) => return Some(Popup::Form(Form::new(Kind::Duress))),
-            (3, 3) => return Some(Popup::Notice(self.engine.toggle_tor())),
-            (3, 4) => {
-                return Some(Popup::Bridges {
-                    lines: self.engine.data.bridges.clone(),
-                    input: Input::default(),
-                    error: String::new(),
-                });
-            }
-            (3, 5) => {
-                let on = !self.engine.data.shared_link;
-                return Some(Popup::Notice(match self.engine.set_shared_link(on) {
-                    Ok(done) | Err(done) => done,
-                }));
-            }
-            (3, 6) => {
-                let on = !self.engine.data.hurry_open;
-                self.engine.set_hurry_open(on);
-            }
-            (3, 7) => s.next_lock(),
-            (3, 8) if self.engine.is_primary() => {
+            (3, 0) => s.ai_contacts = !s.ai_contacts,
+            (3, 1) => s.status = !s.status,
+            (3, 4) if self.engine.is_primary() => {
                 if !s.nearby {
                     return Some(Popup::Nearby);
                 }
                 s.nearby = false;
                 self.engine.set_nearby(false);
             }
-            (3, 9) if self.engine.is_primary() => {
+            (3, 6) if self.engine.is_primary() => {
                 if s.lora.is_none() {
                     let port = termchat_engine::board::ports().into_iter().next();
                     let port = Input::from(port.unwrap_or_default().as_str());
@@ -3194,25 +3166,47 @@ impl Main {
                 s.lora = None;
                 self.engine.set_radio(false);
             }
-            (3, 10) if self.engine.is_primary() => {
+            (3, 5) if self.engine.is_primary() => {
                 if !s.carry {
                     return Some(Popup::Carry);
                 }
                 s.carry = false;
                 self.engine.set_carry(false);
             }
-            (3, n) if n == self.calls_row() => {
+            (3, 2) => {
                 if !s.calls {
                     return Some(Popup::Calls);
                 }
                 s.calls = false;
                 self.engine.set_calls(false);
             }
-            (3, n) if self.engine.is_primary() && n == self.calls_row() + 1 => {
+            (3, 3) if self.engine.is_primary() => {
                 s.no_voice = !s.no_voice;
                 self.engine.set_no_voice(s.no_voice);
             }
-            (3, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
+            (4, 0) => return Some(self.backup_form()),
+            (4, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
+            (4, 2) => return Some(Popup::Form(Form::new(Kind::Duress))),
+            (4, 3) => return Some(Popup::Notice(self.engine.toggle_tor())),
+            (4, 4) => {
+                return Some(Popup::Bridges {
+                    lines: self.engine.data.bridges.clone(),
+                    input: Input::default(),
+                    error: String::new(),
+                });
+            }
+            (4, 5) => {
+                let on = !self.engine.data.shared_link;
+                return Some(Popup::Notice(match self.engine.set_shared_link(on) {
+                    Ok(done) | Err(done) => done,
+                }));
+            }
+            (4, 6) => {
+                let on = !self.engine.data.hurry_open;
+                self.engine.set_hurry_open(on);
+            }
+            (4, 7) => s.next_lock(),
+            (4, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
             (0, _) => {
                 s.theme = theme::THEMES
                     .get(at)
@@ -3235,12 +3229,10 @@ impl Main {
             }
             (1, 4) => s.notify = !s.notify,
             (1, 5) => s.receipts = !s.receipts,
-            (1, 6) => s.read_receipts = !s.read_receipts,
-            (1, _) => s.status = !s.status,
+            (1, _) => s.read_receipts = !s.read_receipts,
             (2, 0) => s.mouse = !s.mouse,
             (2, 1) => s.show_formatting = !s.show_formatting,
             (2, 2) => s.vim_keys = !s.vim_keys,
-            (2, 3) => s.ai_contacts = !s.ai_contacts,
             _ => {}
         }
         (self.engine.receipts, self.engine.read_receipts) = (s.receipts, s.read_receipts);
@@ -3678,9 +3670,9 @@ impl Main {
                     if let Err(e) = settings.save(&settings::path(&self.path)) {
                         self.status = format!("cannot save settings: {e}");
                     }
-                    Some(Popup::Settings { tab: 3, at: 8 })
+                    Some(Popup::Settings { tab: 3, at: 4 })
                 }
-                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 8 }),
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 4 }),
                 _ => Some(Popup::Nearby),
             },
             Popup::Carry => match k.code {
@@ -3690,26 +3682,23 @@ impl Main {
                     if let Err(e) = settings.save(&settings::path(&self.path)) {
                         self.status = format!("cannot save settings: {e}");
                     }
-                    Some(Popup::Settings { tab: 3, at: 10 })
+                    Some(Popup::Settings { tab: 3, at: 5 })
                 }
-                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 10 }),
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 5 }),
                 _ => Some(Popup::Carry),
             },
-            Popup::Calls => {
-                let at = self.calls_row();
-                match k.code {
-                    KeyCode::Char('y') => {
-                        settings.calls = true;
-                        self.engine.set_calls(true);
-                        if let Err(e) = settings.save(&settings::path(&self.path)) {
-                            self.status = format!("cannot save settings: {e}");
-                        }
-                        Some(Popup::Settings { tab: 3, at })
+            Popup::Calls => match k.code {
+                KeyCode::Char('y') => {
+                    settings.calls = true;
+                    self.engine.set_calls(true);
+                    if let Err(e) = settings.save(&settings::path(&self.path)) {
+                        self.status = format!("cannot save settings: {e}");
                     }
-                    KeyCode::Esc => Some(Popup::Settings { tab: 3, at }),
-                    _ => Some(Popup::Calls),
+                    Some(Popup::Settings { tab: 3, at: 2 })
                 }
-            }
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 2 }),
+                _ => Some(Popup::Calls),
+            },
             Popup::CarryGap(why, file) => match k.code {
                 KeyCode::Char('y') => match self.engine.carry_open(&file, true) {
                     Ok(gap) => gap.map(|why| Popup::CarryGap(why, file)),
@@ -3719,7 +3708,7 @@ impl Main {
                 _ => Some(Popup::CarryGap(why, file)),
             },
             Popup::Lora(mut place, _) => match k.code {
-                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 9 }),
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 6 }),
                 _ if !place.on_key(k) => Some(Popup::Lora(place, String::new())),
                 _ => {
                     if let Err(e) = self.engine.radio_use(&place) {
@@ -3729,7 +3718,7 @@ impl Main {
                     if let Err(e) = settings.save(&settings::path(&self.path)) {
                         self.status = format!("cannot save settings: {e}");
                     }
-                    Some(Popup::Settings { tab: 3, at: 9 })
+                    Some(Popup::Settings { tab: 3, at: 6 })
                 }
             },
             Popup::WipeAnyway(_) => {

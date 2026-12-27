@@ -29,7 +29,7 @@ import kotlin.concurrent.thread
 val LOCK_CHOICES = listOf(1, 5, 15, 30)
 
 /** What another app shared: text, or one file read into memory (at most 25 MiB). */
-class Share(val text: String?, val name: String?, val bytes: ByteArray?)
+class Share(val text: String?, val name: String?, val bytes: ByteArray?, val place: Boolean = false)
 
 /** ADR-071: a resolved jump target. `row` is a validated hint; the key is stable. */
 data class JumpTarget(val key: MessageKey, val row: UInt? = null)

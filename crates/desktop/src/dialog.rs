@@ -3075,12 +3075,12 @@ impl Chat {
                 // Tabs: the page grew too long to scroll (owner, 2026-11-28).
                 // Rule 18: no AI tab until the setting is on or one exists.
                 let ai = self.engine.ai_shown();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (i, name) in (0u8..).zip(SETTINGS_TABS) {
-                        if i == 4 && !ai {
+                        if i == 5 && !ai {
                             continue;
                         }
-                        let name = match i == 3 && self.engine.needs_backup() {
+                        let name = match i == 4 && self.engine.needs_backup() {
                             true => format!("{name} ●"),
                             false => name.to_string(),
                         };
@@ -3136,10 +3136,6 @@ impl Chat {
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(&mut s.show_formatting, "Show formatting");
-                                ui.end_row();
-                                ui.label("");
-                                ui.checkbox(&mut s.ai_contacts, "AI contacts")
-                                    .on_hover_text("AI contacts are not end-to-end encrypted.");
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(
@@ -3220,12 +3216,6 @@ impl Chat {
                                     "Read receipts: send yours and see theirs (off: neither)",
                                 );
                                 ui.end_row();
-                                ui.label("Status");
-                                ui.checkbox(
-                                    &mut s.status,
-                                    "Show yours to the contacts and see theirs",
-                                );
-                                ui.end_row();
                             });
                     }
                     2 => {
@@ -3257,6 +3247,41 @@ impl Chat {
                             "With Tor, chats connect over 30 seconds after unlock so the relay cannot tie \
                              them together. On: the chat you open skips that wait, and the relay may see \
                              which chat you opened (ADR-038).",
+                        );
+                        section(ui, p, "Devices");
+                        let e = &self.engine;
+                        let linkable =
+                            e.is_primary() && e.data.devices.is_none() && e.data.people() == 0;
+                        ui.columns(2, |cols| {
+                            if (e.is_primary() || e.data.devices.is_some())
+                                && wide(&mut cols[0], p, "Devices")
+                            {
+                                next = Some(Dialog::Devices);
+                            }
+                            if linkable && wide(&mut cols[1], p, "Link to my main device") {
+                                next = Some(Dialog::LinkCode(String::new()));
+                            }
+                        });
+                        if !e.is_primary() {
+                            hint(
+                                ui,
+                                p,
+                                "This device is linked to your main one, which adds and removes devices and creates groups.",
+                            );
+                        }
+                    }
+                    3 => {
+                        ui.checkbox(&mut s.ai_contacts, "AI contacts");
+                        hint(
+                            ui,
+                            p,
+                            "Chat with an AI model of your choice. AI contacts are not end-to-end encrypted.",
+                        );
+                        ui.checkbox(&mut s.status, "Status");
+                        hint(
+                            ui,
+                            p,
+                            "Show yours to the contacts and see theirs. Off: neither.",
                         );
                         // ADR-091: between main devices only.
                         if self.engine.is_primary() {
@@ -3361,32 +3386,11 @@ impl Chat {
                             hint(
                                 ui,
                                 p,
-                                "Your contacts are told, and their app does not record one for you. Groups stay as they are.",
-                            );
-                        }
-                        section(ui, p, "Devices");
-                        let e = &self.engine;
-                        let linkable =
-                            e.is_primary() && e.data.devices.is_none() && e.data.people() == 0;
-                        ui.columns(2, |cols| {
-                            if (e.is_primary() || e.data.devices.is_some())
-                                && wide(&mut cols[0], p, "Devices")
-                            {
-                                next = Some(Dialog::Devices);
-                            }
-                            if linkable && wide(&mut cols[1], p, "Link to my main device") {
-                                next = Some(Dialog::LinkCode(String::new()));
-                            }
-                        });
-                        if !e.is_primary() {
-                            hint(
-                                ui,
-                                p,
-                                "This device is linked to your main one, which adds and removes devices and creates groups.",
+                                "Your contacts are told, and their app does not record one for you. One that comes anyway, in a group too, is erased.",
                             );
                         }
                     }
-                    3 => {
+                    4 => {
                         egui::Grid::new("settings-lock")
                             .num_columns(2)
                             .spacing([24.0, 10.0])
@@ -3461,7 +3465,7 @@ impl Chat {
                         );
                     }
 
-                    5 => {
+                    6 => {
                         ui.label("Emoji sprites are text grids coloured by the active theme. Installing a pack is always explicit.");
                         if ui.button("Add pack").raised().clicked()
                             && let Some(path) = rfd::FileDialog::new()
@@ -4266,10 +4270,11 @@ fn password_fields(ui: &mut egui::Ui, p: &Pal, pw: &mut Passwords, new: &str) ->
 }
 
 /// The tabs of the settings, in order.
-const SETTINGS_TABS: [&str; 6] = [
+const SETTINGS_TABS: [&str; 7] = [
     "Appearance",
     "Notifications",
     "Contacts and devices",
+    "Features",
     "Security",
     "AI",
     "Emoji",

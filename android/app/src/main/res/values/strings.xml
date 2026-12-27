@@ -1,0 +1,4 @@
+<resources>
+    <!-- zxing shows this when the camera is denied too; its own text says to restart the phone. -->
+    <string name="zxing_msg_camera_framework_bug">The camera did not open. Check in the phone\'s settings that this app may use the camera.</string>
+</resources>

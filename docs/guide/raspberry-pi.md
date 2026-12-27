@@ -86,7 +86,7 @@ What you need, on both sides: a board on USB or Wi-Fi, or a radio module on the 
 
 1. In the Meshtastic app set the **region**, and add a **channel with a key of its own**, the same on both boards (share its QR code). termchat.app never uses the public channel and never changes the board's settings.
 2. Turn off **position** and **MQTT uplink** there. A board with GPS tells the network where it is.
-3. In termchat.app: **Ctrl+P**, **s**, **security**, **LoRa radio**; in the desktop app **Contacts and devices**. Give the USB port (`/dev/ttyUSB0`, `COM3`) or the address.
+3. In termchat.app: **Ctrl+P**, **s**, **features**, **LoRa radio**; in the desktop app **Features**. Give the USB port (`/dev/ttyUSB0`, `COM3`) or the address.
 4. Write to each other once over the internet. Your apps tell each other about the radio, and the keys of the first messages do not belong on the air.
 
 Then:

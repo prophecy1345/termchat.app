@@ -3277,7 +3277,7 @@ fn chat_menu(
         }
         pick(ui, text("Icon"), Menu::Open(Dialog::Icon));
         if c.ai {
-            pick(ui, text("AI settings"), Menu::Open(Dialog::Settings(4)));
+            pick(ui, text("AI settings"), Menu::Open(Dialog::Settings(5)));
             ui.separator();
         }
         pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
@@ -5078,7 +5078,7 @@ pub(crate) mod tests {
             ),
             (Dialog::Report("x".into()), "Report to the relay operator"),
             (Dialog::Settings(0), "Settings"),
-            (Dialog::Settings(3), "Wipe everything"),
+            (Dialog::Settings(4), "Wipe everything"),
             (Dialog::backup(), "Back up your identity"),
             (Dialog::add(), "Add a contact"),
             (
@@ -5153,7 +5153,7 @@ pub(crate) mod tests {
             );
         }
         assert!(!shown.contains("ENCRYPTED · VERIFIED"), "{shown}");
-        chat.dialog = Some(Dialog::Settings(4));
+        chat.dialog = Some(Dialog::Settings(5));
         // The AI list scrolls: its size settles over a few frames.
         frame(&mut chat, &mut settings);
         frame(&mut chat, &mut settings);
