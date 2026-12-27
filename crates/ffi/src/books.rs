@@ -163,11 +163,12 @@ impl Account {
         }
         let own = move |bytes: &[u8]| {
             let p = decoder.decode(bytes.to_vec()).ok_or("no picture")?;
-            picture::prepare_ai_pixels(picture::Picture {
+            let p = picture::Picture {
                 width: p.width,
                 height: p.height,
                 rgba: Zeroizing::new(p.rgba),
-            })
+            };
+            picture::prepare_ai_pixels(p, true)
         };
         *adding = Some(AddingBook::start(e.begin_book()?, read, own));
         Ok(())

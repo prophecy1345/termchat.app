@@ -149,20 +149,21 @@ pub struct AiImage {
 /// An AI image is newly encoded pixels only: no metadata container survives.
 pub fn prepare_ai(bytes: &[u8]) -> Result<AiImage, String> {
     let img = decode_image(bytes, AI_INPUT, AI_SIDE, MAX_PIXELS, false)?;
-    encode_ai(img.into_rgba8())
+    encode_ai(img.into_rgba8(), false)
 }
 
 /// ADR-102: a book's picture, decoded once within the viewer's limits and
 /// written anew by our own encoder; that is all that is kept of it.
 pub fn reencode(bytes: &[u8]) -> Result<AiImage, String> {
     let img = decode_image(bytes, MAX_INPUT, AI_SIDE, MAX_PIXELS, false)?;
-    encode_ai(img.into_rgba8())
+    encode_ai(img.into_rgba8(), true)
 }
 
 /// The same from pixels the Android isolated decoder made: premultiplied
 /// RGBA, at most `MAX_SHOWN` a side. Its answer is not trusted: the size is
 /// checked here, and the pixels are only shrunk and encoded, never decoded.
-pub fn prepare_ai_pixels(mut picture: Picture) -> Result<AiImage, String> {
+/// `book`: for the shelf, not for an AI contact.
+pub fn prepare_ai_pixels(mut picture: Picture, book: bool) -> Result<AiImage, String> {
     const CANNOT: &str = "this image cannot be used";
     let (w, h) = (picture.width, picture.height);
     if w == 0 || h == 0 || w > MAX_SHOWN || h > MAX_SHOWN {
@@ -178,7 +179,7 @@ pub fn prepare_ai_pixels(mut picture: Picture) -> Result<AiImage, String> {
     if w > AI_SIDE || h > AI_SIDE {
         img = img.thumbnail(AI_SIDE, AI_SIDE);
     }
-    encode_ai(img.into_rgba8())
+    encode_ai(img.into_rgba8(), book)
 }
 
 fn unpremultiply(raw: &mut [u8]) {
@@ -193,20 +194,13 @@ fn unpremultiply(raw: &mut [u8]) {
     }
 }
 
-fn encode_ai(rgba: image::RgbaImage) -> Result<AiImage, String> {
-    let opaque = rgba.pixels().all(|p| p.0[3] == u8::MAX);
-    let mut out = Vec::new();
-    if opaque {
-        let rgb = DynamicImage::ImageRgba8(rgba).into_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-            .write_image(
-                rgb.as_raw(),
-                rgb.width(),
-                rgb.height(),
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|_| "this image cannot be used".to_string())?;
-    } else {
+/// Too large for `AI_OUTPUT`: refused for an AI contact (ADR-059), while a
+/// `book` keeps it on white and with more loss (ADR-102).
+fn encode_ai(mut rgba: image::RgbaImage, book: bool) -> Result<AiImage, String> {
+    const CANNOT: &str = "this image cannot be used";
+    const TOO_LARGE: &str = "prepared image is larger than 2 MiB";
+    if rgba.pixels().any(|p| p.0[3] != u8::MAX) {
+        let mut out = Vec::new();
         image::codecs::png::PngEncoder::new(&mut out)
             .write_image(
                 rgba.as_raw(),
@@ -214,15 +208,44 @@ fn encode_ai(rgba: image::RgbaImage) -> Result<AiImage, String> {
                 rgba.height(),
                 image::ExtendedColorType::Rgba8,
             )
-            .map_err(|_| "this image cannot be used".to_string())?;
+            .map_err(|_| CANNOT)?;
+        if out.len() <= AI_OUTPUT {
+            return Ok(AiImage {
+                mime: "image/png",
+                bytes: Zeroizing::new(out),
+            });
+        }
+        if !book {
+            return Err(TOO_LARGE.into());
+        }
+        // Scanned pages are often saved so: as a JPEG they fit, on white.
+        for p in rgba.pixels_mut() {
+            let a = u32::from(p.0[3]);
+            for c in &mut p.0[..3] {
+                *c = ((u32::from(*c) * a + 255 * (255 - a) + 127) / 255) as u8;
+            }
+        }
     }
-    if out.len() > AI_OUTPUT {
-        return Err("prepared image is larger than 2 MiB".into());
+    let rgb = DynamicImage::ImageRgba8(rgba).into_rgb8();
+    let qualities: &[u8] = if book { &[90, 75] } else { &[90] };
+    for &quality in qualities {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|_| CANNOT)?;
+        if out.len() <= AI_OUTPUT {
+            return Ok(AiImage {
+                mime: "image/jpeg",
+                bytes: Zeroizing::new(out),
+            });
+        }
     }
-    Ok(AiImage {
-        mime: if opaque { "image/jpeg" } else { "image/png" },
-        bytes: Zeroizing::new(out),
-    })
+    Err(TOO_LARGE.into())
 }
 
 #[cfg(test)]
@@ -233,6 +256,32 @@ mod tests {
     fn png(w: u32, h: u32) -> Vec<u8> {
         let pixels: Vec<u8> = (0..w * h * 4).map(|n| (n % 251) as u8).collect();
         png_rgba(w, h, &pixels)
+    }
+
+    /// Real books (tolstoy.ru) hold scans as large transparent PNGs, which
+    /// were left out as too large.
+    #[test]
+    fn a_large_transparent_picture_goes_on_white() {
+        let (w, h) = (1300, 1600);
+        let mut state = 1u32;
+        let mut pixels = Vec::new();
+        for _ in 0..w * h {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let grey = 180 + (state >> 26) as u8;
+            pixels.extend([grey, grey ^ 1, grey ^ 2, 255]);
+        }
+        pixels[..4].copy_from_slice(&[0, 0, 0, 0]);
+        let png = png_rgba(w, h, &pixels);
+        assert!(prepare_ai(&png).is_err(), "ADR-059 sends no such picture");
+        let made = reencode(&png).unwrap();
+        assert_eq!(made.mime, "image/jpeg");
+        assert!(made.bytes.len() <= AI_OUTPUT);
+        // The way a phone does it.
+        let shown = decode_android(&png, u64::MAX).unwrap();
+        assert_eq!(prepare_ai_pixels(shown, true).unwrap().mime, "image/jpeg");
+        let back = image::load_from_memory(&made.bytes).unwrap().into_rgb8();
+        assert_eq!(back.dimensions(), (w, h));
+        assert!(back.get_pixel(0, 0).0[0] > 150, "not on white");
     }
 
     fn png_rgba(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
@@ -322,7 +371,7 @@ mod tests {
             rgba: Zeroizing::new(rgba),
         };
         // Half-transparent red, premultiplied as the decoder sends it.
-        let prepared = prepare_ai_pixels(pic(1, 1, vec![128, 0, 0, 128])).unwrap();
+        let prepared = prepare_ai_pixels(pic(1, 1, vec![128, 0, 0, 128]), false).unwrap();
         assert_eq!(prepared.mime, "image/png");
         let out = image::load_from_memory(&prepared.bytes)
             .unwrap()
@@ -330,16 +379,16 @@ mod tests {
         assert_eq!(out.get_pixel(0, 0).0, [255, 0, 0, 128]);
 
         let wide = pic(MAX_SHOWN, 10, vec![255; MAX_SHOWN as usize * 10 * 4]);
-        let prepared = prepare_ai_pixels(wide).unwrap();
+        let prepared = prepare_ai_pixels(wide, false).unwrap();
         assert_eq!(prepared.mime, "image/jpeg");
         let out = image::load_from_memory(&prepared.bytes).unwrap();
         assert_eq!(out.width(), AI_SIDE);
 
         // An answer that lies about its size is refused, not trusted.
-        assert!(prepare_ai_pixels(pic(2, 2, vec![0; 12])).is_err());
-        assert!(prepare_ai_pixels(pic(0, 1, Vec::new())).is_err());
+        assert!(prepare_ai_pixels(pic(2, 2, vec![0; 12]), false).is_err());
+        assert!(prepare_ai_pixels(pic(0, 1, Vec::new()), false).is_err());
         let big = MAX_SHOWN + 1;
-        assert!(prepare_ai_pixels(pic(big, 1, vec![0; big as usize * 4])).is_err());
+        assert!(prepare_ai_pixels(pic(big, 1, vec![0; big as usize * 4]), false).is_err());
     }
 
     #[test]

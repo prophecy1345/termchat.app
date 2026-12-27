@@ -441,7 +441,7 @@ impl Engine {
         if size > crate::picture::AI_INPUT {
             return Err("images are at most 10 MiB".into());
         }
-        let image = crate::picture::prepare_ai_pixels(picture)?;
+        let image = crate::picture::prepare_ai_pixels(picture, false)?;
         self.stage_ai_file(key, name, size as u32, None, Some(image))
     }
 

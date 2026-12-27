@@ -47,7 +47,7 @@ Parsing rules:
 ### 4. Pictures
 
 - A book's pictures, the cover included, stand in the text where they belong. They need no press each: adding the book was the press.
-- **Each picture is decoded once, when the book is added, and stored re-encoded.** The ADR-044 decoder (PNG, JPEG, GIF, WebP, the same limits) gives pixels; the engine shrinks them to 2,048 on the longest side and writes its own JPEG or PNG of up to 2 MiB. Pictures for AI contacts are already prepared this way. A picture's original bytes and metadata are not stored. While reading, the app opens only files it made itself.
+- **Each picture is decoded once, when the book is added, and stored re-encoded.** The ADR-044 decoder (PNG, JPEG, GIF, WebP, the same limits) gives pixels; the engine shrinks them to 2,048 on the longest side and writes its own JPEG or PNG of up to 2 MiB; a transparent picture too large for that goes on white, as a JPEG. Pictures for AI contacts are already prepared this way. A picture's original bytes and metadata are not stored. While reading, the app opens only files it made itself.
 - On Android a foreign picture is decoded by the ADR-044 sandbox, as in the viewer. On desktop, by a worker thread, also as in the viewer.
 - A GIF shows its first frame. SVG is not supported; a raster picture inside an SVG cover is shown.
 - A picture that cannot be shown does not stop the book from being added: `[picture]` stands in its place. The terminal shows `[picture]` for all pictures, as it shows none in chats, but stores them when adding: from a backup they open on a phone.
