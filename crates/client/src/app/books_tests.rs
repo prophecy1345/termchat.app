@@ -1,0 +1,274 @@
+//! ADR-102: the Books section, from the setting to the last page.
+
+use termchat_engine::engine::BookColours;
+
+use super::small_tests::{SIZES, deck, draw, main, press};
+use super::*;
+
+const PASSWORD: &str = "other mellow canyon pebble drift";
+const BIG: (u16, u16) = (80, 24);
+
+fn fb2() -> String {
+    let chapter = |n: usize| {
+        let lines: String = (0..60)
+            .map(|p| format!("<p>chapter {n} line {p} with some words to wrap on a small one</p>"))
+            .collect();
+        format!("<section><title><p>Part {n}</p></title>{lines}</section>")
+    };
+    format!(
+        "<?xml version=\"1.0\"?><FictionBook><description><title-info><author>\
+         <first-name>Ann</first-name></author><book-title>Long Way</book-title></title-info>\
+         </description><body>{}{}<section><title><p>Last</p></title><p>the end</p></section></body></FictionBook>",
+        chapter(1),
+        chapter(2),
+    )
+}
+
+fn char(app: &mut App, c: char) {
+    press(app, KeyCode::Char(c));
+}
+
+fn switch(app: &mut App) {
+    main(app).popup = Some(Popup::Settings { tab: 3, at: 7 });
+    press(app, KeyCode::Enter);
+}
+
+fn added(app: &mut App) {
+    for _ in 0..1000 {
+        app.on_tick();
+        if main(app).adding.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the book was never added");
+}
+
+/// Through the menu and the form, as a person does it.
+fn add_from_disk(app: &mut App, path: &Path) {
+    main(app).popup = Some(Popup::Menu(0));
+    char(app, 'B');
+    char(app, 'a');
+    app.on_paste(&path.to_string_lossy());
+    press(app, KeyCode::Enter);
+    added(app);
+}
+
+fn reading(app: &mut App) -> &books::Reading {
+    match &main(app).popup {
+        Some(Popup::Book(r)) => r,
+        _ => panic!("no open book"),
+    }
+}
+
+/// The first line of the page with words.
+fn top_line(shot: &str) -> String {
+    let mut lines = shot.lines().filter(|l| l.contains(" line "));
+    lines.next().unwrap_or_default().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn books_leave_no_trace_until_turned_on() {
+    let (dir, mut app) = deck("books-off");
+    let text = fb2().into_bytes();
+    let m = main(&mut app);
+    let bob = m.engine.index(&[7; 32]).unwrap();
+    let mut file = data::FileMsg::new("a.fb2", text.len() as u32, Some(text), None).unwrap();
+    file.done = file.parts() as u16;
+    let mut msg = Msg::default();
+    (msg.file, msg.id) = (Some(file), Some(9));
+    m.engine.data.contacts[bob].messages.push(msg);
+    m.select(bob);
+    let show = |app: &mut App| {
+        main(app).popup = None;
+        main(app).picked = Some(1);
+        let chat = draw(app, (120, 40)).all();
+        main(app).popup = Some(Popup::Menu(0));
+        let menu = draw(app, (120, 90)).all();
+        main(app).popup = Some(pager(Doc::Keys));
+        let keys = draw(app, (120, 120)).all();
+        [chat, menu, keys].map(|s| s.contains("Books") || s.contains("books"))
+    };
+    assert_eq!(show(&mut app), [false; 3]);
+    main(&mut app).popup = None;
+    char(&mut app, 'B');
+    assert!(main(&mut app).adding.is_none());
+
+    switch(&mut app);
+    let path = settings::path(&main(&mut app).path);
+    assert!(app.settings.books && Settings::load(&path).books);
+    assert_eq!(show(&mut app), [true; 3]);
+    // The document goes to Books on a press, and stays in the chat.
+    main(&mut app).popup = None;
+    app.settings.vim_keys = true;
+    char(&mut app, 'B');
+    app.settings.vim_keys = false;
+    added(&mut app);
+    let m = main(&mut app);
+    assert_eq!(m.engine.books_here()[0].title, "Long Way");
+    assert!(m.status.contains("Long Way"), "{}", m.status);
+    let bob = m.engine.index(&[7; 32]).unwrap();
+    assert!(m.engine.has_book(bob, 1));
+
+    // Off with a book here: a question first. Kept, it comes back.
+    switch(&mut app);
+    assert!(matches!(main(&mut app).popup, Some(Popup::BooksOff)));
+    char(&mut app, 'k');
+    assert!(!app.settings.books && !Settings::load(&path).books);
+    assert_eq!(show(&mut app), [false; 3]);
+    switch(&mut app);
+    assert_eq!(main(&mut app).engine.books_here().len(), 1);
+    // Asked too when the list cannot be read: files may be there.
+    let state = main(&mut app).path.clone();
+    std::fs::write(data::books_dir(&state).join("index"), b"broken").unwrap();
+    let Ok(Unlocked::Open(engine)) = Engine::unlock(&state, b"correct horse battery staple violin")
+    else {
+        panic!("does not open")
+    };
+    app.screen = Screen::Main(Main::new(engine, &state));
+    assert!(matches!(main(&mut app).books_window(), Popup::Notice(_)));
+    switch(&mut app);
+    char(&mut app, 'e');
+    assert!(!app.settings.books);
+    assert_eq!(main(&mut app).engine.books().unwrap().len(), 0);
+    // With none, no question.
+    switch(&mut app);
+    assert!(app.settings.books);
+    switch(&mut app);
+    assert!(!app.settings.books);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_is_added_read_and_opens_where_it_was_left() {
+    let (dir, mut app) = deck("books-read");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &dir.join("none.fb2"));
+    assert!(matches!(main(&mut app).popup, Some(Popup::Notice(_))));
+    add_from_disk(&mut app, &path);
+    assert!(path.exists(), "the original stays");
+    let shot = draw(&app, BIG).all();
+    assert!(
+        shot.contains("Long Way — Ann") && shot.contains("Its file stays where it was"),
+        "{shot}"
+    );
+    press(&mut app, KeyCode::Enter);
+    let shot = draw(&app, BIG).all();
+    assert!(
+        shot.contains("Long Way · 1/3") && shot.contains("chapter 1 line 0"),
+        "{shot}"
+    );
+
+    // Every line is met on the way to the end, on each screen size.
+    for size in SIZES.into_iter().chain([BIG]) {
+        char(&mut app, 't');
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::Enter);
+        let mut seen = String::new();
+        for _ in 0..500 {
+            seen += &draw(&app, size).all();
+            press(&mut app, KeyCode::PageDown);
+        }
+        for n in [1, 2] {
+            for p in 0..60 {
+                let line = format!("chapter {n} line {p} ");
+                assert!(seen.contains(&line), "{line} at {size:?}");
+            }
+        }
+        assert!(seen.contains("the end"));
+        assert_eq!(reading(&mut app).at, 2);
+    }
+    // Back over the start of a chapter: the end of the one before.
+    press(&mut app, KeyCode::Up);
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("chapter 2 line 59"), "{shot}");
+
+    // A bookmark, listed and found again.
+    char(&mut app, 't');
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::PageDown);
+        draw(&app, BIG);
+    }
+    char(&mut app, 'b');
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("b unmark"), "{shot}");
+    let page = top_line(&shot);
+    press(&mut app, KeyCode::Right);
+    char(&mut app, 'm');
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("1: chapter 1 line"), "{shot}");
+    press(&mut app, KeyCode::Enter);
+    let shot = draw(&app, BIG).all();
+    assert_eq!(top_line(&shot), page);
+    assert!(shot.contains("b unmark"), "{shot}");
+    char(&mut app, 'c');
+    assert_eq!(main(&mut app).engine.book_colours(), BookColours::Paper);
+    draw(&app, BIG);
+
+    // Another width keeps the paragraph; the lock closes the book.
+    draw(&app, SIZES[1]);
+    draw(&app, BIG);
+    let shot = draw(&app, BIG).all();
+    assert_eq!(top_line(&shot), page);
+    let state = main(&mut app).path.clone();
+    app.lock();
+    assert!(matches!(app.screen, Screen::Unlock(_)));
+    let Ok(Unlocked::Open(engine)) = Engine::unlock(&state, b"correct horse battery staple violin")
+    else {
+        panic!("does not open")
+    };
+    app.screen = Screen::Main(Main::new(engine, &state));
+    main(&mut app).popup = Some(Popup::Menu(0));
+    char(&mut app, 'B');
+    press(&mut app, KeyCode::Enter);
+    let shot = draw(&app, BIG).all();
+    assert_eq!(top_line(&shot), page);
+
+    // A notice over the book does not lose the place either.
+    press(&mut app, KeyCode::PageDown);
+    draw(&app, BIG);
+    let place = main(&mut app).engine.books_here()[0].place;
+    let note = Happened::Notice("hello".into());
+    main(&mut app).engine.happened.push(note);
+    app.on_tick();
+    assert!(main(&mut app).engine.books_here()[0].place > place);
+
+    // Gone from the list and the disk after a yes.
+    main(&mut app).popup = Some(Popup::Books(0));
+    char(&mut app, 'd');
+    char(&mut app, 'y');
+    assert!(main(&mut app).engine.books_here().is_empty());
+    assert!(draw(&app, BIG).all().contains("No books yet"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_tells_its_size_and_brings_the_section_back() {
+    let (dir, mut app) = deck("books-backup");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    main(&mut app).popup = Some(main(&mut app).backup_form());
+    assert!(!draw(&app, BIG).all().contains("books"));
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    main(&mut app).popup = Some(main(&mut app).backup_form());
+    assert!(draw(&app, BIG).all().contains("With your books"));
+    let copy = dir.join("copy");
+    main(&mut app).engine.backup(&copy, PASSWORD, None).unwrap();
+
+    let mut fresh = App::new(dir.join("fresh"));
+    let mut form = Form::new(Kind::Restore);
+    form.fields[0] = copy.to_string_lossy().as_ref().into();
+    form.fields[1] = PASSWORD.into();
+    form.field = 1;
+    fresh.screen = Screen::Setup(form);
+    press(&mut fresh, KeyCode::Enter);
+    assert!(fresh.settings.books);
+    assert!(main(&mut fresh).menu().iter().any(|(k, _)| *k == 'B'));
+    let _ = std::fs::remove_dir_all(dir);
+}

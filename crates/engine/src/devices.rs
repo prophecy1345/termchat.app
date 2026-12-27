@@ -1329,6 +1329,7 @@ impl Engine {
                         size,
                         done: total,
                         picture: false,
+                        book: false,
                         voice: Default::default(),
                         data: None,
                         large: None,

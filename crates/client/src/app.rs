@@ -1,5 +1,6 @@
 //! TUI state and event handling, without any drawing.
 
+pub mod books;
 pub(crate) mod commands;
 pub mod plain;
 
@@ -166,6 +167,12 @@ pub enum Popup {
     Calls,
     /// ADR-097: earlier messages have not come; the file, to open anyway.
     CarryGap(String, PathBuf),
+    /// ADR-102: the list of books, with the highlighted row.
+    Books(usize),
+    Book(Box<books::Reading>),
+    RemoveBook(engine::BookId, String),
+    /// Books are being switched off and there are some: erase or keep?
+    BooksOff,
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
     /// Actions of one AI contact: contact index and highlighted row.
@@ -540,6 +547,8 @@ pub struct Main {
     pub tree_cursor: Option<crate::ui::GroupRow>,
     pub vim: VimState,
     pub idle: Idle,
+    /// ADR-102: a book on its way to the shelf.
+    pub adding: Option<engine::AddingBook>,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
     wiped: Option<String>,
@@ -671,6 +680,7 @@ impl App {
                 self.lock();
             } else {
                 m.engine.tick();
+                m.finish_book();
                 m.absorb();
                 if std::mem::take(&mut m.rang) {
                     chime(&mut self.last_sound, &self.settings, self.focused);
@@ -755,6 +765,7 @@ impl App {
                     );
                     match result {
                         Ok(Unlocked::Open(engine)) => {
+                            self.settings.books = engine.books_on;
                             self.screen = Screen::Main(Main::new(engine, &self.path))
                         }
                         Ok(Unlocked::Wiped) => self.wiped(String::new()),
@@ -1082,10 +1093,14 @@ impl Unlock {
 impl Main {
     /// The backup form; ADR-087 §4: says when a restore of the last one would
     /// undo blocks or removals.
-    fn backup_form(&self) -> Popup {
+    fn backup_form(&mut self) -> Popup {
         let mut form = Form::new(Kind::Backup);
         if self.engine.data.changed_since_backup {
             form.error = "Changed since this backup: blocks or removals. Make a new backup.".into();
+        }
+        if let Ok(bytes @ 1..) = self.engine.books_size() {
+            let mib = bytes.div_ceil(1 << 20);
+            form.note = format!("With your books the file takes about {mib} MiB.");
         }
         Popup::Form(form)
     }
@@ -1115,6 +1130,7 @@ impl Main {
             tree_cursor: None,
             vim: VimState::default(),
             idle: Idle::default(),
+            adding: None,
             path: path.to_owned(),
             wiped: None,
             linking: false,
@@ -1381,7 +1397,10 @@ impl Main {
             match h {
                 Happened::Alert { key, request } => self.alerts.push((key, request)),
                 Happened::Note(n) => self.status = n,
-                Happened::Notice(n) => self.popup = Some(Popup::Notice(n)),
+                Happened::Notice(n) => {
+                    self.save_place();
+                    self.popup = Some(Popup::Notice(n));
+                }
                 // The list shows a group's unread count; no bell for groups yet.
                 Happened::GroupAlert { .. } => {}
                 Happened::Reminder { key, .. } => {
@@ -1401,7 +1420,10 @@ impl Main {
                     }
                 }
                 Happened::Wiped(n) => self.wiped = Some(n),
-                Happened::WipeAnyway(why) => self.popup = Some(Popup::WipeAnyway(why)),
+                Happened::WipeAnyway(why) => {
+                    self.save_place();
+                    self.popup = Some(Popup::WipeAnyway(why));
+                }
                 Happened::Invite(text) => {
                     if self.status == MAKING_IDENTITY {
                         self.status.clear();
@@ -1457,6 +1479,7 @@ impl Main {
     }
 
     fn persist(&mut self) {
+        self.save_place();
         self.stash_draft();
         self.engine.persist();
         self.absorb();
@@ -2417,6 +2440,17 @@ impl Main {
                     None => "the document is not whole here".into(),
                 };
             }
+            // ADR-102.
+            KeyCode::Char('B') if self.book_here(at) => {
+                let read = self.engine.document_read(i, at);
+                let started = read.ok_or("no book here".into()).and_then(|(_, mut read)| {
+                    self.start_book(move || read.read().ok_or("cannot read the document".into()))
+                });
+                self.status = match started {
+                    Ok(()) => "adding the book: Ctrl+P, B shows it".into(),
+                    Err(e) => e,
+                };
+            }
             KeyCode::Char('u') if msg.file.is_none() => {
                 let text = msg.text.clone();
                 let missing = self.engine.missing_emoji_pack(&text);
@@ -2688,6 +2722,7 @@ impl Main {
         let mut rows = vec![
             ('s', "settings".into()),
             ('f', "search all chats".into()),
+            ('B', "books".into()),
             ('q', "AI settings".into()),
             ('k', "keys".into()),
             ('m', "manual".into()),
@@ -2703,6 +2738,7 @@ impl Main {
         ];
         // Rule 18: no AI entry point until the setting is on or one exists.
         rows.retain(|(c, _)| ai || !matches!(c, 'q' | 'd'));
+        rows.retain(|(c, _)| self.engine.books_on || *c != 'B');
         if self.engine.status_enabled() {
             rows.push(('h', "set status".into()));
         }
@@ -3033,6 +3069,7 @@ impl Main {
                         row(&lora, s.lora.is_some()),
                     ]);
                 }
+                rows.push(row("books: read FB2 and EPUB here", s.books));
                 rows
             }
             4 => vec![
@@ -3183,6 +3220,16 @@ impl Main {
             (3, 3) if self.engine.is_primary() => {
                 s.no_voice = !s.no_voice;
                 self.engine.set_no_voice(s.no_voice);
+            }
+            // The last one: after the rows of the main device, or without them.
+            (3, 3 | 7) => {
+                // A damaged list may hide some.
+                if s.books && !self.engine.books().is_ok_and(|b| b.is_empty()) {
+                    return Some(Popup::BooksOff);
+                }
+                s.books = !s.books;
+                self.engine.books_on = s.books;
+                self.adding = None;
             }
             (4, 0) => return Some(self.backup_form()),
             (4, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
@@ -3699,6 +3746,30 @@ impl Main {
                 KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 2 }),
                 _ => Some(Popup::Calls),
             },
+            Popup::Books(at) => self.on_books_key(at, k),
+            Popup::Book(r) => self.on_book_key(r, k),
+            Popup::RemoveBook(id, title) => match k.code {
+                KeyCode::Char('y') => {
+                    self.status = match self.engine.remove_book(&id) {
+                        Ok(()) => "the book is removed".into(),
+                        Err(e) => e,
+                    };
+                    Some(Popup::Books(0))
+                }
+                KeyCode::Esc => Some(Popup::Books(0)),
+                _ => Some(Popup::RemoveBook(id, title)),
+            },
+            Popup::BooksOff => {
+                let at = self.settings_rows(settings, 3).len() - 1;
+                match k.code {
+                    KeyCode::Char(c @ ('e' | 'k')) => {
+                        self.books_off(c == 'e', settings);
+                        Some(Popup::Settings { tab: 3, at })
+                    }
+                    KeyCode::Esc => Some(Popup::Settings { tab: 3, at }),
+                    _ => Some(Popup::BooksOff),
+                }
+            }
             Popup::CarryGap(why, file) => match k.code {
                 KeyCode::Char('y') => match self.engine.carry_open(&file, true) {
                     Ok(gap) => gap.map(|why| Popup::CarryGap(why, file)),
@@ -4107,6 +4178,7 @@ impl Main {
                     Some(Popup::Settings { tab: 0, at })
                 }
                 Ok(Some('f')) => Some(Popup::SearchAll(SearchAllState::default())),
+                Ok(Some('B')) => Some(self.books_window()),
                 Ok(Some('q')) => Some(Popup::Settings { tab: AI_TAB, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
                 Ok(Some('y')) => match self.group_index() {
@@ -4228,6 +4300,17 @@ impl Main {
                 Action::Submit if f.kind == Kind::SendFile => {
                     match self.submit_send_file(&f.fields[0]) {
                         Ok(popup) => Some(popup),
+                        Err(e) => {
+                            f.error = e;
+                            Some(Popup::Form(f))
+                        }
+                    }
+                }
+                Action::Submit if f.kind == Kind::AddBook => {
+                    let path = form::expand(&f.fields[0]);
+                    let read = move || Ok(data::read_document(&path)?.1.into());
+                    match self.start_book(read) {
+                        Ok(()) => Some(self.books_window()),
                         Err(e) => {
                             f.error = e;
                             Some(Popup::Form(f))
@@ -5483,6 +5566,7 @@ impl Main {
             | Kind::Restore
             | Kind::Wipe
             | Kind::SendFile
+            | Kind::AddBook
             | Kind::CarrySave
             | Kind::CarryOpen => Ok(String::new()),
         }
@@ -5491,6 +5575,13 @@ impl Main {
 
 /// Scrolls the open pager, or else the chat: `by` rows up (positive) or down.
 fn scroll(m: &mut Main, by: isize, hits: &Hits) {
+    if let Some(Popup::Book(mut r)) = m.popup.take_if(|p| matches!(p, Popup::Book(_))) {
+        if r.list.is_none() {
+            m.move_book(&mut r, -by);
+        }
+        m.popup = Some(Popup::Book(r));
+        return;
+    }
     match &mut m.popup {
         Some(
             Popup::Pager { scroll, .. }
@@ -5588,6 +5679,8 @@ fn ssh_popup(from: String, keys: Vec<crate::ssh::SshKey>, at: usize) -> Popup {
     }
 }
 
+#[cfg(test)]
+mod books_tests;
 #[cfg(test)]
 mod small_tests;
 

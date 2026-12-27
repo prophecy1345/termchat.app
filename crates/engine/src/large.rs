@@ -521,6 +521,7 @@ impl Engine {
                         size,
                         done: 0,
                         picture: false,
+                        book: false,
                         voice: Default::default(),
                         data: None,
                         large: Some(Large::default()),
@@ -725,6 +726,7 @@ impl Engine {
         f.done += 1;
         if index == 0 {
             f.picture = crate::picture::is_image(data);
+            f.book = crate::books::is_book(&f.name, data);
         }
         let (next, whole) = (f.done, f.complete());
         if whole {
@@ -912,6 +914,7 @@ mod tests {
                 size: 2 << 20,
                 done,
                 picture: false,
+                book: false,
                 voice: Default::default(),
                 data: None,
                 large: Some(Large {

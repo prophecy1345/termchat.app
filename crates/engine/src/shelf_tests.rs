@@ -358,8 +358,12 @@ async fn a_backup_brings_the_books_back() {
     // Over a state with a book of its own, which goes.
     let state = dir.join("other").join("state");
     drop(restored(&state, &copy));
+    let settings = crate::settings::path(&state);
+    std::fs::remove_file(&settings).unwrap();
     let mut x = restored(&state, &copy);
     assert_eq!(notes(&x), "");
+    // Without a word the section is there again.
+    assert!(x.books_on && crate::settings::Settings::load(&settings).books);
     let own = add(&mut x, &book(1), &[]);
     drop(x);
     let mut x = restored(&state, &copy);
@@ -545,5 +549,125 @@ async fn a_wipe_finds_a_backup_with_books() {
     }
     assert!(!late.exists());
     assert!(e.begin_backup(&late, COPY, None).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn wait(adding: &AddingBook) -> Result<WrittenBook, String> {
+    for _ in 0..1000 {
+        if let Some(done) = adding.finished() {
+            return done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("never finished")
+}
+
+#[tokio::test]
+async fn a_book_is_added_on_a_thread_and_leaves_nothing_when_it_fails() {
+    let (mut e, dir) = offline("shelf-adding");
+    let text = crate::books::tests::fb2("<body><p>hello</p></body>");
+    let read = {
+        let text = text.clone();
+        move || Ok(text.into_bytes().into())
+    };
+    let adding = AddingBook::start(e.begin_book().unwrap(), read);
+    let written = wait(&adding).unwrap();
+    e.add_book(written).unwrap();
+    assert_eq!(e.books_here().len(), 1);
+    // The list and one book.
+    let whole = files(&e).len();
+    type Read = fn() -> Result<Zeroizing<Vec<u8>>, String>;
+    let bad: [Read; 3] = [
+        || Err("no such file".into()),
+        || Ok(b"plain".to_vec().into()),
+        || panic!("a bug"),
+    ];
+    for (read, why) in bad.into_iter().zip(["no such file", CANNOT, CANNOT]) {
+        let adding = AddingBook::start(e.begin_book().unwrap(), read);
+        assert_eq!(wait(&adding).err().as_deref(), Some(why));
+        assert_eq!(files(&e).len(), whole, "{why}");
+    }
+    // Dropped before it could read: the parser sees the stop.
+    let (go, held) = mpsc::channel::<()>();
+    let adding = AddingBook::start(e.begin_book().unwrap(), move || {
+        let _ = held.recv();
+        Ok(text.into_bytes().into())
+    });
+    assert_eq!(files(&e).len(), whole + 1);
+    drop(adding);
+    drop(go);
+    for _ in 0..1000 {
+        if files(&e).len() == whole {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(files(&e).len(), whole);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// WCAG: 7 to 1 is its strictest level for text.
+#[test]
+fn the_reading_colours_have_contrast() {
+    let light = |c: u32| {
+        let part = |shift: u32| {
+            let v = f64::from((c >> shift) & 0xff) / 255.0;
+            match v <= 0.04045 {
+                true => v / 12.92,
+                false => ((v + 0.055) / 1.055).powf(2.4),
+            }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+    };
+    let pairs: Vec<_> = BookColours::ALL.iter().filter_map(|c| c.pair()).collect();
+    assert_eq!(pairs.len(), 3);
+    for (back, text) in pairs {
+        let (a, b) = (light(back), light(text));
+        assert!(a.max(b) / a.min(b) >= 7.0, "{back:06x} {text:06x}");
+    }
+}
+
+#[tokio::test]
+async fn colours_are_kept_and_the_size_is_told() {
+    let (mut e, dir) = offline("shelf-colours");
+    assert_eq!(e.books_size(), Ok(0));
+    let id = add(&mut e, &book(9), &[]);
+    e.set_book_colours(BookColours::Sepia).unwrap();
+    again(&mut e);
+    assert_eq!(e.books().unwrap().len(), 1);
+    assert_eq!(e.book_colours(), BookColours::Sepia);
+    let on_disk = std::fs::metadata(book_file(&e, &id)).unwrap().len();
+    assert_eq!(e.books_size(), Ok(on_disk));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ADR-102: from accepted contacts only, whole, and only a book.
+#[tokio::test]
+async fn a_received_book_is_told_from_other_documents() {
+    let (mut e, dir) = offline("shelf-received");
+    let text = crate::books::tests::fb2("<body><p>hello</p></body>");
+    let file = |name: &str, bytes: &[u8]| {
+        let size = bytes.len() as u32;
+        let mut f = FileMsg::new(name, size, Some(bytes.to_vec()), None).unwrap();
+        f.done = f.parts() as u16;
+        let mut msg = Msg::default();
+        msg.file = Some(f);
+        msg
+    };
+    e.data.contacts.push(Contact {
+        key: [7; 32],
+        messages: vec![file("a.fb2", text.as_bytes()), file("a.fb2", b"no book")],
+        ..Contact::default()
+    });
+    let i = e.index(&[7; 32]).unwrap();
+    assert!(e.has_book(i, 0) && !e.has_book(i, 1) && !e.has_book(i, 2));
+    e.data.contacts[i].messages[0].mine = true;
+    assert!(!e.has_book(i, 0));
+    e.data.contacts[i].messages[0].mine = false;
+    e.data.contacts[i].blocked = true;
+    assert!(!e.has_book(i, 0));
+    e.data.contacts[i].blocked = false;
+    e.data.contacts[i].messages[0].file.as_mut().unwrap().done = 0;
+    assert!(!e.has_book(i, 0));
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -2302,6 +2302,9 @@ pub struct FileMsg {
     /// ADR-044: received, and it starts with an image signature.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picture: bool,
+    /// ADR-102: received, and it starts like a book.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub book: bool,
     #[serde(default, skip_serializing_if = "VoiceMark::is_no")]
     pub voice: VoiceMark,
     /// ADR-097 amendment 2: ours, for a contact it can reach in a file.
@@ -2388,6 +2391,7 @@ impl FileMsg {
             size,
             done: 0,
             picture: false,
+            book: false,
             voice: Default::default(),
             data,
             large,
@@ -2437,6 +2441,15 @@ impl FileMsg {
             None => self.picture,
         };
         image && self.complete() && self.held()
+    }
+
+    /// ADR-102: a received book that can be added now, checked as `viewable`.
+    pub fn is_book(&self) -> bool {
+        let book = match &self.data {
+            Some(bytes) => crate::books::is_book(&self.name, bytes),
+            None => self.book,
+        };
+        book && self.complete() && self.held()
     }
 
     /// ADR-099: the packets of a received voice message that can be played
@@ -3007,6 +3020,7 @@ fn take_into(
         data: Some(data),
         large: None,
         picture: false,
+        book: false,
         voice: Default::default(),
         carry: None,
     };
@@ -4894,6 +4908,7 @@ mod tests {
             size: bytes.len() as u32,
             done: 0,
             picture: false,
+            book: false,
             voice: Default::default(),
             data: Some(bytes),
             large: None,
@@ -5432,6 +5447,7 @@ mod tests {
                 size: 2,
                 done: 1,
                 picture: false,
+                book: false,
                 voice: Default::default(),
                 data,
                 large: None,

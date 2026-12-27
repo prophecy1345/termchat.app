@@ -118,6 +118,7 @@ async fn spoken_events_and_stable_numbers() {
         data: None,
         large: None,
         picture: true,
+        book: false,
         voice: Default::default(),
         carry: None,
     });

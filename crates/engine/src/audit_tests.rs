@@ -69,6 +69,7 @@ fn file(id: u32, mine: bool, large: Option<data::Large>) -> Msg {
         data: large.is_none().then(|| vec![1; 4]),
         large,
         picture: false,
+        book: false,
         voice: Default::default(),
         carry: None,
     });

@@ -48,6 +48,10 @@ async fn main() -> std::io::Result<()> {
     let _ = crossterm::execute!(stdout(), EnableBracketedPaste, EnableFocusChange);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // It ends that book only; the screen stays ours.
+        if std::thread::current().name() == Some(termchat_engine::engine::BOOK_THREAD) {
+            return;
+        }
         let _ = crossterm::execute!(
             stdout(),
             DisableBracketedPaste,

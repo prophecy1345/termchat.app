@@ -258,7 +258,7 @@ fn a_cancelled_book_stops() {
 
 #[test]
 fn a_book_is_told_by_its_first_bytes() {
-    assert!(is_book(fb2("").as_bytes()));
-    assert!(!is_book(b"<?xml version=\"1.0\"?><html>"));
-    assert!(!is_book(b""));
+    assert!(is_book("a", fb2("").as_bytes()));
+    assert!(!is_book("a", b"<?xml version=\"1.0\"?><html>"));
+    assert!(!is_book("a", b""));
 }

@@ -4915,6 +4915,7 @@ pub(crate) mod tests {
                         id: 0,
                         large: None,
                         picture: false,
+                        book: false,
                         voice: Default::default(),
                         carry: None,
                     });

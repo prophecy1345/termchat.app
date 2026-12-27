@@ -100,8 +100,8 @@ pub use group::GroupScriptError;
 pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
 pub use shelf::{
-    BackupWriter, BookId, BookInfo, BookReader, BookWriter, Bookmark, Place, WrittenBackup,
-    WrittenBook,
+    AddingBook, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader, BookWriter,
+    Bookmark, Place, WrittenBackup, WrittenBook,
 };
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
@@ -475,6 +475,8 @@ pub struct Engine {
     status_on: bool,
     /// Rule 18: the "AI contacts" setting; see `ai_shown`.
     pub ai_setting: bool,
+    /// ADR-102: the Books section is on.
+    pub books_on: bool,
     pub happened: Vec<Happened>,
     path: PathBuf,
     spooling: Weak<PathBuf>,
@@ -1030,7 +1032,11 @@ pub fn restore_with_device(
             )
             .map(|mut engine| {
                 // Takes the new folder, over the books of a state before.
-                let failed = engine.books().err();
+                let failed = match engine.books().map(|b| !b.is_empty()) {
+                    Ok(true) => engine.show_books().err(),
+                    Ok(false) => None,
+                    Err(e) => Some(e),
+                };
                 let failed = failed.or((lost > 0).then(|| {
                     format!("{lost} of {all} books could not be restored. Everything else was.")
                 }));
@@ -1430,6 +1436,7 @@ impl Engine {
             read_receipts: settings.read_receipts,
             status_on: settings.status,
             ai_setting: settings.ai_contacts,
+            books_on: settings.books,
             happened,
             path,
             leaving: None,
@@ -5320,6 +5327,13 @@ impl Engine {
         Ok(self.document_read(i, m).ok_or("no image to show")?.1)
     }
 
+    /// ADR-102: whether received document `m` of contact `i` can go to Books.
+    pub fn has_book(&self, i: usize, m: usize) -> bool {
+        let accepted = |c: &Contact| !c.blocked && !self.is_request(&c.key);
+        self.data.contacts.get(i).is_some_and(accepted)
+            && self.received_file(i, m).is_some_and(FileMsg::is_book)
+    }
+
     /// ADR-099: the sound of received voice message `m` of contact `i`, for
     /// the codec, on a press of Play and never before.
     pub fn play_voice(&self, i: usize, m: usize) -> Result<VoicePackets, String> {
@@ -7091,6 +7105,7 @@ mod tests {
             size: 40_000,
             done: 1,
             picture: false,
+            book: false,
             voice: Default::default(),
             data: Some(vec![1; 16_000]),
             large: None,
@@ -8750,6 +8765,7 @@ mod tests {
             size: 32_000,
             done: 1,
             picture: false,
+            book: false,
             voice: Default::default(),
             data: Some(vec![0; 16_000]),
             large: None,
@@ -8795,6 +8811,7 @@ mod tests {
             size: 10,
             done: 0,
             picture: false,
+            book: false,
             voice: Default::default(),
             data: Some(vec![0; 10]),
             large: None,

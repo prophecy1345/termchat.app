@@ -3,6 +3,8 @@
 //! Look after herdr: the main area keeps the terminal's background, the theme
 //! paints bars and windows, and whatever is under a window is dimmed.
 
+mod books;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
@@ -102,6 +104,14 @@ Ctrl+D/U    half a page down / up in history
 :           command line (/mute 1d and the like)
 ?           this key list (in Normal)
 P           pinned message; with a pick, pin / unpin";
+
+const BOOKS_HELP: &str = "\n\nBooks (only while turned on)
+Ctrl+P, B   your books; B on a picked document adds it
+Up / Down   one row; PgUp / PgDn and Space, a page
+← / →       chapter back / on
+t           contents
+b           bookmark here, or take it off; m lists them
+c           colours: theme, paper, sepia, night";
 
 pub use crate::clean;
 
@@ -346,24 +356,15 @@ fn trim_padding(line: &mut Line, w: usize) {
     }
 }
 
-/// A window whose buttons stand in rows, each after its label. Buttons that
-/// do not fit the width go on to the next row. On a screen too small for it
-/// all, the body scrolls to its cursor or chosen row, and the buttons stay in
-/// view unless they would take most of the window.
-#[allow(clippy::too_many_arguments)]
-fn window_rows(
-    f: &mut Frame,
+/// The rows of buttons of a window `inner` wide, and where each button is:
+/// its row, column, width and key.
+#[allow(clippy::type_complexity)]
+fn foot_rows(
     t: &Palette,
-    h: &mut Hits,
-    title: &str,
-    mut body: Vec<Line<'_>>,
+    edge: Color,
     rows: &[(&str, &[Button])],
-    w: u16,
-    danger: bool,
-) -> Rect {
-    let edge = if danger { t.red } else { t.accent };
-    let w = w.min(f.area().width);
-    let inner = w.saturating_sub(4);
+    inner: u16,
+) -> (Vec<Line<'static>>, Vec<(usize, u16, u16, KeyEvent)>) {
     let mut spots = Vec::new();
     let mut foot: Vec<Line> = Vec::new();
     let label_width = rows
@@ -402,6 +403,28 @@ fn window_rows(
         }
         foot.push(Line::from(row));
     }
+    (foot, spots)
+}
+
+/// A window whose buttons stand in rows, each after its label. Buttons that
+/// do not fit the width go on to the next row. On a screen too small for it
+/// all, the body scrolls to its cursor or chosen row, and the buttons stay in
+/// view unless they would take most of the window.
+#[allow(clippy::too_many_arguments)]
+fn window_rows(
+    f: &mut Frame,
+    t: &Palette,
+    h: &mut Hits,
+    title: &str,
+    mut body: Vec<Line<'_>>,
+    rows: &[(&str, &[Button])],
+    w: u16,
+    danger: bool,
+) -> Rect {
+    let edge = if danger { t.red } else { t.accent };
+    let w = w.min(f.area().width);
+    let inner = w.saturating_sub(4);
+    let (mut foot, spots) = foot_rows(t, edge, rows, inner);
 
     let mut tops = Vec::with_capacity(body.len() + 1);
     let mut focus = None;
@@ -617,6 +640,9 @@ fn form(f: &mut Frame, t: &Palette, h: &mut Hits, form: &Form) {
         .lines()
         .map(|l| Line::styled(l, Style::new().fg(t.subtext0)))
         .collect();
+    if !form.note.is_empty() {
+        lines.push(Line::from(form.note.as_str()));
+    }
     if let Some(block) = form.blocks.first() {
         if form.blocks.len() > 1 {
             lines.push(Line::from("↑/↓ choose block"));
@@ -1640,6 +1666,12 @@ fn chat_pane(
         } else {
             hint
         };
+        // ADR-102: only where B does something.
+        let hint = if m.book_here(at) {
+            format!(" B add to Books ·{hint}")
+        } else {
+            hint
+        };
         // ADR-082: only where K does something.
         let hint = if m.group_index().is_none()
             && m.engine.ssh_offer(m.selected, at) != crate::ssh::Offer::None
@@ -2592,6 +2624,9 @@ fn popup_pane(
                             .map(|(line, _)| line)
                     };
                     let mut lines: Vec<Line> = filter_lines(HELP).collect();
+                    if settings.books {
+                        lines.extend(filter_lines(BOOKS_HELP));
+                    }
                     if settings.vim_keys {
                         lines.extend(filter_lines(VIM_HELP));
                     }
@@ -4098,6 +4133,26 @@ no keys, no names. They get blocked in your groups either way.
                 70,
                 false,
             );
+        }
+        Popup::Books(at) => books::list(f, t, h, m, *at),
+        Popup::Book(r) => books::read(f, t, h, m, r),
+        Popup::RemoveBook(_, title) => {
+            let buttons = [("y remove", true, key(KeyCode::Char('y'))), cancel];
+            let lines = plain(&format!(
+                "{title}\n\nIts text, place and bookmarks are erased from this device."
+            ));
+            window(f, t, h, "remove this book?", lines, &buttons, 60, true);
+        }
+        Popup::BooksOff => {
+            let lines = plain(
+                "Erase your books, or keep them for when you turn Books on again?\nKept books stay encrypted on this device and in new backups.",
+            );
+            let buttons = [
+                ("k keep", true, key(KeyCode::Char('k'))),
+                ("e erase books", false, key(KeyCode::Char('e'))),
+                cancel,
+            ];
+            window(f, t, h, "turn off Books", lines, &buttons, 70, true);
         }
         Popup::CarryGap(why, _) => {
             let buttons = [

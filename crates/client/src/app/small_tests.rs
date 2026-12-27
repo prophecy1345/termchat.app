@@ -4,18 +4,18 @@ use super::tests::vim_main;
 use super::*;
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
-const SIZES: [(u16, u16); 3] = [(40, 12), (32, 10), (53, 15)];
+pub(super) const SIZES: [(u16, u16); 3] = [(40, 12), (32, 10), (53, 15)];
 
-struct Shot {
+pub(super) struct Shot {
     rows: Vec<Vec<String>>,
-    hits: Hits,
+    pub(super) hits: Hits,
 }
 
 impl Shot {
     fn text(&self, r: Rect) -> String {
         self.rows[usize::from(r.y)][usize::from(r.x)..usize::from(r.right())].concat()
     }
-    fn all(&self) -> String {
+    pub(super) fn all(&self) -> String {
         let rows: Vec<_> = self.rows.iter().map(|r| r.concat()).collect();
         rows.join("\n")
     }
@@ -34,7 +34,7 @@ impl Shot {
     }
 }
 
-fn draw(app: &App, (w, h): (u16, u16)) -> Shot {
+pub(super) fn draw(app: &App, (w, h): (u16, u16)) -> Shot {
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     terminal.draw(|f| crate::ui::render(f, app)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -49,11 +49,11 @@ fn draw(app: &App, (w, h): (u16, u16)) -> Shot {
     Shot { rows, hits }
 }
 
-fn press(app: &mut App, code: KeyCode) {
+pub(super) fn press(app: &mut App, code: KeyCode) {
     app.on_key(KeyEvent::from(code));
 }
 
-fn deck(name: &str) -> (PathBuf, App) {
+pub(super) fn deck(name: &str) -> (PathBuf, App) {
     let (dir, mut main) = vim_main(name);
     for (key, name) in [(7, "bob"), (8, "carol")] {
         let mut msg = data::Msg::default();
@@ -72,7 +72,7 @@ fn deck(name: &str) -> (PathBuf, App) {
     (dir, app)
 }
 
-fn main(app: &mut App) -> &mut Main {
+pub(super) fn main(app: &mut App) -> &mut Main {
     match &mut app.screen {
         Screen::Main(m) => m,
         _ => panic!("not main"),
@@ -110,6 +110,10 @@ async fn every_window_works_on_a_small_screen() {
         (bob, Popup::CarryGap(long.clone(), "/tmp/x".into())),
         (bob, Popup::Form(Form::new(Kind::CarrySave))),
         (bob, Popup::Form(Form::new(Kind::CarryOpen))),
+        (bob, Popup::Form(Form::new(Kind::AddBook))),
+        (bob, Popup::Books(0)),
+        (bob, Popup::RemoveBook([0; 16], "a book".into())),
+        (bob, Popup::BooksOff),
         (bob, Popup::Verify),
         (bob, Popup::VerifyCode),
         (bob, Popup::Delete),
@@ -253,6 +257,7 @@ async fn nearby_asks_before_it_turns_on() {
         "nearby",
         "carry messages",
         "LoRa radio",
+        "books",
     ]
     .into_iter()
     .enumerate()
@@ -289,7 +294,7 @@ async fn nearby_asks_before_it_turns_on() {
         signature: [3; 64],
     });
     let s = app.settings.clone();
-    assert_eq!(main(&mut app).settings_rows(&s, 3).len(), 3);
+    assert_eq!(main(&mut app).settings_rows(&s, 3).len(), 4);
     choose(&mut app, 2);
     press(&mut app, KeyCode::Esc);
     let back = &main(&mut app).popup;

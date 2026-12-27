@@ -22,6 +22,8 @@ pub enum Kind {
     /// ADR-097: waiting messages into a file, and a file someone brought.
     CarrySave,
     CarryOpen,
+    /// ADR-102.
+    AddBook,
     Ai,
     AiEdit,
     AiKey,
@@ -34,6 +36,8 @@ pub struct Form {
     pub fields: Vec<Input>,
     pub field: usize,
     pub error: String,
+    /// Under the explanation, for what changes.
+    pub note: String,
     /// A passphrase we generated, shown once so it can be written down.
     pub generated: Option<Zeroizing<String>>,
     pub blocks: Vec<crate::markdown::SavedBlock>,
@@ -60,6 +64,7 @@ impl Kind {
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
             Self::ExportNotes => " export notes as Markdown ",
+            Self::AddBook => " add a book ",
             Self::CarrySave => " save messages to a file ",
             Self::CarryOpen => " open a file with messages ",
             Self::Ai => " AI contact ",
@@ -98,7 +103,7 @@ impl Kind {
                 ("Repeat", true),
             ],
             Self::Wipe => &[("Type WIPE or MOVED", false)],
-            Self::SendFile | Self::CarryOpen => &[("File", false)],
+            Self::SendFile | Self::CarryOpen | Self::AddBook => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
             Self::SaveBlock | Self::CarrySave => &[("Save into folder", false)],
             // By the field: a small screen shows no more than that.
@@ -149,6 +154,9 @@ impl Kind {
             Self::CarryOpen => {
                 "A file a contact saved for you, from the stick they gave you.\nDocuments in it wait in the chat for you to save them. Opening it\ntwice does no harm. The file stays where it is."
             }
+            Self::AddBook => {
+                "FB2, .fb2.zip or EPUB, up to 25 MiB. The book is copied here, encrypted.\nThe file stays where it is: deleting it is up to you."
+            }
             Self::Wipe => {
                 "Erases keys, contacts and history from this device. No undo.\nWIPE deletes the account: contacts are told you left and the\nrelay deletes your queues. MOVED (restored on another device):\nerases only this device and tells nobody."
             }
@@ -179,6 +187,7 @@ impl Kind {
             | Self::ExportNotes
             | Self::CarrySave
             | Self::CarryOpen
+            | Self::AddBook
             | Self::Ai
             | Self::AiEdit
             | Self::AiKey => None,
@@ -205,6 +214,7 @@ impl Form {
             fields,
             field: 0,
             error: String::new(),
+            note: String::new(),
             generated: None,
             blocks: Vec::new(),
             ai_index: None,

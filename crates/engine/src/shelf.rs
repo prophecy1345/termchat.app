@@ -4,6 +4,8 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 use termchat_core::store::{BACKUP_HEAD, backup_main};
@@ -55,9 +57,49 @@ pub struct BookInfo {
     contents: Piece,
 }
 
+/// The colours a book is read in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookColours {
+    #[default]
+    Theme,
+    Paper,
+    Sepia,
+    Night,
+}
+
+impl BookColours {
+    pub const ALL: [Self; 4] = [Self::Theme, Self::Paper, Self::Sepia, Self::Night];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Theme => "as in the theme",
+            Self::Paper => "paper",
+            Self::Sepia => "sepia",
+            Self::Night => "night",
+        }
+    }
+
+    /// Background and text, 0xRRGGBB; `None`: the theme's own.
+    pub fn pair(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Theme => None,
+            Self::Paper => Some((0xfbfaf5, 0x1f1f1f)),
+            Self::Sepia => Some((0xf4ecd8, 0x433422)),
+            Self::Night => Some((0x121212, 0xc8c8c8)),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|c| *c == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Index {
     books: Vec<BookInfo>,
+    #[serde(default)]
+    colours: BookColours,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -187,6 +229,74 @@ impl BookWriter {
     }
 }
 
+/// A panic there ends the book, not the app.
+pub const BOOK_THREAD: &str = "book";
+
+/// A book on its way to the shelf, on a thread of its own. Dropped, it stops,
+/// and what was written goes.
+pub struct AddingBook {
+    cancel: Arc<AtomicBool>,
+    percent: Arc<AtomicU32>,
+    done: mpsc::Receiver<Result<WrittenBook, String>>,
+}
+
+impl AddingBook {
+    /// `read` brings the book's file, on that thread.
+    // shortcut: decodes the pictures in this process; Android has its sandbox.
+    pub fn start(
+        mut writer: BookWriter,
+        read: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String> + Send + 'static,
+    ) -> Self {
+        let (send, done) = mpsc::channel();
+        let (cancel, percent) = (Arc::<AtomicBool>::default(), Arc::<AtomicU32>::default());
+        let (stop, step) = (cancel.clone(), percent.clone());
+        let worker = std::thread::Builder::new().name(BOOK_THREAD.into());
+        let started = worker.spawn(move || {
+            let write = || {
+                let parsed = crate::books::read(&read()?, &stop)?;
+                let all = parsed.pictures.len().max(1);
+                for (n, picture) in parsed.pictures.into_iter().enumerate() {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(CANNOT.into());
+                    }
+                    step.store((n * 100 / all) as u32, Ordering::Relaxed);
+                    let made = picture.and_then(|p| crate::picture::reencode(&p).ok());
+                    writer.picture(made.as_ref().map(|p| p.bytes.as_slice()))?;
+                }
+                writer.finish(&parsed.book)
+            };
+            let _ = send.send(write());
+        });
+        // Not started: `finished` finds the channel closed.
+        drop(started);
+        Self {
+            cancel,
+            percent,
+            done,
+        }
+    }
+
+    pub fn percent(&self) -> u32 {
+        self.percent.load(Ordering::Relaxed)
+    }
+
+    /// For `Engine::add_book`, once it is ready.
+    pub fn finished(&self) -> Option<Result<WrittenBook, String>> {
+        match self.done.try_recv() {
+            Ok(done) => Some(done),
+            Err(mpsc::TryRecvError::Empty) => None,
+            // It panicked.
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(CANNOT.into())),
+        }
+    }
+}
+
+impl Drop for AddingBook {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 /// An open book: reads chapters and pictures away from the engine.
 pub struct BookReader {
     file: File,
@@ -284,6 +394,37 @@ impl Engine {
 
     pub fn books(&mut self) -> Result<&[BookInfo], String> {
         Ok(&self.shelf()?.books)
+    }
+
+    /// Books came back from a backup: the section is on without asking.
+    pub(super) fn show_books(&mut self) -> Result<(), String> {
+        self.books_on = true;
+        let path = crate::settings::path(&self.path);
+        let mut settings = crate::settings::Settings::load(&path);
+        settings.books = true;
+        (settings.save(&path)).map_err(|e| format!("cannot save settings: {e}"))
+    }
+
+    /// The list as `books` last read it, for drawing.
+    pub fn books_here(&self) -> &[BookInfo] {
+        self.shelf.as_ref().map_or(&[], |index| &index.books)
+    }
+
+    pub fn book_colours(&self) -> BookColours {
+        (self.shelf.as_ref()).map_or_else(Default::default, |index| index.colours)
+    }
+
+    pub fn set_book_colours(&mut self, colours: BookColours) -> Result<(), String> {
+        self.change_shelf(|index| {
+            index.colours = colours;
+            Ok(())
+        })
+    }
+
+    /// About how much the books add to a backup, in bytes.
+    pub fn books_size(&mut self) -> Result<u64, String> {
+        let records = |b: &BookInfo| u64::from(b.records) * RECORD as u64;
+        Ok(self.shelf()?.books.iter().map(records).sum())
     }
 
     /// Where a book parsed by `books::read` is written.

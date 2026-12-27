@@ -87,14 +87,19 @@ pub struct Parsed {
     pub pictures: Vec<Option<Vec<u8>>>,
 }
 
-/// Whether the first bytes look like a book. Parses nothing.
-pub fn is_book(bytes: &[u8]) -> bool {
+/// Whether the first bytes look like a book. Parses nothing. An archive may
+/// start with any file, so there the name counts too.
+pub fn is_book(name: &str, bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(1024)];
     let has = |what: &[u8]| head.windows(what.len()).any(|w| w == what);
     match epub::first_name(head) {
         Some(b"mimetype") => has(b"application/epub+zip"),
-        Some(name) => {
-            name.starts_with(b"META-INF/") || name.to_ascii_lowercase().ends_with(b".fb2")
+        Some(first) => {
+            let name = name.to_ascii_lowercase();
+            first.starts_with(b"META-INF/")
+                || first.to_ascii_lowercase().ends_with(b".fb2")
+                || name.ends_with(".epub")
+                || name.ends_with(".fb2.zip")
         }
         None => has(b"<FictionBook"),
     }

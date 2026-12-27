@@ -130,7 +130,7 @@ fn both_kinds_of_contents_name_the_chapters() {
     let mut files: Vec<(&str, &[u8])> = pages.iter().map(|(n, b)| (*n, &**b)).collect();
     files.push(("O E/nav.xhtml", nav.as_bytes()));
     let new = epub(&package(ITEMS, ORDER), &files);
-    assert!(is_book(&new));
+    assert!(is_book("a", &new));
     check(parse(&new).unwrap());
     files.pop();
     files.push(("O E/toc.ncx", ncx.as_bytes()));
@@ -153,9 +153,14 @@ fn fb2_in_a_zip_is_read() {
     let book = fb2("<body><p>text</p></body>");
     let packed = zip(&[("read me.txt", b"x"), ("Book.FB2", book.as_bytes())]);
     assert_eq!(parse(&packed).unwrap().book.title, "A Book");
-    assert!(is_book(&zip(&[("Book.FB2", b"x")])));
-    assert!(!is_book(&zip(&[("mimetype", b"application/vnd.oasis")])));
-    assert!(!is_book(&zip(&[("a.txt", b"x")])));
+    assert!(is_book("a", &zip(&[("Book.FB2", b"x")])));
+    assert!(!is_book(
+        "a",
+        &zip(&[("mimetype", b"application/vnd.oasis")])
+    ));
+    let other = zip(&[("a.txt", b"x")]);
+    assert!(!is_book("a.zip", &other) && is_book("A.EPUB", &other));
+    assert!(!is_book("a.epub", b"plain text"));
     assert_eq!(failed(&zip(&[("a.txt", b"x")])), CANNOT);
     // Too long for a plain FB2, though it packs well.
     let long = vec![b' '; MAX_FILE + 1];
