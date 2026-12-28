@@ -36,6 +36,8 @@ Use one device at a time: two devices with the same identity would fight over th
 
 termchat.app locks itself after a few minutes without a key press, click or touch: 5 by default, 1, 5, 15 or 30 in settings (security tab in the terminal, **Lock after** in the apps). **Ctrl+K** in the terminal, **Lock** in the desktop app and on Android lock at once. Locking removes keys and messages from memory; unlock with your password.
 
+On a computer you can also choose **Never**, in the terminal and on the desktop at once: they share the setting. Then lock the computer when you leave: your keys and messages stay in memory until you lock or quit termchat.app.
+
 ## Change password
 
 Settings → security → **change password**: the current one, then the new one twice.

@@ -819,3 +819,20 @@ async fn a_call_shows_who_and_is_declined() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// ADR-021, amendment 1: Never is in the round, and Ctrl+K still locks.
+#[tokio::test(flavor = "multi_thread")]
+async fn never_locks_only_by_hand() {
+    let (dir, mut app) = deck("never-lock");
+    app.settings.lock_minutes = 30;
+    main(&mut app).popup = Some(Popup::Settings { tab: 4, at: 7 });
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.settings.lock_minutes, 0);
+    assert!(draw(&app, (100, 30)).all().contains("lock after: never"));
+    press(&mut app, KeyCode::Esc);
+    app.on_tick();
+    assert!(matches!(app.screen, Screen::Main(_)));
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(matches!(app.screen, Screen::Unlock(_)));
+    let _ = std::fs::remove_dir_all(dir);
+}

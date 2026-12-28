@@ -66,8 +66,8 @@ pub struct Settings {
     pub lora: Option<String>,
 }
 
-/// The lock times a user can pick, in minutes; no "never" (ADR-021).
-pub const LOCK_CHOICES: [u64; 4] = [1, 5, 15, 30];
+/// The lock times a user can pick, in minutes; 0: never (ADR-021, amendment 1).
+pub const LOCK_CHOICES: [u64; 5] = [1, 5, 15, 30, 0];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -114,8 +114,11 @@ impl Settings {
     }
 
     /// Idle time before the lock. The file is plain: a value edited outside
-    /// the choices is held to 1-30 minutes.
+    /// the choices is held to 1-30 minutes. `MAX`: never.
     pub fn lock_after(&self) -> Duration {
+        if self.lock_minutes == 0 {
+            return Duration::MAX;
+        }
         Duration::from_secs(self.lock_minutes.clamp(1, 30) * 60)
     }
 
@@ -218,18 +221,32 @@ mod tests {
     fn lock_time_stays_within_the_choices() {
         let mut s = Settings::default();
         assert_eq!(s.lock_after(), Duration::from_secs(300));
-        let seen: Vec<u64> = (0..4)
+        let seen: Vec<u64> = (0..5)
             .map(|_| {
                 s.next_lock();
                 s.lock_minutes
             })
             .collect();
-        assert_eq!(seen, [15, 30, 1, 5]);
-        s.lock_minutes = 0;
-        assert_eq!(s.lock_after(), Duration::from_secs(60));
+        assert_eq!(seen, [15, 30, 0, 1, 5]);
+        s.lock_minutes = 31;
+        assert_eq!(s.lock_after(), Duration::from_secs(30 * 60));
         s.lock_minutes = u64::MAX;
         assert_eq!(s.lock_after(), Duration::from_secs(30 * 60));
         s.next_lock();
         assert_eq!(s.lock_minutes, 5);
+    }
+
+    #[test]
+    fn never_does_not_lock_after_a_night_asleep() {
+        let s = Settings {
+            lock_minutes: 0,
+            ..Settings::default()
+        };
+        let mut idle = Idle {
+            mono: Instant::now(),
+            wall: SystemTime::now() - Duration::from_secs(12 * 3600),
+        };
+        assert!(idle.elapsed() < s.lock_after());
+        assert!(idle.touch(s.lock_after()));
     }
 }

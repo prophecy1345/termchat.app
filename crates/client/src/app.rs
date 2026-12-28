@@ -3117,10 +3117,13 @@ impl Main {
                     self.engine.data.hurry_open,
                 ),
                 row(
-                    &format!(
-                        "lock after {} min idle (longer: riskier if left open)",
-                        s.lock_minutes.clamp(1, 30)
-                    ),
+                    &match s.lock_minutes {
+                        0 => "lock after: never (lock the computer when you leave; the keys stay in memory)".into(),
+                        m => format!(
+                            "lock after {} min idle (longer: riskier if left open)",
+                            m.clamp(1, 30)
+                        ),
+                    },
                     false,
                 ),
                 row("wipe everything from this device", false),

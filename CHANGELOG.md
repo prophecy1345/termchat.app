@@ -10,6 +10,8 @@ the desktop app.
   commands sent first, though they reported success.
 - **Books** show how much of the book you have read, in percent, beside the
   chapter.
+- **Lock after** has **Never** in the terminal and on the desktop, for those who
+  lock the computer itself. The default stays 5 minutes.
 
 ## 0.99.0
 

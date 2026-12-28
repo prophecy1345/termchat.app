@@ -303,12 +303,14 @@ that shows when someone was active, for as long as Prometheus keeps it.
   messages sent before the first reply depend on a key that lives about 30
   days (ADR-019), so a leak of that key within that time exposes them.
 - **Physical access to an unlocked device.** Auto-lock after idle time (1 to
-  30 minutes, 5 by default, ADR-021) and a lock key: keys and message text are wiped from
+  30 minutes, 5 by default; **Never** can be chosen on computers, ADR-021) and a lock key: keys and message text are wiped from
   memory and the password is needed. This is best effort: the copies termchat.app
   holds itself are wiped, but libraries (JSON, vodozemac's serialization, the
   interface toolkit, the terminal) make short-lived copies of their own that
   are freed without being wiped. Disappearing messages and "no history" chats
   limit what can be read. No help if the device is taken within those minutes.
+  With **Never** the keys and texts stay in memory until a lock by hand or the
+  end of the app; the system's screen lock hides the window, not the memory.
 - **A relay that drops messages.** It cannot be prevented, but in a chat it is
   noticed: messages carry a sequence number inside the ciphertext, and a gap
   shows as "messages missing", in a chat and in a group (ADR-030). Moving to another relay takes a new invite.

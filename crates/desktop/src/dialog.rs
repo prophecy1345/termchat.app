@@ -3423,16 +3423,13 @@ impl Chat {
                                 ui.label("Lock after");
                                 egui::ComboBox::from_id_salt("lock")
                                     .width(220.0)
-                                    .selected_text(format!(
-                                        "{} min idle",
-                                        s.lock_minutes.clamp(1, 30)
-                                    ))
+                                    .selected_text(lock_label(s.lock_minutes))
                                     .show_ui(ui, |ui| {
                                         for m in LOCK_CHOICES {
                                             ui.selectable_value(
                                                 &mut s.lock_minutes,
                                                 m,
-                                                format!("{m} min idle"),
+                                                lock_label(m),
                                             );
                                         }
                                     });
@@ -3441,7 +3438,14 @@ impl Chat {
                         hint(
                             ui,
                             p,
-                            "A longer time gives whoever finds this computer unlocked more time to read.",
+                            match s.lock_minutes {
+                                0 => {
+                                    "Lock the computer when you leave. Until you lock or quit, the keys stay in memory."
+                                }
+                                _ => {
+                                    "A longer time gives whoever finds this computer unlocked more time to read."
+                                }
+                            },
                         );
                         ui.add_space(8.0);
                         let tor = match self.engine.data.tor {
@@ -4596,5 +4600,12 @@ fn markdown(ui: &mut egui::Ui, p: &Pal, src: &str) {
             ui.label(job);
             ui.add_space(3.0);
         }
+    }
+}
+
+fn lock_label(minutes: u64) -> String {
+    match minutes {
+        0 => "Never".into(),
+        m => format!("{} min idle", m.clamp(1, 30)),
     }
 }

@@ -67,7 +67,7 @@ English version: [desktop.md](desktop.md).
 - **Contacts and devices:** **One connection for all contacts**, **Connect the open chat at once** (см. [Tor и мосты](tor.ru.md)); **Devices** — список ваших устройств, **Link to my main device** — на новом устройстве (см. [Устройства](devices.ru.md)).
 - **Features:** то, что выключено, пока не понадобится: **AI contacts**, **Status**, **[Nearby](settings.ru.md#рядом-без-интернета-компьютеры)**, **LoRa radio**, **[Carry messages by hand](settings.ru.md#сообщения-перенесённые-руками)**, **[Voice calls](calls.ru.md)**, **[Record voice messages](messages.ru.md#голосовые-сообщения)**, **[Books](books.ru.md)**.
 - **AI:** необязательный локальный AI-псевдоконтакт, описанный в разделе [AI-контакт](ai.ru.md).
-- **Security:** **Lock after** 1, 5, 15 или 30 минут, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version** и **Wipe everything** (см. [Копии, блокировка, стирание](safety.ru.md)). Точка на вкладке значит, что резервной копии ещё нет.
+- **Security:** **Lock after** 1, 5, 15 или 30 минут или **Never**, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version** и **Wipe everything** (см. [Копии, блокировка, стирание](safety.ru.md)). Точка на вкладке значит, что резервной копии ещё нет.
 
 ## Что показывает окно
 

@@ -109,7 +109,7 @@ The goal is not "impossible to break" but "breaking the server is pointless".
   512 / 4096 / 16384 bytes. Each contact gets its own connection; without Tor,
   your IP address links them. Nicknames are never visible to it.
 - **Someone with your unlocked computer.** Auto-lock after 1 to 30 idle minutes
-  (5 by default), Ctrl+K to lock now, disappearing messages, chats without history.
+  (5 by default; on computers you can turn it off), Ctrl+K to lock now, disappearing messages, chats without history.
 - **Being forced to give a password.** An optional duress password silently erases
   everything. It does not help if the disk was copied first, the code is public, and
   destroying data after a seizure can be a crime where you live.
