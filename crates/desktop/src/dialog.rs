@@ -47,6 +47,12 @@ pub enum Dialog {
     Calls,
     /// ADR-102: Books goes off and there are some: erase or keep?
     BooksOff,
+    /// ADR-104: a book added again, and the copy that was here.
+    ReplaceBook {
+        title: String,
+        old: termchat_engine::engine::BookId,
+        new: termchat_engine::engine::BookId,
+    },
     RemoveBook {
         id: termchat_engine::engine::BookId,
         /// ADR-103: from all our devices.
@@ -4100,6 +4106,27 @@ impl Chat {
                     Err(e) => self.dialog = Some(Dialog::Notice(e)),
                 }
                 false
+            }
+            Dialog::ReplaceBook { title, old, new } => {
+                ui.heading("This book is here already");
+                ui.label(title.as_str());
+                let where_to = match self.engine.books_sync() {
+                    true => ", on all your devices",
+                    false => "",
+                };
+                ui.label(format!(
+                    "Replace the copy that was here? Its place and bookmarks move to the new \
+                     one{where_to}."
+                ));
+                let (go, stay) = buttons(ui, p, "Replace");
+                if go {
+                    let (old, new) = (*old, *new);
+                    if let Err(e) = self.replace_book(old, new) {
+                        self.dialog = Some(Dialog::Notice(e));
+                    }
+                    return false;
+                }
+                stay
             }
             Dialog::RemoveBook {
                 id,

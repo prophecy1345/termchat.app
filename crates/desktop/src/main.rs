@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod badge;
+mod book_page;
 mod books;
 mod chat;
 mod dialog;

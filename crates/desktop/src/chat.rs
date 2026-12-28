@@ -296,6 +296,12 @@ pub struct Chat {
     pub(crate) books: Option<crate::books::Books>,
     /// A book on its way to the shelf.
     pub(crate) adding: Option<termchat_engine::engine::AddingBook>,
+    /// ADR-104: a book added again: its title, the copy that was here, itself.
+    pub(crate) book_again: Option<(
+        String,
+        termchat_engine::engine::BookId,
+        termchat_engine::engine::BookId,
+    )>,
     /// ADR-044: the received image open over the chat.
     pub(crate) viewer: Option<crate::viewer::Viewer>,
     /// What SEND does with the text (ADR-025).
@@ -434,6 +440,7 @@ impl Chat {
             note_filter: NoteFilter::All,
             books: None,
             adding: None,
+            book_again: None,
             viewer: None,
             compose: Compose::New,
             thread: None,
