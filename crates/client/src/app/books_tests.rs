@@ -1,12 +1,13 @@
-//! ADR-102: the Books section, from the setting to the last page.
+//! ADR-102 and ADR-104: the Books section, from the setting to the last page.
 
 use termchat_engine::engine::{BookColours, Place};
 
-use super::small_tests::{SIZES, deck, draw, main, press};
+use super::small_tests::{SIZES, Shot, deck, draw, main, press};
 use super::*;
 
 const PASSWORD: &str = "other mellow canyon pebble drift";
 const BIG: (u16, u16) = (80, 24);
+const RIBBON: &str = "▛▜";
 
 fn fb2() -> String {
     let chapter = |n: usize| {
@@ -59,6 +60,17 @@ fn reading(app: &mut App) -> &books::Reading {
         Some(Popup::Book(r)) => r,
         _ => panic!("no open book"),
     }
+}
+
+fn reading_mut(app: &mut App) -> &mut books::Reading {
+    match &mut main(app).popup {
+        Some(Popup::Book(r)) => r,
+        _ => panic!("no open book"),
+    }
+}
+
+fn place_of(app: &mut App) -> Place {
+    reading(app).pages.borrow().place()
 }
 
 /// The first line of the page with words.
@@ -157,9 +169,11 @@ async fn a_book_is_added_read_and_opens_where_it_was_left() {
     press(&mut app, KeyCode::Enter);
     let shot = draw(&app, BIG).all();
     assert!(
-        shot.contains("Long Way · 1/3 · 0%") && shot.contains("chapter 1 line 0"),
+        shot.contains("Long Way") && shot.contains("chapter 1 line 0"),
         "{shot}"
     );
+    assert!(shot.contains("1 of 7 · 6 pages left in chapter"), "{shot}");
+    assert!(shot.contains("p. 1 of 4 · 0%"), "{shot}");
 
     // Every line is met on the way to the end, on each screen size.
     for size in SIZES.into_iter().chain([BIG]) {
@@ -178,8 +192,8 @@ async fn a_book_is_added_read_and_opens_where_it_was_left() {
             }
         }
         assert!(seen.contains("the end"));
-        assert!(draw(&app, BIG).all().contains("3/3 · 100%"));
-        assert_eq!(reading(&mut app).at, 2);
+        assert!(draw(&app, BIG).all().contains(" · 100%"));
+        assert_eq!(place_of(&mut app).chapter, 2);
     }
     // Back over the start of a chapter: the end of the one before.
     press(&mut app, KeyCode::Up);
@@ -197,16 +211,17 @@ async fn a_book_is_added_read_and_opens_where_it_was_left() {
     }
     char(&mut app, 'b');
     let shot = draw(&app, BIG).all();
-    assert!(shot.contains("b unmark"), "{shot}");
+    assert!(shot.contains(RIBBON), "{shot}");
     let page = top_line(&shot);
     press(&mut app, KeyCode::Right);
+    assert!(!draw(&app, BIG).all().contains(RIBBON));
     char(&mut app, 'm');
     let shot = draw(&app, BIG).all();
     assert!(shot.contains("1: chapter 1 line"), "{shot}");
     press(&mut app, KeyCode::Enter);
     let shot = draw(&app, BIG).all();
     assert_eq!(top_line(&shot), page);
-    assert!(shot.contains("b unmark"), "{shot}");
+    assert!(shot.contains(RIBBON), "{shot}");
     char(&mut app, 'c');
     assert_eq!(main(&mut app).engine.book_colours(), BookColours::Paper);
     draw(&app, BIG);
@@ -326,14 +341,242 @@ async fn the_place_saved_is_always_in_the_chapter() {
     add_from_disk(&mut app, &path);
     press(&mut app, KeyCode::Enter);
     draw(&app, BIG);
-    press(&mut app, KeyCode::Right);
+    char(&mut app, ']');
     draw(&app, BIG);
     press(&mut app, KeyCode::Up);
     // Not drawn yet: a crash here keeps this.
-    let paragraphs = reading(&mut app).chapter.paragraphs.len() as u32;
+    let paragraphs = reading(&mut app).pages.borrow().text.paragraphs.len() as u32;
     let place = main(&mut app).engine.books_here()[0].place;
     assert_eq!((place.chapter, place.paragraph), (0, paragraphs - 1));
     assert!(draw(&app, BIG).all().contains("chapter 1 line 59"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Forty paragraphs with a footnote in the third and two in the fourth.
+fn noted() -> String {
+    let link = |n: usize| format!("<a l:href=\"#n{n}\" type=\"note\">[{n}]</a>");
+    let lines: String = (0..40)
+        .map(|p| {
+            let marks = match p {
+                2 => link(1),
+                3 => link(2) + " and" + &link(3),
+                _ => String::new(),
+            };
+            format!("<p>line {p} is here{marks} with a few more words</p>")
+        })
+        .collect();
+    let long = "a long note goes on and on ".repeat(30);
+    format!(
+        "<?xml version=\"1.0\"?><FictionBook xmlns:l=\"http://www.w3.org/1999/xlink\">\
+         <description><title-info><book-title>Noted</book-title></title-info></description>\
+         <body><section><title><p>One</p></title>{lines}</section>\
+         <section><title><p>Two</p></title><p>the needle is in here</p></section></body>\
+         <body name=\"notes\"><section id=\"n1\"><p>first note</p></section>\
+         <section id=\"n2\"><p>second <strong>note</strong></p></section>\
+         <section id=\"n3\"><p>{long} the end of it</p></section></body></FictionBook>"
+    )
+}
+
+fn click(app: &mut App, shot: &Shot, c: char) {
+    let key = KeyEvent::from(KeyCode::Char(c));
+    let found = shot.hits.keys.iter().find(|(_, k)| *k == key);
+    let (spot, _) = found.unwrap_or_else(|| panic!("nothing to click for {c}"));
+    mouse(
+        app,
+        MouseEventKind::Down(MouseButton::Left),
+        (spot.x, spot.y),
+    );
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
+    app.on_mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn footnotes_search_and_jumps_lead_back_to_the_page() {
+    let (dir, mut app) = deck("books-notes");
+    let path = dir.join("noted.fb2");
+    std::fs::write(&path, noted()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    press(&mut app, KeyCode::Enter);
+
+    for size in SIZES.into_iter().chain([BIG]) {
+        // To the page with a footnote; `f` walks over all of them there.
+        char(&mut app, 't');
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::Enter);
+        let mut shot = draw(&app, size);
+        while !shot.all().contains("[2]") {
+            press(&mut app, KeyCode::Right);
+            shot = draw(&app, size);
+        }
+        let page = top_line(&shot.all());
+        // By a press on the mark, then by the key.
+        let at_mark = reading(&mut app)
+            .pages
+            .borrow()
+            .notes()
+            .iter()
+            .position(|n| *n == 1);
+        let digit = b'1' + at_mark.unwrap() as u8;
+        click(&mut app, &shot, char::from(digit));
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("second note"), "{size:?} {shot}");
+        press(&mut app, KeyCode::Esc);
+        char(&mut app, 'f');
+        let all = reading(&mut app).pages.borrow().notes().len();
+        for n in 0..all {
+            let shot = draw(&app, size).all();
+            assert!(
+                shot.contains(&format!("footnote {} of {all}", n + 1)),
+                "{shot}"
+            );
+            if shot.contains("a long note") {
+                // A note taller than the screen is read to its end.
+                for _ in 0..60 {
+                    press(&mut app, KeyCode::PageDown);
+                    draw(&app, size);
+                }
+                let shot = draw(&app, size).all();
+                assert!(shot.contains("of it") || size == BIG, "{size:?} {shot}");
+            }
+            char(&mut app, 'f');
+        }
+        // Round to the first; from there to its place in the book, and back.
+        assert!(draw(&app, size).all().contains("footnote 1 of"));
+        press(&mut app, KeyCode::Enter);
+        draw(&app, size);
+        assert_eq!(place_of(&mut app).chapter, 2);
+        char(&mut app, 'u');
+        assert_eq!(top_line(&draw(&app, size).all()), page, "{size:?}");
+
+        // Search: typed or pasted, found, pointed out, and back.
+        char(&mut app, '/');
+        press(&mut app, KeyCode::Char('u'));
+        app.on_paste("needle");
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        assert!(draw(&app, size).all().contains("needle"));
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..500 {
+            app.on_tick();
+            if reading(&mut app).search.found.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("Found: 1") && shot.contains("2: "), "{shot}");
+        press(&mut app, KeyCode::Enter);
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("the needle is in"), "{shot}");
+        assert!(reading(&mut app).pages.borrow().found().is_some());
+        char(&mut app, 'u');
+        assert_eq!(top_line(&draw(&app, size).all()), page, "{size:?}");
+        reading_mut(&mut app).words = Input::default();
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+
+        // A page by its number; one that is not there is refused.
+        let last = reading(&mut app).pages.borrow().reader.pages();
+        char(&mut app, 'p');
+        app.on_paste("0");
+        press(&mut app, KeyCode::Enter);
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("a number from 1"), "{shot}");
+        press(&mut app, KeyCode::Backspace);
+        app.on_paste(&last.to_string());
+        assert!(draw(&app, size).all().contains("go to page"));
+        press(&mut app, KeyCode::Enter);
+        draw(&app, size);
+        assert_eq!(reading(&mut app).pages.borrow().number(), Some(last));
+        char(&mut app, 'u');
+        assert_eq!(top_line(&draw(&app, size).all()), page, "{size:?}");
+    }
+
+    // The corner sets the ribbon, the sides turn the page, the wheel turns
+    // one page for all the events of a move.
+    let shot = draw(&app, BIG);
+    let text = shot.hits.window.unwrap();
+    let left = MouseEventKind::Down(MouseButton::Left);
+    let corner = (text.right() - 3, text.y);
+    mouse(&mut app, left, corner);
+    assert!(draw(&app, BIG).all().contains(RIBBON));
+    mouse(&mut app, left, corner);
+    assert!(!draw(&app, BIG).all().contains(RIBBON));
+    let count = |app: &mut App| reading(app).pages.borrow().count().unwrap().0;
+    let now = count(&mut app);
+    mouse(&mut app, left, (text.right() - 5, text.y + 9));
+    assert_eq!(count(&mut app), now + 1);
+    mouse(&mut app, left, (text.x + 4, text.y + 9));
+    assert_eq!(count(&mut app), now);
+    for _ in 0..5 {
+        mouse(&mut app, MouseEventKind::ScrollDown, (40, 9));
+    }
+    assert_eq!(count(&mut app), now + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_added_again_asks_to_replace_the_old_copy() {
+    let (dir, mut app) = deck("books-again");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    press(&mut app, KeyCode::Right);
+    draw(&app, BIG);
+    char(&mut app, 'b');
+    press(&mut app, KeyCode::Esc);
+    let old = main(&mut app).engine.books_here()[0].clone();
+    assert_eq!(old.bookmarks.len(), 1);
+
+    // Nothing is asked over a chat, where a `y` may be on its way.
+    let asked = |app: &mut App| matches!(main(app).popup, Some(Popup::ReplaceBook(..)));
+    add_from_disk(&mut app, &path);
+    main(&mut app).popup = None;
+    app.on_tick();
+    assert!(!asked(&mut app));
+    assert_eq!(main(&mut app).engine.books_here().len(), 2);
+    main(&mut app).popup = Some(Popup::Books(0));
+    app.on_tick();
+    assert!(asked(&mut app));
+    for size in SIZES.into_iter().chain([BIG]) {
+        let shot = draw(&app, size).all();
+        assert!(
+            shot.contains("Long Way") && shot.contains("y replace"),
+            "{shot}"
+        );
+        // What a `y` does is in view, on the smallest screen too.
+        assert!(shot.contains("Replace the copy"), "{size:?} {shot}");
+    }
+    char(&mut app, 'x');
+    assert!(asked(&mut app));
+    press(&mut app, KeyCode::Esc);
+    app.on_tick();
+    assert!(!asked(&mut app));
+    assert_eq!(main(&mut app).engine.books_here().len(), 2);
+
+    add_from_disk(&mut app, &path);
+    app.on_tick();
+    char(&mut app, 'y');
+    let m = main(&mut app);
+    assert!(m.status.contains("replaced"), "{}", m.status);
+    assert_eq!(m.engine.books_here().len(), 2);
+    let all = m.engine.books_here();
+    assert!(
+        all.iter()
+            .any(|b| b.place == old.place && b.bookmarks.len() == 1)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -456,7 +699,7 @@ async fn a_book_from_another_device_is_got_read_and_removed() {
     // where it is here and says so; closed unmoved, it takes nothing back.
     press(&mut app, KeyCode::Enter);
     draw(&app, BIG);
-    assert_eq!(reading(&mut app).at, 1);
+    assert_eq!(place_of(&mut app).chapter, 1);
     let further = Place {
         chapter: 1,
         paragraph: 40,
@@ -486,9 +729,9 @@ async fn a_book_from_another_device_is_got_read_and_removed() {
     assert!(!shot.contains("another device"), "{shot}");
 
     // Moved here and left alone, the place goes there without closing.
-    press(&mut app, KeyCode::Right);
+    char(&mut app, '[');
     draw(&app, BIG);
-    press(&mut app, KeyCode::Left);
+    char(&mut app, ']');
     draw(&app, BIG);
     press(&mut app, KeyCode::PageDown);
     draw(&app, BIG);

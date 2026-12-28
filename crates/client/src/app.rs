@@ -170,6 +170,8 @@ pub enum Popup {
     /// ADR-102: the list of books, with the highlighted row.
     Books(usize),
     Book(Box<books::Reading>),
+    /// ADR-104: a book that is here was added again: the old one, the new one.
+    ReplaceBook(String, engine::BookId, engine::BookId),
     /// ADR-103: `true`: from all our devices.
     RemoveBook(engine::BookId, String, bool),
     /// Books are being switched off and there are some: erase or keep?
@@ -550,6 +552,8 @@ pub struct Main {
     pub idle: Idle,
     /// ADR-102: a book on its way to the shelf.
     pub adding: Option<engine::AddingBook>,
+    /// The question of `Popup::ReplaceBook`, until the list is open.
+    book_again: Option<(String, engine::BookId, engine::BookId)>,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
     wiped: Option<String>,
@@ -1008,6 +1012,7 @@ impl App {
                             .filter(|l| !l.is_empty()),
                     ),
                     Some(Popup::Form(f)) => f.paste(&plain),
+                    Some(Popup::Book(r)) => r.paste(&plain),
                     Some(_) => {}
                     None if blocked => {}
                     None => {
@@ -1140,6 +1145,7 @@ impl Main {
             vim: VimState::default(),
             idle: Idle::default(),
             adding: None,
+            book_again: None,
             path: path.to_owned(),
             wiped: None,
             linking: false,
@@ -3776,6 +3782,9 @@ impl Main {
             },
             Popup::Books(at) => self.on_books_key(at, k),
             Popup::Book(r) => self.on_book_key(r, k),
+            Popup::ReplaceBook(title, old, new) => {
+                Some(self.on_replace_book_key((title, old, new), k.code))
+            }
             Popup::RemoveBook(id, title, everywhere) => {
                 Some(self.on_remove_book_key(id, title, everywhere, k.code))
             }
@@ -5596,9 +5605,7 @@ impl Main {
 /// Scrolls the open pager, or else the chat: `by` rows up (positive) or down.
 fn scroll(m: &mut Main, by: isize, hits: &Hits) {
     if let Some(Popup::Book(mut r)) = m.popup.take_if(|p| matches!(p, Popup::Book(_))) {
-        if r.list.is_none() {
-            m.move_book(&mut r, -by);
-        }
+        m.wheel_in_book(&mut r, if by > 0 { -1 } else { 1 });
         m.popup = Some(Popup::Book(r));
         return;
     }

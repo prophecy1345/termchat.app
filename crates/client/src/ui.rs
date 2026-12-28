@@ -107,10 +107,14 @@ P           pinned message; with a pick, pin / unpin";
 
 const BOOKS_HELP: &str = "\n\nBooks (only while turned on)
 Ctrl+P, B   your books; B on a picked document adds it
-Up / Down   one row; PgUp / PgDn and Space, a page
-← / →       chapter back / on
+← / →       page back / on; so do Up / Down, PgUp / PgDn, Space
+[ / ]       chapter back / on
 t           contents
-b           bookmark here, or take it off; m lists them
+/           search in the book
+p           go to a page by its number
+u           back to where you jumped from
+f           footnotes of the page, one after another
+b           bookmark the page, or take it off; m lists them
 c           colours: theme, paper, sepia, night
 s           in the list: sync with your linked devices
 g           go to where you read on another device";
@@ -4139,6 +4143,7 @@ no keys, no names. They get blocked in your groups either way.
         }
         Popup::Books(at) => books::list(f, t, h, m, *at),
         Popup::Book(r) => books::read(f, t, h, m, r),
+        Popup::ReplaceBook(title, ..) => books::replace(f, t, h, m, title),
         Popup::RemoveBook(id, title, everywhere) => {
             books::remove(f, t, h, m, (id, title, *everywhere));
         }

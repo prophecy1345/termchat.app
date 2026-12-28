@@ -1,138 +1,64 @@
-//! ADR-102: the Books section: the list, adding a book, and reading one.
+//! ADR-102: the Books section: the list, adding a book, and reading one, by
+//! pages since ADR-104.
 
-use termchat_engine::books::Chapter;
-use termchat_engine::engine::{AddingBook, BookId, BookInfo, BookReader, Follow, Place};
+use std::cell::Cell;
+
+use termchat_engine::books::Paragraph;
+use termchat_engine::engine::{AddingBook, BookId, BookInfo, Follow, Place};
+use termchat_engine::pages::{Pages, Search, Spot};
 use termchat_engine::picture::reencode;
 
 use super::*;
+
+/// A wheel or a touchpad sends many events for one move: it is one page, and
+/// the next move comes after this pause.
+const WHEEL_PAUSE: Duration = Duration::from_millis(150);
 
 /// The open book.
 pub struct Reading {
     pub id: BookId,
     pub title: String,
-    pub reader: BookReader,
-    pub at: u32,
-    pub chapter: Chapter,
-    pub list: Option<(List, usize)>,
-    pub page: RefCell<Page>,
+    pub pages: RefCell<Pages>,
+    /// The width and height the page was laid out for.
+    pub size: Cell<(u16, usize)>,
+    pub over: Option<Over>,
+    /// What went wrong, until the next key: the window covers the status.
+    pub says: String,
+    /// The words typed, those looked for last, and what they found.
+    pub words: Input,
+    looked: Input,
+    pub search: Search,
     /// ADR-103.
     pub follow: Follow,
+    wheel: Option<Instant>,
 }
 
-/// What stands over the text, with the chosen row beside it.
+/// What stands over the page.
+pub enum Over {
+    /// With the chosen row beside it.
+    List(List, usize),
+    /// The number of a page to go to.
+    Page(Input),
+    Note(Note),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Contents,
     Bookmarks,
+    Search,
 }
 
-/// Where the chapter stands on the screen, known once it is drawn.
-#[derive(Default)]
-pub struct Page {
-    width: u16,
-    height: usize,
-    /// The row each paragraph starts on, then the end of the chapter.
-    starts: Vec<usize>,
-    top: usize,
-    /// Where to stand when it is laid out; past the end: the last page.
-    paragraph: usize,
-}
-
-impl Page {
-    fn at(paragraph: u32) -> RefCell<Self> {
-        RefCell::new(Self {
-            paragraph: paragraph as usize,
-            ..Self::default()
-        })
-    }
-
-    /// Lays the chapter out again if the size changed. The paragraph to draw
-    /// from, and how many of its rows are above the page.
-    pub fn lay_out(
-        &mut self,
-        width: u16,
-        height: usize,
-        rows: impl Iterator<Item = usize>,
-    ) -> (usize, usize) {
-        if self.width != width {
-            self.paragraph = self.paragraph();
-            self.width = width;
-            let mut end = 0;
-            self.starts = vec![0];
-            self.starts.extend(rows.map(|n| {
-                end += n;
-                end
-            }));
-            let paragraphs = self.starts.len() - 1;
-            self.top = match self.starts.get(self.paragraph) {
-                Some(row) if self.paragraph < paragraphs => *row,
-                _ => end.saturating_sub(height),
-            };
-        }
-        self.height = height;
-        let first = self.paragraph();
-        (
-            first,
-            self.top - self.starts.get(first).unwrap_or(&self.top),
-        )
-    }
-
-    /// The paragraph at the top.
-    fn paragraph(&self) -> usize {
-        match self.starts.len() {
-            0 => self.paragraph,
-            n => self.starts[..n - 1]
-                .partition_point(|row| *row <= self.top)
-                .saturating_sub(1),
-        }
-    }
-
-    /// The chapter's last row is in view.
-    fn ends(&self) -> bool {
-        (self.starts.last()).is_some_and(|end| self.top + self.height >= *end)
-    }
-
-    /// Moves by rows. `Some`: past this end of the chapter.
-    fn scroll(&mut self, by: isize) -> Option<isize> {
-        let end = *self.starts.last()?;
-        if by > 0 && self.top + self.height >= end {
-            return Some(1);
-        }
-        if by < 0 && self.top == 0 {
-            return Some(-1);
-        }
-        let last = end.saturating_sub(self.height).max(self.top);
-        self.top = self.top.saturating_add_signed(by).min(last);
-        None
-    }
+/// A footnote: which one of the page, where it stands in the book, its text.
+pub struct Note {
+    pub at: usize,
+    place: Place,
+    pub text: Vec<Paragraph>,
 }
 
 impl Reading {
-    /// The first paragraph with words on the page: the empty row after the
-    /// one before may stand above it.
-    fn first(&self) -> usize {
-        let page = self.page.borrow();
-        let n = page.paragraph();
-        let only_its_gap = page.starts.get(n + 1) == Some(&(page.top + 1))
-            && n + 1 < self.chapter.paragraphs.len()
-            && self.chapter.paragraphs.get(n).is_some_and(|p| p.spaced());
-        n + usize::from(only_its_gap)
-    }
-
     fn place(&self) -> Place {
-        // Before it is drawn, "the last page" stands past the end.
-        let last = self.chapter.paragraphs.len().saturating_sub(1);
-        Place {
-            chapter: self.at,
-            paragraph: u32::try_from(self.first().min(last)).unwrap_or(0),
-        }
-    }
-
-    /// How much of the book is read.
-    pub fn percent(&self) -> u8 {
-        let end = self.page.borrow().ends();
-        let paragraphs = self.chapter.paragraphs.len();
-        self.reader.percent(self.place(), paragraphs, end)
+        self.pages.borrow().place()
     }
 
     fn keep(&mut self, engine: &mut Engine) -> Result<(), String> {
@@ -140,12 +66,25 @@ impl Reading {
         self.follow.keep(engine, &self.id, place)
     }
 
-    fn go(&mut self, to: Place) -> Result<(), String> {
-        if to.chapter != self.at {
-            self.chapter = self.reader.chapter(to.chapter)?;
-            self.at = to.chapter;
+    /// Enter looks for the words typed, or goes to the place chosen.
+    pub fn to_look_for(&self) -> bool {
+        self.words != self.looked
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        match &mut self.over {
+            Some(Over::List(List::Search, _)) => self.words.insert(text),
+            Some(Over::Page(number)) => number.insert(text),
+            _ => {}
         }
-        self.page = Page::at(to.paragraph);
+    }
+
+    /// The footnote number `at` of this page.
+    fn open_note(&mut self, at: usize) -> Result<(), String> {
+        let pages = self.pages.get_mut();
+        let n = pages.notes().get(at).copied();
+        let (place, text) = pages.reader.note(n.ok_or("no footnotes on this page")?)?;
+        self.over = Some(Over::Note(Note { at, place, text }));
         Ok(())
     }
 }
@@ -161,11 +100,12 @@ impl Main {
         here.chain(self.engine.books_elsewhere())
     }
 
-    /// Whether the page that is open has a bookmark.
-    pub fn marked_here(&self, r: &Reading) -> bool {
-        let place = r.place();
-        self.book(&r.id)
-            .is_some_and(|b| b.bookmarks.iter().any(|m| m.place == place))
+    /// The bookmarks of the page that is open.
+    pub fn marks_here(&self, r: &Reading) -> Vec<Place> {
+        let pages = r.pages.borrow();
+        let marks = self.book(&r.id).map_or(&[][..], |b| &b.bookmarks);
+        let places = marks.iter().map(|m| m.place);
+        places.filter(|place| pages.has(*place)).collect()
     }
 
     /// Whether message `m` of the open chat is a document for Books.
@@ -196,14 +136,24 @@ impl Main {
 
     /// Takes in the book that was being added, once it is ready.
     pub fn finish_book(&mut self) {
+        // Only over the list: elsewhere a letter being typed would answer it.
+        if matches!(self.popup, Some(Popup::Books(_)))
+            && let Some((title, old, new)) = self.book_again.take()
+        {
+            self.popup = Some(Popup::ReplaceBook(title, old, new));
+        }
         let Some(done) = self.adding.as_ref().and_then(AddingBook::finished) else {
             return;
         };
         self.adding = None;
         match done.and_then(|book| self.engine.add_book(book)) {
             Ok(id) => {
-                let title = self.book(&id).map_or("", |b| &b.title);
+                let title = self.book(&id).map_or("", |b| &b.title).to_string();
                 self.status = format!("added to Books: {title}");
+                if let Some(old) = self.engine.book_twin(&id) {
+                    self.status = format!("this book is here already, look in Books: {title}");
+                    self.book_again = Some((title, old, id));
+                }
             }
             Err(e) if matches!(self.popup, None | Some(Popup::Books(_))) => {
                 self.popup = Some(Popup::Notice(e));
@@ -226,6 +176,11 @@ impl Main {
     /// in it once the reader stops moving.
     pub fn follow_book(&mut self) {
         if let Some(Popup::Book(r)) = &mut self.popup {
+            if let Err(e) = r.search.poll() {
+                // Enter tries again.
+                r.looked = Input::default();
+                r.says = e;
+            }
             let place = r.place();
             if !r.follow.tick(&mut self.engine, &r.id, place) {
                 self.popup = Some(Popup::Books(0));
@@ -235,18 +190,21 @@ impl Main {
     }
 
     fn open_book(&mut self, id: BookId) -> Result<Popup, String> {
-        let mut reader = self.engine.open_book(&id)?;
+        let reader = self.engine.open_book(&id)?;
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
         Ok(Popup::Book(Box::new(Reading {
             id,
             title,
-            at: place.chapter,
-            chapter: reader.chapter(place.chapter)?,
-            reader,
-            list: None,
-            page: Page::at(place.paragraph),
+            pages: RefCell::new(Pages::open(reader, place)?),
+            size: Cell::default(),
+            over: None,
+            says: String::new(),
+            words: Input::default(),
+            looked: Input::default(),
+            search: Search::default(),
             follow: Follow::new(place),
+            wheel: None,
         })))
     }
 
@@ -321,128 +279,233 @@ impl Main {
         }
     }
 
+    /// ADR-104: `new` takes the place and bookmarks of `old`, which goes.
+    pub fn on_replace_book_key(
+        &mut self,
+        (title, old, new): (String, BookId, BookId),
+        code: KeyCode,
+    ) -> Popup {
+        self.status = match code {
+            KeyCode::Char('y') => match self.engine.replace_book(&old, &new) {
+                Ok(true) => format!("replaced: {title}"),
+                Ok(false) => "the two copies differ, so both stay".into(),
+                Err(e) => e,
+            },
+            KeyCode::Esc => "both copies stay".into(),
+            _ => return Popup::ReplaceBook(title, old, new),
+        };
+        Popup::Books(0)
+    }
+
     pub fn on_book_key(&mut self, mut r: Box<Reading>, k: KeyEvent) -> Option<Popup> {
-        if let Some((list, at)) = r.list {
-            self.on_book_list_key(&mut r, list, at, k.code);
-            return Some(Popup::Book(r));
-        }
-        let page = isize::try_from(r.page.borrow().height.max(2) - 1).unwrap_or(1);
-        match k.code {
-            KeyCode::Up => self.move_book(&mut r, -1),
-            KeyCode::Down => self.move_book(&mut r, 1),
-            KeyCode::PageUp => self.move_book(&mut r, -page),
-            KeyCode::PageDown | KeyCode::Char(' ') => self.move_book(&mut r, page),
-            KeyCode::Left => self.go_to_chapter(&mut r, -1, 0),
-            KeyCode::Right => self.go_to_chapter(&mut r, 1, 0),
-            KeyCode::Char('t') => r.list = Some((List::Contents, r.at as usize)),
-            KeyCode::Char('m') => r.list = Some((List::Bookmarks, 0)),
-            KeyCode::Char('b') => {
-                match (self.engine).switch_bookmark(&r.id, r.place(), &r.chapter.words(r.first())) {
-                    Ok(true) => self.status = "bookmark added".into(),
-                    Ok(false) => self.status = "bookmark removed".into(),
-                    Err(e) => self.status = e,
+        r.says.clear();
+        let done = match r.over.take() {
+            Some(Over::List(list, at)) => self.on_book_list_key(&mut r, list, at, k),
+            Some(Over::Page(number)) => self.on_page_number_key(&mut r, number, k),
+            Some(Over::Note(note)) => match k.code {
+                KeyCode::Esc => Ok(()),
+                KeyCode::Enter => {
+                    let to = note.place;
+                    self.move_book(&mut r, |p| p.jump(to.chapter, to.into(), 0))
                 }
-            }
-            KeyCode::Char('g') => {
-                if let Some(to) = r.follow.away.take() {
-                    self.go_in_book(&mut r, to);
+                KeyCode::Char('f') => {
+                    let next = note.at + 1;
+                    let all = r.pages.get_mut().notes().len();
+                    r.open_note(if next < all { next } else { 0 })
                 }
-            }
-            KeyCode::Char('c') => {
-                let next = self.engine.book_colours().next();
-                self.status = match self.engine.set_book_colours(next) {
-                    Ok(()) => format!("colours: {}", next.name()),
-                    Err(e) => e,
-                };
-            }
-            KeyCode::Esc => {
+                _ => {
+                    r.over = Some(Over::Note(note));
+                    Ok(())
+                }
+            },
+            None if k.code == KeyCode::Esc => {
                 let books = self.engine.books_here();
                 let at = books.iter().position(|b| b.id == r.id).unwrap_or(0);
                 self.popup = Some(Popup::Book(r));
                 self.save_place();
                 return Some(Popup::Books(at));
             }
-            _ => {}
+            None => self.on_page_key(&mut r, k.code),
+        };
+        if let Err(e) = done {
+            r.says = e;
         }
         Some(Popup::Book(r))
     }
 
-    fn on_book_list_key(&mut self, r: &mut Reading, list: List, at: usize, code: KeyCode) {
+    fn on_page_key(&mut self, r: &mut Reading, code: KeyCode) -> Result<(), String> {
+        let list = |list, at| Some(Over::List(list, at));
+        match code {
+            KeyCode::Right | KeyCode::Down | KeyCode::PageDown | KeyCode::Char(' ') => {
+                return self.move_book(r, |p| p.turn(1));
+            }
+            KeyCode::Left | KeyCode::Up | KeyCode::PageUp => {
+                return self.move_book(r, |p| p.turn(-1));
+            }
+            KeyCode::Char(c @ ('[' | ']')) => {
+                let by = if c == '[' { -1 } else { 1 };
+                return self.move_book(r, |p| match p.chapter_beside(by) {
+                    Some(chapter) => p.jump(chapter, Spot::default(), 0),
+                    None => Ok(()),
+                });
+            }
+            KeyCode::Char('t') => r.over = list(List::Contents, r.place().chapter as usize),
+            KeyCode::Char('m') => r.over = list(List::Bookmarks, 0),
+            KeyCode::Char('/') => r.over = list(List::Search, 0),
+            KeyCode::Char('p') => r.over = Some(Over::Page(Input::default())),
+            KeyCode::Char('u') => return self.move_book(r, Pages::go_back),
+            KeyCode::Char('b') => return self.mark_page(r),
+            KeyCode::Char('f') => return r.open_note(0),
+            // A press on a footnote's mark.
+            KeyCode::Char(c @ '1'..='9') => return r.open_note(c as usize - '1' as usize),
+            KeyCode::Char('g') => {
+                if let Some(to) = r.follow.away.take() {
+                    return self.move_book(r, |p| p.jump(to.chapter, to.into(), 0));
+                }
+            }
+            KeyCode::Char('c') => {
+                let next = self.engine.book_colours().next();
+                self.engine.set_book_colours(next)?;
+                self.status = format!("colours: {}", next.name());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn mark_page(&mut self, r: &Reading) -> Result<(), String> {
+        let here = self.marks_here(r);
+        if here.is_empty() {
+            let place = r.place();
+            let words = r.pages.borrow().text.words(place.paragraph as usize);
+            self.engine.switch_bookmark(&r.id, place, &words)?;
+            self.status = "bookmark added".into();
+        }
+        for place in here {
+            self.engine.switch_bookmark(&r.id, place, "")?;
+            self.status = "bookmark removed".into();
+        }
+        Ok(())
+    }
+
+    fn on_page_number_key(
+        &mut self,
+        r: &mut Reading,
+        mut number: Input,
+        k: KeyEvent,
+    ) -> Result<(), String> {
+        if k.code == KeyCode::Esc {
+            return Ok(());
+        }
+        if !number.on_key(k) {
+            r.over = Some(Over::Page(number));
+            return Ok(());
+        }
+        let last = r.pages.get_mut().reader.pages();
+        match number.trim().parse() {
+            Ok(n) if (1..=last).contains(&n) => self.move_book(r, |p| p.jump_to_page(n)),
+            _ => {
+                r.over = Some(Over::Page(number));
+                Err(format!("a number from 1 to {last}"))
+            }
+        }
+    }
+
+    fn on_book_list_key(
+        &mut self,
+        r: &mut Reading,
+        list: List,
+        at: usize,
+        k: KeyEvent,
+    ) -> Result<(), String> {
         let marks = self.book(&r.id).map_or(&[][..], |b| &b.bookmarks);
+        let found = r.search.found.as_deref().unwrap_or_default();
         let rows = match list {
-            List::Contents => r.reader.chapter_titles().len(),
+            List::Contents => r.pages.borrow().reader.chapter_titles().len(),
             List::Bookmarks => marks.len(),
+            List::Search => found.len(),
         };
-        let page = r.page.borrow().height.max(1);
-        let to = match list {
-            List::Contents => u32::try_from(at).ok().map(|chapter| Place {
-                chapter,
-                paragraph: 0,
-            }),
-            List::Bookmarks => marks.get(at).map(|m| m.place),
-        };
-        let mut at = match code {
+        let page = r.size.get().1.max(1);
+        let mut to = match k.code {
             KeyCode::Up => at.saturating_sub(1),
             KeyCode::Down => at + 1,
             KeyCode::PageUp => at.saturating_sub(page),
             KeyCode::PageDown => at + page,
             _ => at,
         };
-        match code {
-            KeyCode::Esc => return r.list = None,
+        match k.code {
+            KeyCode::Esc => return Ok(()),
+            KeyCode::Enter if list == List::Search && r.to_look_for() => {
+                r.looked = r.words.clone();
+                let reader = self.engine.open_book(&r.id)?;
+                r.search = Search::start(reader, r.words.to_string());
+                to = 0;
+            }
             KeyCode::Enter => {
-                r.list = None;
-                if let Some(to) = to {
-                    self.go_in_book(r, to);
+                let place = match list {
+                    List::Contents => u32::try_from(at).ok().map(|n| (n, Spot::default(), 0)),
+                    List::Bookmarks => {
+                        (marks.get(at)).map(|m| (m.place.chapter, m.place.into(), 0))
+                    }
+                    List::Search => found.get(at).map(|f| {
+                        let paragraph = f.place.paragraph;
+                        (
+                            f.place.chapter,
+                            Spot {
+                                paragraph,
+                                into: f.at,
+                            },
+                            f.len,
+                        )
+                    }),
+                };
+                if let Some((chapter, spot, len)) = place {
+                    return self.move_book(r, |p| p.jump(chapter, spot, len));
                 }
-                return;
             }
             KeyCode::Char('d') if list == List::Bookmarks => {
-                if let Some(place) = to
-                    && let Err(e) = self.engine.switch_bookmark(&r.id, place, "")
-                {
-                    self.status = e;
+                if let Some(place) = marks.get(at).map(|m| m.place) {
+                    self.engine.switch_bookmark(&r.id, place, "")?;
+                    to = to.min(rows.saturating_sub(2));
                 }
-                let left = self.book(&r.id).map_or(0, |b| b.bookmarks.len());
-                at = at.min(left.saturating_sub(1));
             }
-            _ => at = at.min(rows.saturating_sub(1)),
+            _ if list == List::Search && to == at => {
+                r.words.on_key(k);
+            }
+            _ => to = to.min(rows.saturating_sub(1)),
         }
-        r.list = Some((list, at));
+        r.over = Some(Over::List(list, to));
+        Ok(())
     }
 
-    /// By rows; past the end of a chapter, into the next one.
-    pub fn move_book(&mut self, r: &mut Reading, by: isize) {
-        let past = r.page.borrow_mut().scroll(by);
-        match past {
-            Some(1) => self.go_to_chapter(r, 1, 0),
-            Some(_) => self.go_to_chapter(r, -1, u32::MAX),
-            None => {}
+    /// Another chapter: the place is kept.
+    fn move_book(
+        &mut self,
+        r: &mut Reading,
+        go: impl FnOnce(&mut Pages) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let from = r.place().chapter;
+        go(r.pages.get_mut())?;
+        match r.place().chapter == from {
+            true => Ok(()),
+            false => r.keep(&mut self.engine),
         }
     }
 
-    fn go_to_chapter(&mut self, r: &mut Reading, by: i32, paragraph: u32) {
-        let chapters = r.reader.chapter_titles().len();
-        let to = r.at.checked_add_signed(by);
-        if let Some(chapter) = to.filter(|n| (*n as usize) < chapters) {
-            self.go_in_book(r, Place { chapter, paragraph });
-        }
-    }
-
-    fn go_in_book(&mut self, r: &mut Reading, to: Place) {
-        let moved = to.chapter != r.at;
-        let done = r.go(to).and_then(|()| match moved {
-            true => r.keep(&mut self.engine),
-            false => Ok(()),
-        });
-        if let Err(e) = done {
-            self.status = e;
+    pub fn wheel_in_book(&mut self, r: &mut Reading, by: i32) {
+        let moving = r.wheel.is_some_and(|at| at.elapsed() < WHEEL_PAUSE);
+        r.wheel = Some(Instant::now());
+        if !moving
+            && r.over.is_none()
+            && let Err(e) = self.move_book(r, |p| p.turn(by))
+        {
+            r.says = e;
         }
     }
 
     /// The Books setting was switched off: `erase` or keep them.
     pub fn books_off(&mut self, erase: bool, s: &mut Settings) {
-        self.adding = None;
+        (self.adding, self.book_again) = (None, None);
         if let Err(e) = self.engine.books_off(erase) {
             self.status = e;
             return;
