@@ -2,7 +2,6 @@
 //! and one of them drawn.
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -11,10 +10,10 @@ use eframe::egui::{
     self, Align, Color32, CursorIcon, Event, FontId, Galley, MouseWheelUnit, Pos2, Rect, Role,
     Sense, Vec2, WidgetInfo, vec2,
 };
-use termchat_engine::books::{Chapter, Kind, Paragraph};
-use termchat_engine::engine::{BookReader, Found, Place};
+use termchat_engine::books::{Kind, Paragraph};
+use termchat_engine::engine::Found;
 use termchat_engine::icons::{self, Icon};
-use termchat_engine::pages;
+use termchat_engine::pages::{self, Pages};
 use termchat_engine::picture::{MAX_PIXELS, Picture, decode, sides};
 
 use crate::sprites;
@@ -30,21 +29,6 @@ const TOP: f32 = 30.0;
 const CORNER: f32 = 56.0;
 /// What a wheel or two fingers have to move to turn a page.
 const NOTCH: f32 = 50.0;
-
-/// A place in a chapter: characters `into` a paragraph, as the engine counts.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Spot {
-    pub paragraph: u32,
-    pub into: u32,
-}
-
-impl Spot {
-    /// The last page, whatever it begins with.
-    pub const END: Self = Self {
-        paragraph: u32::MAX,
-        into: 0,
-    };
-}
 
 /// The page's own colours.
 #[derive(Clone, Copy)]
@@ -71,8 +55,6 @@ enum Shown {
 struct Block {
     /// The top of each line, then the bottom of the last.
     tops: Vec<f32>,
-    /// The character each line begins with.
-    chars: Vec<u32>,
     width: f32,
     left: f32,
     after: f32,
@@ -86,88 +68,14 @@ struct Piece {
     y: f32,
 }
 
-struct Laid {
-    /// The room and the text size it was laid out for.
-    of: (Vec2, u8),
-    blocks: Vec<Block>,
-    starts: Vec<(u32, u32)>,
-    /// The page of the book each one shows, up to its end.
-    numbers: Vec<u32>,
-}
-
-impl Laid {
-    fn start(&self, page: usize) -> Spot {
-        let (paragraph, line) = self.starts[page];
-        let chars = self.blocks.get(paragraph as usize).map(|b| &b.chars);
-        let into = chars.and_then(|c| c.get(line as usize));
-        Spot {
-            paragraph,
-            into: into.copied().unwrap_or(0),
-        }
-    }
-
-    fn with(&self, spot: Spot) -> usize {
-        let after = (0..self.starts.len()).rev();
-        after
-            .into_iter()
-            .find(|n| self.start(*n) <= spot)
-            .unwrap_or(0)
-    }
-
-    /// The paragraphs that begin on `page`; none: the one that fills it.
-    fn own(&self, page: usize) -> RangeInclusive<u32> {
-        let (from, line) = self.starts[page];
-        let first = from + u32::from(line > 0);
-        let last = match self.starts.get(page + 1) {
-            Some(&(next, line)) => (next + u32::from(line > 0)).saturating_sub(1),
-            None => (self.blocks.len() as u32).saturating_sub(1),
-        };
-        match first <= last {
-            true => first..=last,
-            false => from..=from,
-        }
-    }
-
-    fn pieces(&self, page: usize) -> Vec<Piece> {
-        let (from, line) = self.starts[page];
-        let end = self.starts.get(page + 1).copied();
-        let (last, last_line) = end.unwrap_or((self.blocks.len() as u32, 0));
-        let mut y = 0.0;
-        let mut pieces = Vec::new();
-        for (n, b) in self.blocks.iter().enumerate().skip(from as usize) {
-            let first = if n == from as usize { line } else { 0 };
-            let until = match n.cmp(&(last as usize)) {
-                std::cmp::Ordering::Less => b.tops.len() - 1,
-                std::cmp::Ordering::Equal if last_line > 0 => last_line as usize,
-                _ => break,
-            };
-            let (top, bottom) = (b.tops[first as usize], b.tops[until]);
-            pieces.push(Piece {
-                block: n,
-                top,
-                bottom,
-                y,
-            });
-            y += bottom - top + b.after;
-        }
-        pieces
-    }
-}
-
-/// A chapter, open on one of its pages.
+/// The page as this window draws it.
+#[derive(Default)]
 pub struct Page {
-    pub chapter: u32,
-    text: Chapter,
+    /// The chapter, room and text size it was laid out for.
+    of: Option<(u32, Vec2, u8)>,
+    blocks: Vec<Block>,
     /// Width and height of the picture in each paragraph that has one.
     sides: HashMap<usize, Vec2>,
-    /// The first words in view: they stay there when the window changes.
-    first: Spot,
-    /// Characters to point out, until the page is turned.
-    found: Option<(Spot, u32)>,
-    /// What the engine keeps: the paragraph gone to, then the page's first.
-    paragraph: u32,
-    laid: Option<Laid>,
-    now: usize,
     /// By paragraph: those on this page and beside it.
     pictures: HashMap<usize, Shown>,
     wheel: Wheel,
@@ -204,76 +112,37 @@ impl Wheel {
 }
 
 impl Page {
-    pub fn open(reader: &mut BookReader, chapter: u32, spot: Spot) -> Result<Self, String> {
-        let text = reader.chapter(chapter)?;
-        let mut found = HashMap::new();
-        for (n, p) in text.paragraphs.iter().enumerate() {
+    fn pieces(&self, pages: &Pages, by: isize) -> Vec<Piece> {
+        let mut y = 0.0;
+        let lines = pages.lines(by).into_iter();
+        lines
+            .map(|(block, from, until)| {
+                let b = &self.blocks[block];
+                let (top, bottom) = (b.tops[from], b.tops[until]);
+                let piece = Piece {
+                    block,
+                    top,
+                    bottom,
+                    y,
+                };
+                y += bottom - top + b.after;
+                piece
+            })
+            .collect()
+    }
+
+    /// Another chapter: its pictures, by size only.
+    fn measure_pictures(&mut self, pages: &mut Pages) {
+        self.pictures.clear();
+        self.sides.clear();
+        for (n, p) in pages.text.paragraphs.iter().enumerate() {
             if let Paragraph::Picture(Some(number)) = p
-                && let Some((w, h)) = reader.picture(*number)?.and_then(|bytes| sides(&bytes))
+                && let Ok(Some(bytes)) = pages.reader.picture(*number)
+                && let Some((w, h)) = sides(&bytes)
             {
-                found.insert(n, vec2(w as f32, h as f32));
+                self.sides.insert(n, vec2(w as f32, h as f32));
             }
         }
-        let mut page = Self {
-            chapter,
-            text,
-            sides: found,
-            first: spot,
-            found: None,
-            paragraph: 0,
-            laid: None,
-            now: 0,
-            pictures: HashMap::new(),
-            wheel: Wheel::default(),
-        };
-        page.go(spot, 0);
-        Ok(page)
-    }
-
-    /// `found`: how many characters there to point out.
-    pub fn go(&mut self, spot: Spot, found: u32) {
-        self.first = spot;
-        self.found = (found > 0).then_some((spot, found));
-        let last = (self.text.paragraphs.len() as u32).saturating_sub(1);
-        self.paragraph = spot.paragraph.min(last);
-        self.settle();
-    }
-
-    /// On the page with the first words in view.
-    fn settle(&mut self) {
-        if let Some(l) = &self.laid {
-            self.now = l.with(self.first);
-            let own = l.own(self.now);
-            if !own.contains(&self.paragraph) {
-                self.paragraph = *own.start();
-            }
-        }
-    }
-
-    /// `false`: there is no such page in this chapter.
-    pub fn turn(&mut self, by: i32) -> bool {
-        let Some(l) = &self.laid else { return false };
-        let to = self.now.checked_add_signed(by as isize);
-        let Some(to) = to.filter(|n| *n < l.starts.len()) else {
-            return false;
-        };
-        self.now = to;
-        self.first = l.start(to);
-        self.paragraph = *l.own(to).start();
-        self.found = None;
-        true
-    }
-
-    pub fn place(&self) -> Place {
-        Place {
-            chapter: self.chapter,
-            paragraph: self.paragraph,
-        }
-    }
-
-    /// The first words in view.
-    pub fn spot(&self) -> Spot {
-        self.first
     }
 
     #[cfg(test)]
@@ -282,108 +151,68 @@ impl Page {
         self.pictures.values().any(shown)
     }
 
-    pub fn words(&self, paragraph: u32) -> String {
-        self.text.words(paragraph as usize)
-    }
-
-    /// Whether `place` belongs to this page.
-    pub fn has(&self, place: Place) -> bool {
-        let own = |l: &Laid| l.own(self.now).contains(&place.paragraph);
-        place.chapter == self.chapter && self.laid.as_ref().is_some_and(own)
-    }
-
-    /// This page and how many there are in the chapter, from 1.
-    pub fn count(&self) -> Option<(usize, usize)> {
-        self.laid.as_ref().map(|l| (self.now + 1, l.starts.len()))
-    }
-
-    /// The page of the book.
-    pub fn number(&self) -> Option<u32> {
-        self.laid.as_ref().map(|l| l.numbers[self.now])
-    }
-
-    pub fn percent(&self, reader: &BookReader) -> u8 {
-        let end = self.count().is_some_and(|(n, of)| n == of);
-        reader.percent(self.place(), self.text.paragraphs.len(), end)
-    }
-
-    fn lay_out(&mut self, ui: &egui::Ui, reader: &BookReader, room: Vec2, size: u8) {
-        if self.laid.as_ref().is_some_and(|l| l.of == (room, size)) {
+    fn lay_out(&mut self, ui: &egui::Ui, pages: &mut Pages, room: Vec2, size: u8) {
+        let of = Some((pages.chapter, room, size));
+        if self.of == of && pages.is_laid() {
             return;
         }
+        if self.of.is_none_or(|(chapter, ..)| chapter != pages.chapter) {
+            self.measure_pictures(pages);
+        }
+        self.of = of;
         let points = f32::from(size);
-        let paragraphs = &self.text.paragraphs;
-        let blocks: Vec<_> = (paragraphs.iter().enumerate())
-            .map(|(n, p)| {
-                if let Paragraph::Picture(_) = p {
-                    // A small one is not blown up; a tall one is made to fit.
-                    let own = (self.sides.get(&n)).map_or(vec2(room.x, points * 1.45), |own| {
-                        let by = (room.x / own.x.max(1.0)).min(room.y / own.y.max(1.0));
-                        *own * by.min(1.0)
-                    });
-                    return Block {
-                        tops: vec![0.0, own.y],
-                        chars: vec![0],
-                        width: own.x,
-                        left: (room.x - own.x) / 2.0,
-                        after: points * 0.7,
-                    };
-                }
-                let ink = Ink {
-                    text: Color32::WHITE,
-                    accent: Color32::WHITE,
-                };
-                let galley = galley(ui, p, room.x, points, ink);
-                let mut at = 0;
-                let chars = galley.rows.iter().map(|r| {
-                    let from = at;
-                    at += r.char_count_including_newline().0 as u32;
-                    from
+        let paragraphs = &pages.text.paragraphs;
+        let blocks = (paragraphs.iter().enumerate()).map(|(n, p)| {
+            if let Paragraph::Picture(_) = p {
+                // A small one is not blown up; a tall one is made to fit.
+                let own = (self.sides.get(&n)).map_or(vec2(room.x, points * 1.45), |own| {
+                    let by = (room.x / own.x.max(1.0)).min(room.y / own.y.max(1.0));
+                    *own * by.min(1.0)
                 });
-                let tops = galley.rows.iter().map(|r| r.pos.y);
-                Block {
-                    chars: chars.collect(),
-                    tops: tops.chain([galley.size().y]).collect(),
-                    width: galley.size().x,
-                    left: indent(p, points),
-                    after: gap(p, points),
-                }
-            })
-            .collect();
-        let measured: Vec<_> = (blocks.iter().zip(paragraphs))
-            .map(|(b, p)| pages::Block {
+                let block = Block {
+                    tops: vec![0.0, own.y],
+                    width: own.x,
+                    left: (room.x - own.x) / 2.0,
+                    after: points * 0.7,
+                };
+                return (block, vec![0]);
+            }
+            let ink = Ink {
+                text: Color32::WHITE,
+                accent: Color32::WHITE,
+            };
+            let galley = galley(ui, p, room.x, points, ink);
+            let mut at = 0;
+            let chars = galley.rows.iter().map(|r| {
+                let from = at;
+                at += r.char_count_including_newline().0 as u32;
+                from
+            });
+            let tops = galley.rows.iter().map(|r| r.pos.y);
+            let chars = chars.collect();
+            let block = Block {
+                tops: tops.chain([galley.size().y]).collect(),
+                width: galley.size().x,
+                left: indent(p, points),
+                after: gap(p, points),
+            };
+            (block, chars)
+        });
+        let (blocks, chars): (Vec<_>, Vec<_>) = blocks.unzip();
+        let measured =
+            (blocks.iter().zip(chars).zip(paragraphs)).map(|((b, chars), p)| pages::Block {
                 lines: b.tops.windows(2).map(|t| t[1] - t[0]).collect(),
+                chars,
                 after: b.after,
                 heading: matches!(p, Paragraph::Text { kind, .. } if *kind == Kind::Heading),
-            })
-            .collect();
-        let mut laid = Laid {
-            of: (room, size),
-            starts: pages::cut(&measured, room.y),
-            blocks,
-            numbers: Vec::new(),
-        };
-        // A page ends where the next one begins.
-        let end = Spot {
-            paragraph: paragraphs.len() as u32,
-            into: 0,
-        };
-        let ends = (1..laid.starts.len()).map(|n| laid.start(n)).chain([end]);
-        laid.numbers = ends
-            .map(|s| {
-                let place = Place {
-                    chapter: self.chapter,
-                    paragraph: s.paragraph,
-                };
-                reader.page(place, s.into as usize, &self.text)
-            })
-            .collect();
-        self.laid = Some(laid);
-        self.settle();
+            });
+        let measured = measured.collect();
+        self.blocks = blocks;
+        pages.lay_out(measured, room.y);
     }
 
     /// Takes in the pictures that are ready, and asks for those near.
-    fn load_pictures(&mut self, ctx: &egui::Context, reader: &mut BookReader) {
+    fn load_pictures(&mut self, ctx: &egui::Context, pages: &mut Pages) {
         for shown in self.pictures.values_mut() {
             let Shown::Coming(coming) = shown else {
                 continue;
@@ -399,24 +228,22 @@ impl Page {
                 Shown::Texture(ctx.load_texture("book", image, egui::TextureOptions::LINEAR))
             });
         }
-        let Some(l) = &self.laid else { return };
         // This page first, then the next and the one before.
-        let sides = [Some(self.now), Some(self.now + 1), self.now.checked_sub(1)];
-        let pages = sides.into_iter().flatten().filter(|n| *n < l.starts.len());
-        let near: Vec<_> = pages.flat_map(|n| l.pieces(n)).map(|p| p.block).collect();
+        let near = [0, 1, -1].into_iter().flat_map(|by| pages.lines(by));
+        let near: Vec<_> = near.map(|(block, ..)| block).collect();
         self.pictures.retain(|n, _| near.contains(n));
         for n in near {
             let coming = |s: &&Shown| matches!(s, Shown::Coming(_));
             if self.pictures.values().filter(coming).count() >= DECODING {
                 break;
             }
-            let Some(Paragraph::Picture(Some(number))) = self.text.paragraphs.get(n) else {
+            let Some(Paragraph::Picture(Some(number))) = pages.text.paragraphs.get(n) else {
                 continue;
             };
             if self.pictures.contains_key(&n) {
                 continue;
             }
-            let shown = match reader.picture(*number) {
+            let shown = match pages.reader.picture(*number) {
                 Ok(Some(bytes)) => {
                     let (send, coming) = channel();
                     std::thread::spawn(move || {
@@ -431,22 +258,13 @@ impl Page {
     }
 
     /// What a screen reader says for this page.
-    fn read_out(&self, laid: &Laid) -> String {
-        let from = laid.start(self.now);
-        let end = (self.now + 1 < laid.starts.len()).then(|| laid.start(self.now + 1));
+    fn read_out(pages: &Pages) -> String {
         let mut out = String::new();
-        for (n, p) in self.text.paragraphs.iter().enumerate() {
-            let n = n as u32;
-            if n < from.paragraph || end.is_some_and(|e| (n, 0) >= (e.paragraph, e.into)) {
-                continue;
-            }
-            let skip = if n == from.paragraph { from.into } else { 0 };
-            let until = end
-                .filter(|e| e.paragraph == n)
-                .map_or(u32::MAX, |e| e.into);
-            match p {
+        for (block, from, until) in pages.lines(0) {
+            let ((from, _), (_, until)) = (pages.chars(block, from), pages.chars(block, until - 1));
+            match &pages.text.paragraphs[block] {
                 Paragraph::Picture(_) => out += "[picture]",
-                _ => out.extend((p.plain().chars().take(until as usize)).skip(skip as usize)),
+                p => out.extend(p.plain().chars().take(until as usize).skip(from as usize)),
             }
             out.push('\n');
         }
@@ -458,7 +276,7 @@ impl Page {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        reader: &mut BookReader,
+        pages: &mut Pages,
         ink: Ink,
         size: u8,
         marked: bool,
@@ -467,14 +285,13 @@ impl Page {
         let all = ui.available_rect_before_wrap();
         let width = (all.width() - 2.0 * SIDE).clamp(1.0, COLUMN);
         let room = vec2(width, (all.height() - TOP).max(1.0));
-        self.lay_out(ui, reader, room, size);
-        self.load_pictures(ui.ctx(), reader);
+        self.lay_out(ui, pages, room, size);
+        self.load_pictures(ui.ctx(), pages);
         let points = f32::from(size);
-        let laid = self.laid.as_ref()?;
         let mut touch = None;
 
         let page = ui.interact(all, ui.scope_id().with("page"), Sense::click());
-        page.widget_info(|| WidgetInfo::labeled(Role::Label, true, self.read_out(laid)));
+        page.widget_info(|| WidgetInfo::labeled(Role::Label, true, Self::read_out(pages)));
         if page.clicked()
             && let Some(at) = page.interact_pointer_pos()
         {
@@ -487,9 +304,9 @@ impl Page {
         }
 
         let origin = Pos2::new(all.center().x - width / 2.0, all.top() + TOP);
-        for piece in laid.pieces(self.now) {
-            let block = &laid.blocks[piece.block];
-            let p = &self.text.paragraphs[piece.block];
+        for piece in self.pieces(pages, 0) {
+            let block = &self.blocks[piece.block];
+            let p = &pages.text.paragraphs[piece.block];
             let min = origin + vec2(block.left, piece.y);
             let lines = Rect::from_min_size(min, vec2(block.width, piece.bottom - piece.top));
             if let Paragraph::Picture(_) = p {
@@ -512,7 +329,7 @@ impl Page {
             // Italics may lean out of the sides.
             let clip = Rect::from_x_y_ranges(all.x_range(), lines.y_range());
             let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
-            if let Some((spot, len)) = self.found
+            if let Some((spot, len)) = pages.found()
                 && spot.paragraph as usize == piece.block
             {
                 for (rect, _) in stretch(&galley, spot.into, len) {

@@ -1,10 +1,24 @@
-//! ADR-104: a chapter cut into pages that fit a screen. The apps measure the
-//! lines, each with its own fonts; where a page ends is decided here for all.
+//! ADR-104: a chapter cut into pages that fit a screen, and the way through a
+//! book by them. The apps measure the lines, each with its own fonts; where a
+//! page ends is decided here for all.
+
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use crate::books::{Chapter, Paragraph};
+use crate::engine::{BookReader, Found, Place};
+
+/// Places to go back to after a jump.
+const BACK: usize = 20;
 
 /// A paragraph or a picture as an app laid it out.
 pub struct Block {
     /// The height of each line; of a picture, one.
     pub lines: Vec<f32>,
+    /// The character each line begins with; `cut` does without.
+    pub chars: Vec<u32>,
     /// The space below it.
     pub after: f32,
     /// It does not stay alone at the bottom of a page.
@@ -41,13 +55,398 @@ pub fn cut(blocks: &[Block], height: f32) -> Vec<(u32, u32)> {
     pages
 }
 
+/// A place in a chapter: characters `into` a paragraph.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Spot {
+    pub paragraph: u32,
+    pub into: u32,
+}
+
+impl Spot {
+    /// The last page, whatever it begins with.
+    const END: Self = Self {
+        paragraph: u32::MAX,
+        into: 0,
+    };
+}
+
+impl From<Place> for Spot {
+    fn from(place: Place) -> Self {
+        Self {
+            paragraph: place.paragraph,
+            into: 0,
+        }
+    }
+}
+
+struct Laid {
+    /// By block and line, then by characters.
+    starts: Vec<(u32, u32)>,
+    spots: Vec<Spot>,
+    /// The page of the book each one shows, up to its end.
+    numbers: Vec<u32>,
+    chars: Vec<Vec<u32>>,
+}
+
+/// Where a jump left from.
+struct Left {
+    chapter: u32,
+    spot: Spot,
+    number: Option<u32>,
+}
+
+/// An open book, on one of the pages of a chapter. An app lays the chapter
+/// out whenever `is_laid` says no, and when its window changes.
+pub struct Pages {
+    pub reader: BookReader,
+    pub chapter: u32,
+    pub text: Chapter,
+    /// The first words in view: they stay there when the window changes.
+    first: Spot,
+    /// Characters to point out, until the page is turned.
+    found: Option<(Spot, u32)>,
+    /// What the engine keeps: the paragraph gone to, then the page's first.
+    paragraph: u32,
+    laid: Option<Laid>,
+    now: usize,
+    back: Vec<Left>,
+}
+
+impl Pages {
+    pub fn open(mut reader: BookReader, place: Place) -> Result<Self, String> {
+        let mut pages = Self {
+            text: reader.chapter(place.chapter)?,
+            reader,
+            chapter: place.chapter,
+            first: Spot::default(),
+            found: None,
+            paragraph: 0,
+            laid: None,
+            now: 0,
+            back: Vec::new(),
+        };
+        pages.go(place.chapter, place.into(), 0)?;
+        Ok(pages)
+    }
+
+    fn go(&mut self, chapter: u32, spot: Spot, found: u32) -> Result<(), String> {
+        if chapter != self.chapter {
+            self.text = self.reader.chapter(chapter)?;
+            (self.chapter, self.laid) = (chapter, None);
+        }
+        self.first = spot;
+        self.found = (found > 0).then_some((spot, found));
+        // Kept before it is laid out, a place is in the chapter all the same.
+        let last = (self.text.paragraphs.len() as u32).saturating_sub(1);
+        self.paragraph = spot.paragraph.min(last);
+        self.settle();
+        Ok(())
+    }
+
+    /// To another part of the book, with a way back; `found`: how many
+    /// characters there to point out.
+    pub fn jump(&mut self, chapter: u32, spot: Spot, found: u32) -> Result<(), String> {
+        let left = Left {
+            chapter: self.chapter,
+            spot: self.first,
+            number: self.number(),
+        };
+        self.go(chapter, spot, found)?;
+        if self.back.len() >= BACK {
+            self.back.remove(0);
+        }
+        self.back.push(left);
+        Ok(())
+    }
+
+    pub fn jump_to_page(&mut self, number: u32) -> Result<(), String> {
+        let (place, into) = self.reader.page_start(number)?;
+        let paragraph = place.paragraph;
+        self.jump(place.chapter, Spot { paragraph, into }, 0)
+    }
+
+    /// What the way back is called, if there is one.
+    pub fn back_name(&self) -> Option<String> {
+        self.back.last().map(|left| match left.number {
+            Some(n) => format!("Back to p. {n}"),
+            None => "Back".into(),
+        })
+    }
+
+    pub fn go_back(&mut self) -> Result<(), String> {
+        match self.back.pop() {
+            Some(left) => self.go(left.chapter, left.spot, 0),
+            None => Ok(()),
+        }
+    }
+
+    /// Past the last page of a chapter comes the next one, past the first the
+    /// end of the one before.
+    pub fn turn(&mut self, by: i32) -> Result<(), String> {
+        // How many pages there are is not known yet.
+        let Some(l) = &self.laid else { return Ok(()) };
+        let to = self.now.checked_add_signed(by as isize);
+        if let Some(to) = to.filter(|n| *n < l.starts.len()) {
+            self.now = to;
+            self.first = l.spots[to];
+            self.paragraph = *self.own(l).start();
+            self.found = None;
+            return Ok(());
+        }
+        let spot = if by < 0 { Spot::END } else { Spot::default() };
+        match self.chapter_beside(by) {
+            Some(chapter) => self.go(chapter, spot, 0),
+            None => Ok(()),
+        }
+    }
+
+    /// The chapter before or after this one.
+    pub fn chapter_beside(&self, by: i32) -> Option<u32> {
+        let to = self.chapter.checked_add_signed(by)?;
+        ((to as usize) < self.reader.chapter_titles().len()).then_some(to)
+    }
+
+    pub fn is_laid(&self) -> bool {
+        self.laid.is_some()
+    }
+
+    /// The chapter as the app laid it out, a block for each paragraph.
+    pub fn lay_out(&mut self, blocks: Vec<Block>, height: f32) {
+        let starts = cut(&blocks, height);
+        let chars: Vec<_> = blocks.into_iter().map(|b| b.chars).collect();
+        let spots: Vec<_> = (starts.iter())
+            .map(|&(paragraph, line)| {
+                let block = chars.get(paragraph as usize);
+                let into = block.and_then(|c| c.get(line as usize));
+                Spot {
+                    paragraph,
+                    into: into.copied().unwrap_or(0),
+                }
+            })
+            .collect();
+        // A page ends where the next one begins.
+        let end = Spot {
+            paragraph: chars.len() as u32,
+            into: 0,
+        };
+        let ends = spots.iter().skip(1).chain([&end]);
+        let numbers = ends.map(|s| {
+            let place = Place {
+                chapter: self.chapter,
+                paragraph: s.paragraph,
+            };
+            self.reader.page(place, s.into as usize, &self.text)
+        });
+        self.laid = Some(Laid {
+            numbers: numbers.collect(),
+            starts,
+            spots,
+            chars,
+        });
+        self.settle();
+    }
+
+    /// On the page with the first words in view.
+    fn settle(&mut self) {
+        let Some(l) = &self.laid else { return };
+        self.now = (l.spots.partition_point(|s| *s <= self.first)).saturating_sub(1);
+        let own = self.own(l);
+        if !own.contains(&self.paragraph) {
+            self.paragraph = *own.start();
+        }
+    }
+
+    /// The paragraphs that begin on this page; none: the one that fills it.
+    fn own(&self, l: &Laid) -> RangeInclusive<u32> {
+        let (from, line) = l.starts[self.now];
+        let first = from + u32::from(line > 0);
+        let last = match l.starts.get(self.now + 1) {
+            Some(&(next, line)) => (next + u32::from(line > 0)).saturating_sub(1),
+            None => (l.chars.len() as u32).saturating_sub(1),
+        };
+        match first <= last {
+            true => first..=last,
+            false => from..=from,
+        }
+    }
+
+    /// The lines on the page `by` from this one: of each block its number,
+    /// the first line and the one after the last.
+    pub fn lines(&self, by: isize) -> Vec<(usize, usize, usize)> {
+        let page = self.now.checked_add_signed(by);
+        let Some((l, page)) = self.laid.as_ref().zip(page) else {
+            return Vec::new();
+        };
+        let Some(&(from, first)) = l.starts.get(page) else {
+            return Vec::new();
+        };
+        let end = (l.chars.len() as u32, 0);
+        let (last, until) = l.starts.get(page + 1).copied().unwrap_or(end);
+        (from..=last)
+            .filter_map(|n| {
+                let first = if n == from { first as usize } else { 0 };
+                let all = l.chars.get(n as usize)?.len();
+                let until = if n == last { until as usize } else { all };
+                (first < until).then_some((n as usize, first, until))
+            })
+            .collect()
+    }
+
+    /// The characters of a line, as `lines` counts them: from, and up to.
+    pub fn chars(&self, block: usize, line: usize) -> (u32, u32) {
+        let chars = self.laid.as_ref().and_then(|l| l.chars.get(block));
+        let at = |n: usize| chars.and_then(|c| c.get(n)).copied();
+        (at(line).unwrap_or(0), at(line + 1).unwrap_or(u32::MAX))
+    }
+
+    /// Characters to point out: where, and how many.
+    pub fn found(&self) -> Option<(Spot, u32)> {
+        self.found
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            chapter: self.chapter,
+            paragraph: self.paragraph,
+        }
+    }
+
+    /// Whether `place` belongs to this page.
+    pub fn has(&self, place: Place) -> bool {
+        let own = |l: &Laid| self.own(l).contains(&place.paragraph);
+        place.chapter == self.chapter && self.laid.as_ref().is_some_and(own)
+    }
+
+    /// This page, from 1, and how many there are in the chapter.
+    pub fn count(&self) -> Option<(usize, usize)> {
+        self.laid.as_ref().map(|l| (self.now + 1, l.starts.len()))
+    }
+
+    /// The page of the book.
+    pub fn number(&self) -> Option<u32> {
+        self.laid.as_ref().map(|l| l.numbers[self.now])
+    }
+
+    /// Where one is in the chapter, in words.
+    pub fn chapter_says(&self) -> Option<String> {
+        self.count().map(|(n, of)| match of - n {
+            0 => format!("{n} of {of} · last page of the chapter"),
+            1 => format!("{n} of {of} · 1 page left in chapter"),
+            left => format!("{n} of {of} · {left} pages left in chapter"),
+        })
+    }
+
+    /// Where one is in the book, as on every device.
+    pub fn book_says(&self) -> Option<String> {
+        let (all, percent) = (self.reader.pages(), self.percent());
+        (self.number()).map(|n| format!("p. {n} of {all} · {percent}%"))
+    }
+
+    /// The footnotes whose marks begin on this page, in order.
+    pub fn notes(&self) -> Vec<u32> {
+        let mut notes = Vec::new();
+        for (block, from, until) in self.lines(0) {
+            let ((from, _), (_, until)) = (self.chars(block, from), self.chars(block, until - 1));
+            let Some(Paragraph::Text { spans, .. }) = self.text.paragraphs.get(block) else {
+                continue;
+            };
+            let mut at = 0;
+            for s in spans {
+                if let Some(n) = s.note
+                    && (from..until).contains(&at)
+                    && notes.last() != Some(&n)
+                {
+                    notes.push(n);
+                }
+                at += s.text.chars().count() as u32;
+            }
+        }
+        notes
+    }
+
+    pub fn percent(&self) -> u8 {
+        let end = self.count().is_some_and(|(n, of)| n == of);
+        let paragraphs = self.text.paragraphs.len();
+        self.reader.percent(self.place(), paragraphs, end)
+    }
+}
+
+/// A search in a book, on a thread of its own; dropped, it stops. The words
+/// are in no settings and no log.
+#[derive(Default)]
+pub struct Search {
+    running: Option<Looking>,
+    pub found: Option<Vec<Found>>,
+}
+
+struct Looking {
+    stop: Arc<AtomicBool>,
+    got: Receiver<Result<Vec<Found>, String>>,
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Search {
+    /// `reader`: of its own, the pages are turned meanwhile.
+    pub fn start(mut reader: BookReader, words: String) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (send, got) = channel();
+        let running = Some(Looking {
+            stop: stop.clone(),
+            got,
+        });
+        std::thread::spawn(move || {
+            let _ = send.send(reader.search(&words, &stop));
+        });
+        Self {
+            running,
+            found: None,
+        }
+    }
+
+    /// Takes in what was found, once it is ready.
+    pub fn poll(&mut self) -> Result<(), String> {
+        let Some(running) = &self.running else {
+            return Ok(());
+        };
+        let got = match running.got.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => Err("the search stopped".into()),
+            Ok(got) => got,
+        };
+        self.running = None;
+        self.found = Some(got?);
+        Ok(())
+    }
+
+    /// How it goes, in words; empty: nothing was looked for.
+    pub fn says(&self) -> String {
+        match &self.found {
+            _ if self.running.is_some() => "looking…".into(),
+            None => String::new(),
+            Some(all) if all.is_empty() => "Nothing found.".into(),
+            Some(all) if all.len() >= crate::engine::MAX_FOUND => {
+                format!("The first {} places", all.len())
+            }
+            Some(all) => format!("Found: {}", all.len()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)] // tests only
     use super::*;
+    use crate::books::{Book, Kind, Span};
 
     fn text(lines: usize, heading: bool) -> Block {
         Block {
             lines: vec![10.0; lines],
+            chars: (0..lines as u32).map(|n| n * 100).collect(),
             after: 5.0,
             heading,
         }
@@ -86,5 +485,138 @@ mod tests {
         // A heading taller than a page, and one with nothing after it.
         assert_eq!(cut(&[text(3, true)], 20.0), [(0, 0), (0, 2)]);
         assert_eq!(cut(&[], 20.0), [(0, 0)]);
+    }
+
+    /// Three chapters: 8 paragraphs of 1,000 characters, one of 6,000, one
+    /// short.
+    fn book(name: &str) -> (Pages, std::path::PathBuf) {
+        let (mut e, dir) = crate::engine::tests::offline(name);
+        e.books_on = true;
+        let chapter = |all: &[usize]| Chapter {
+            title: String::new(),
+            paragraphs: (all.iter())
+                .map(|n| Paragraph::Text {
+                    kind: Kind::Text,
+                    spans: vec![Span {
+                        text: "a".repeat(*n),
+                        bold: false,
+                        italic: false,
+                        note: None,
+                    }],
+                })
+                .collect(),
+        };
+        let book = Book {
+            chapters: vec![chapter(&[1000; 8]), chapter(&[6000]), chapter(&[5])],
+            ..Book::default()
+        };
+        let written = e.begin_book().unwrap().finish(&book).unwrap();
+        let id = e.add_book(written).unwrap();
+        let reader = e.open_book(&id).unwrap();
+        (Pages::open(reader, Place::default()).unwrap(), dir)
+    }
+
+    /// Lines of `wide` characters, `high` of them on a page.
+    fn lay(p: &mut Pages, wide: usize, high: usize) {
+        let blocks = p.text.paragraphs.iter().map(|p| {
+            let lines = p.chars().div_ceil(wide).max(1);
+            Block {
+                lines: vec![1.0; lines],
+                chars: (0..lines).map(|n| (n * wide) as u32).collect(),
+                after: 0.0,
+                heading: false,
+            }
+        });
+        p.lay_out(blocks.collect(), high as f32);
+    }
+
+    #[tokio::test]
+    async fn a_page_keeps_its_first_words_and_turns_over_chapters() {
+        let (mut p, dir) = book("pages-way");
+        p.turn(1).unwrap();
+        assert_eq!(p.chapter, 0, "not laid out yet");
+        lay(&mut p, 100, 25);
+        assert_eq!(p.count(), Some((1, 4)));
+        assert_eq!((p.number(), p.percent()), (Some(2), 0));
+        p.turn(1).unwrap();
+        assert_eq!(p.lines(0), [(2, 5, 10), (3, 0, 10), (4, 0, 10)]);
+        assert_eq!((p.lines(-1).len(), p.lines(3).len()), (3, 0));
+        assert_eq!(
+            (p.chars(2, 5), p.chars(2, 9)),
+            ((500, 600), (900, u32::MAX))
+        );
+        // The page's own first paragraph is the one that begins on it.
+        assert_eq!(p.place().paragraph, 3);
+        let at = |paragraph| Place {
+            chapter: 0,
+            paragraph,
+        };
+        assert!(!p.has(at(2)) && p.has(at(3)) && p.has(at(4)) && !p.has(at(5)));
+        // Another window, there and back: the same words are in view.
+        lay(&mut p, 50, 7);
+        // Line 10 has them now.
+        assert_eq!(p.lines(0)[0], (2, 9, 16));
+        lay(&mut p, 100, 25);
+        assert_eq!(p.count(), Some((2, 4)));
+
+        for _ in 0..3 {
+            p.turn(1).unwrap();
+        }
+        assert!((p.chapter, p.is_laid()) == (1, false));
+        lay(&mut p, 100, 25);
+        p.turn(-1).unwrap();
+        // Not drawn yet, the place is in the chapter all the same.
+        assert_eq!(p.place(), at(7));
+        lay(&mut p, 100, 25);
+        assert_eq!(p.count(), Some((4, 4)));
+        // One paragraph over pages belongs to each of them.
+        p.turn(1).unwrap();
+        lay(&mut p, 100, 25);
+        p.turn(1).unwrap();
+        assert!(p.place().paragraph == 0 && p.has(p.place()));
+        // The ends of the book.
+        p.jump(2, Spot::default(), 0).unwrap();
+        lay(&mut p, 100, 25);
+        p.turn(1).unwrap();
+        assert_eq!((p.chapter, p.percent()), (2, 100));
+        assert_eq!((p.chapter_beside(1), p.chapter_beside(-1)), (None, Some(1)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_jump_can_be_taken_back() {
+        let (mut p, dir) = book("pages-back");
+        lay(&mut p, 100, 25);
+        p.turn(1).unwrap();
+        assert_eq!(p.back_name(), None);
+        // Page 6 of the book is 9,000 characters in, amid a paragraph.
+        p.jump_to_page(6).unwrap();
+        lay(&mut p, 100, 25);
+        assert_eq!((p.chapter, p.lines(0)[0].1), (1, 0));
+        lay(&mut p, 100, 5);
+        assert_eq!(p.lines(0), [(0, 10, 15)]);
+        assert_eq!(p.back_name().unwrap(), "Back to p. 3");
+        p.jump(
+            1,
+            Spot {
+                paragraph: 0,
+                into: 5950,
+            },
+            5,
+        )
+        .unwrap();
+        assert!(p.found().is_some() && p.lines(0) == [(0, 55, 60)]);
+        p.turn(-1).unwrap();
+        assert!(p.found().is_none());
+        p.go_back().unwrap();
+        assert_eq!(p.lines(0), [(0, 10, 15)]);
+        p.go_back().unwrap();
+        lay(&mut p, 100, 25);
+        assert_eq!((p.chapter, p.count()), (0, Some((2, 4))));
+        for _ in 0..BACK + 5 {
+            p.jump(0, Spot::default(), 0).unwrap();
+        }
+        assert_eq!(p.back.len(), BACK);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

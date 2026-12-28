@@ -1,29 +1,23 @@
 //! ADR-102: the Books section: the list, and reading one book, by pages
 //! since ADR-104 (`book_page`).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-
 use eframe::egui::{self, Color32, RichText, vec2};
 use termchat_engine::Engine;
 use termchat_engine::books::Paragraph;
 use termchat_engine::data;
 use termchat_engine::engine::{
-    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, Found, Place,
+    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, Follow, Place,
 };
 use termchat_engine::icons::Icon;
+use termchat_engine::pages::{Pages, Search, Spot};
 use termchat_engine::picture::reencode;
 use zeroize::Zeroizing;
 
-use crate::book_page::{self, Ink, Page, Spot, Touch};
+use crate::book_page::{self, Ink, Page, Touch};
 use crate::chat::{Chat, Pal};
 use crate::dialog::Dialog;
 use crate::sprites;
 use crate::synth::Raised;
-
-/// Places to go back to after a jump.
-const BACK: usize = 20;
 
 /// The section is on screen: the list, or the open book.
 #[derive(Default)]
@@ -38,51 +32,25 @@ enum List {
     Search,
 }
 
-/// Where a jump left from.
-struct Left {
-    chapter: u32,
-    spot: Spot,
-    number: Option<u32>,
-}
-
-/// ADR-104: the words are in no settings and no log; they go with the book.
-#[derive(Default)]
-struct Search {
-    words: String,
-    running: Option<Looking>,
-    found: Option<Vec<Found>>,
-}
-
-/// A search on a thread of its own; dropped, it stops.
-struct Looking {
-    stop: Arc<AtomicBool>,
-    got: Receiver<Result<Vec<Found>, String>>,
-}
-
-impl Drop for Looking {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
 pub struct Reading {
     id: BookId,
     title: String,
-    reader: BookReader,
+    pages: Pages,
     page: Page,
     list: Option<List>,
+    /// The words typed, and what they found.
+    words: String,
     search: Search,
     /// The footnote open over the page.
     note: Option<(Place, Vec<Paragraph>)>,
     /// The page of the book asked for, while that window is open.
     ask: Option<u32>,
-    back: Vec<Left>,
     follow: Follow,
 }
 
 impl Reading {
     fn place(&self) -> Place {
-        self.page.place()
+        self.pages.place()
     }
 
     fn keep(&mut self, engine: &mut Engine) -> Result<(), String> {
@@ -90,41 +58,9 @@ impl Reading {
         self.follow.keep(engine, &self.id, place)
     }
 
-    fn go(&mut self, chapter: u32, spot: Spot, found: u32) -> Result<(), String> {
-        if chapter != self.page.chapter {
-            self.page = Page::open(&mut self.reader, chapter, spot)?;
-        }
-        self.page.go(spot, found);
-        Ok(())
-    }
-
-    /// Leaves the page for another part of the book: there is a way back.
-    fn jump(&mut self, chapter: u32, spot: Spot, found: u32) -> Result<(), String> {
-        let left = Left {
-            chapter: self.page.chapter,
-            spot: self.page.spot(),
-            number: self.page.number(),
-        };
-        self.go(chapter, spot, found)?;
+    /// The page is in view again, whatever was over it.
+    fn shut(&mut self) {
         (self.list, self.note, self.ask) = (None, None, None);
-        if self.back.len() >= BACK {
-            self.back.remove(0);
-        }
-        self.back.push(left);
-        Ok(())
-    }
-
-    /// Past the last page of a chapter comes the next one.
-    fn turn(&mut self, by: i32) -> Result<(), String> {
-        if self.page.turn(by) {
-            return Ok(());
-        }
-        let to = self.page.chapter.checked_add_signed(by);
-        let chapters = self.reader.chapter_titles().len();
-        match to.filter(|n| (*n as usize) < chapters) {
-            Some(to) => self.go(to, if by < 0 { Spot::END } else { Spot::default() }, 0),
-            None => Ok(()),
-        }
     }
 }
 
@@ -142,6 +78,7 @@ enum Press {
     Ribbon,
     Unmark(Place),
     Search,
+    Failed(String),
     Size(u8),
     Colours(BookColours),
 }
@@ -294,19 +231,19 @@ impl Chat {
     }
 
     fn open_book(&mut self, id: BookId) -> Result<Reading, String> {
-        let mut reader = self.engine.open_book(&id)?;
+        let reader = self.engine.open_book(&id)?;
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
         Ok(Reading {
             id,
             title,
-            page: Page::open(&mut reader, place.chapter, spot(place))?,
-            reader,
+            pages: Pages::open(reader, place)?,
+            page: Page::default(),
             list: None,
+            words: String::new(),
             search: Search::default(),
             note: None,
             ask: None,
-            back: Vec::new(),
             follow: Follow::new(place),
         })
     }
@@ -465,14 +402,10 @@ impl Chat {
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(left) = r.back.last() {
-                        let name = match left.number {
-                            Some(n) => format!("Back to p. {n}"),
-                            None => "Back".into(),
-                        };
-                        if ui.button(name).raised().clicked() {
-                            press = Some(Press::Back);
-                        }
+                    if let Some(name) = r.pages.back_name()
+                        && ui.button(name).raised().clicked()
+                    {
+                        press = Some(Press::Back);
                     }
                     for (list, name) in [
                         (List::Contents, "Contents"),
@@ -485,7 +418,7 @@ impl Chat {
                         }
                     }
                     if ui.button("Go to page").raised().clicked() {
-                        r.ask = Some(r.page.number().unwrap_or(1));
+                        r.ask = Some(r.pages.number().unwrap_or(1));
                     }
                     for (by, name, hint) in [(-2i8, "A−", "Smaller"), (2, "A+", "Larger")] {
                         let to = size.saturating_add_signed(by);
@@ -528,12 +461,12 @@ impl Chat {
             return asked.inner.or(press).or(over_page(ui.ctx(), p, r, size));
         }
         let keys = self.dialog.is_none() && r.note.is_none() && r.ask.is_none();
-        let marked = marks.iter().any(|m| r.page.has(m.place));
+        let marked = marks.iter().any(|m| r.pages.has(m.place));
         let foot = egui::Panel::bottom("book-foot")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 8)))
             .show_separator_line(false);
         foot.show(ui, |ui| page_numbers(ui, r, text));
-        let touch = r.page.show(ui, &mut r.reader, ink, size, marked, keys);
+        let touch = r.page.show(ui, &mut r.pages, ink, size, marked, keys);
         let touch = touch.map(|t| match t {
             Touch::Turn(by) => Press::Turn(by),
             Touch::Note(n) => Press::Note(n),
@@ -556,30 +489,24 @@ impl Chat {
                 r.list = list;
                 Ok(())
             }
-            Press::Go(to) => r.jump(to.chapter, spot(to), 0),
-            Press::Found(to, spot, len) => r.jump(to.chapter, spot, len),
-            Press::Page(n) => (r.reader.page_start(n)).and_then(|(to, into)| {
-                let paragraph = to.paragraph;
-                r.jump(to.chapter, Spot { paragraph, into }, 0)
-            }),
-            Press::Back => match r.back.pop() {
-                Some(left) => {
-                    r.list = None;
-                    r.go(left.chapter, left.spot, 0)
-                }
-                None => Ok(()),
-            },
+            Press::Go(to) => r.pages.jump(to.chapter, to.into(), 0).map(|()| r.shut()),
+            Press::Found(to, spot, len) => (r.pages.jump(to.chapter, spot, len)).map(|()| r.shut()),
+            Press::Page(n) => r.pages.jump_to_page(n).map(|()| r.shut()),
+            Press::Back => r.pages.go_back().map(|()| r.shut()),
             Press::Turn(by) => {
-                let chapter = r.page.chapter;
-                r.turn(by).and_then(|()| match r.page.chapter == chapter {
-                    true => Ok(()),
-                    false => r.keep(&mut self.engine),
-                })
+                let chapter = r.pages.chapter;
+                r.pages
+                    .turn(by)
+                    .and_then(|()| match r.pages.chapter == chapter {
+                        true => Ok(()),
+                        false => r.keep(&mut self.engine),
+                    })
             }
-            Press::Note(n) => r.reader.note(n).map(|note| r.note = Some(note)),
+            Press::Note(n) => (r.pages.reader.note(n)).map(|note| r.note = Some(note)),
             Press::Ribbon => self.switch_ribbon(r),
             Press::Unmark(place) => (self.engine.switch_bookmark(&r.id, place, "")).map(drop),
             Press::Search => self.look_for(r),
+            Press::Failed(e) => Err(e),
             Press::Size(size) => self.engine.set_book_size(size),
             Press::Colours(colours) => self.engine.set_book_colours(colours),
         };
@@ -592,11 +519,11 @@ impl Chat {
     /// The bookmarks of this page go, or it gets one.
     fn switch_ribbon(&mut self, r: &Reading) -> Result<(), String> {
         let marks = self.book(&r.id).map_or(&[][..], |b| &b.bookmarks);
-        let here = marks.iter().map(|m| m.place).filter(|m| r.page.has(*m));
+        let here = marks.iter().map(|m| m.place).filter(|m| r.pages.has(*m));
         let here: Vec<_> = here.collect();
         if here.is_empty() {
             let place = r.place();
-            let words = r.page.words(place.paragraph);
+            let words = r.pages.text.words(place.paragraph as usize);
             return self.engine.switch_bookmark(&r.id, place, &words).map(drop);
         }
         for place in here {
@@ -606,26 +533,9 @@ impl Chat {
     }
 
     fn look_for(&mut self, r: &mut Reading) -> Result<(), String> {
-        (r.search.found, r.search.running) = (None, None);
-        // Of its own: the pages are turned meanwhile.
-        let mut reader = self.engine.open_book(&r.id)?;
-        let (words, stop) = (r.search.words.clone(), Arc::new(AtomicBool::new(false)));
-        let (send, got) = channel();
-        r.search.running = Some(Looking {
-            stop: stop.clone(),
-            got,
-        });
-        std::thread::spawn(move || {
-            let _ = send.send(reader.search(&words, &stop));
-        });
+        let reader = self.engine.open_book(&r.id)?;
+        r.search = Search::start(reader, r.words.clone());
         Ok(())
-    }
-}
-
-fn spot(place: Place) -> Spot {
-    Spot {
-        paragraph: place.paragraph,
-        into: 0,
     }
 }
 
@@ -633,20 +543,10 @@ fn spot(place: Place) -> Spot {
 fn page_numbers(ui: &mut egui::Ui, r: &Reading, colour: Color32) {
     let small = |text: String| RichText::new(text).small().color(colour);
     ui.horizontal(|ui| {
-        // The first frame, before the page is cut.
-        let (Some((n, of)), Some(number)) = (r.page.count(), r.page.number()) else {
-            ui.label(small(" ".into()));
-            return;
-        };
-        let left = match of - n {
-            0 => "last page of the chapter".into(),
-            1 => "1 page left in chapter".into(),
-            left => format!("{left} pages left in chapter"),
-        };
-        ui.label(small(format!("{n} of {of} · {left}")));
+        // Nothing in the first frame, before the page is cut.
+        ui.label(small(r.pages.chapter_says().unwrap_or(" ".into())));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (all, percent) = (r.reader.pages(), r.page.percent(&r.reader));
-            ui.label(small(format!("p. {number} of {all} · {percent}%")));
+            ui.label(small(r.pages.book_says().unwrap_or_default()));
         });
     });
 }
@@ -688,7 +588,7 @@ fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, size: u8) -> Option<
             r.note = None;
         }
     }
-    let last = r.reader.pages();
+    let last = r.pages.reader.pages();
     if let Some(n) = &mut r.ask {
         let modal = egui::Modal::new(egui::Id::unique("go-to-page")).show(ctx, |ui| {
             ui.set_width(360.0);
@@ -717,45 +617,32 @@ fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, size: u8) -> Option<
 /// The search in the book: its words, then the places.
 fn search(ui: &mut egui::Ui, r: &mut Reading, ink: Ink) -> Option<Press> {
     let mut press = None;
-    let s = &mut r.search;
-    if let Some(running) = &s.running {
-        match running.got.try_recv() {
-            Err(TryRecvError::Empty) => {}
-            got => {
-                // An error is a damaged book: the pages say so themselves.
-                s.found = got.ok().and_then(Result::ok);
-                s.running = None;
-            }
-        }
+    if let Err(e) = r.search.poll() {
+        press = Some(Press::Failed(e));
     }
     ui.horizontal(|ui| {
-        let field = egui::TextEdit::singleline(&mut s.words)
+        let field = egui::TextEdit::singleline(&mut r.words)
             .hint_text("words in this book")
             .char_limit(200)
             .desired_width(320.0)
             .text_color(ui.visuals().widgets.inactive.text_color());
         let field = ui.add(field);
-        if s.words.is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
+        if r.words.is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
             field.request_focus();
         }
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let find = egui::Button::new("Find");
-        let find = ui.add_enabled(!s.words.trim().is_empty(), find);
-        if find.raised().clicked() || enter && !s.words.trim().is_empty() {
+        let find = ui.add_enabled(!r.words.trim().is_empty(), find);
+        if find.raised().clicked() || enter && !r.words.trim().is_empty() {
             press = Some(Press::Search);
         }
-        let say = match &s.found {
-            _ if s.running.is_some() => "looking…".into(),
-            None => String::new(),
-            Some(all) if all.is_empty() => "Nothing found.".into(),
-            Some(all) if all.len() >= 500 => "The first 500 places".into(),
-            Some(all) => format!("Found: {}", all.len()),
-        };
-        ui.label(say);
+        ui.label(r.search.says());
     });
     ui.add_space(8.0);
-    let Some(all) = &s.found else { return press };
-    let titles: Vec<&str> = r.reader.chapter_titles().collect();
+    let Some(all) = &r.search.found else {
+        return press;
+    };
+    let titles: Vec<&str> = r.pages.reader.chapter_titles().collect();
     let height = 44.0;
     egui::ScrollArea::vertical()
         .id_salt("book-found")
@@ -808,7 +695,7 @@ fn book_marks(
 ) -> Option<Press> {
     let mut press = None;
     let titles: Vec<&str> = match list {
-        List::Contents | List::Search => r.reader.chapter_titles().collect(),
+        List::Contents | List::Search => r.pages.reader.chapter_titles().collect(),
         List::Bookmarks => marks.iter().map(|m| m.words.as_str()).collect(),
     };
     if titles.is_empty() {
@@ -837,7 +724,7 @@ fn book_marks(
                     if list == List::Bookmarks && ui.link("Remove").clicked() {
                         press = Some(Press::Unmark(place));
                     }
-                    let here = list == List::Contents && place.chapter == r.page.chapter;
+                    let here = list == List::Contents && place.chapter == r.pages.chapter;
                     let name = match here {
                         true => RichText::new(name).strong().underline(),
                         false => RichText::new(name),
@@ -1068,10 +955,10 @@ mod tests {
         // Through the first chapter: every line once, then the next one.
         let mut seen = String::new();
         let mut pages = 0;
-        while w.reading().page.chapter == 0 {
+        while w.reading().pages.chapter == 0 {
             seen += &w.shown();
             pages += 1;
-            assert_eq!(w.reading().page.count().unwrap().0, pages);
+            assert_eq!(w.reading().pages.count().unwrap().0, pages);
             match pages % 3 {
                 0 => w.key(Key::PageDown),
                 1 => w.key(Key::Space),
@@ -1090,10 +977,10 @@ mod tests {
         w.key(Key::ArrowLeft);
         assert!(w.shown().contains("chapter 1 line 79"));
         w.press(Pos2::new(400.0, 400.0));
-        assert_eq!(w.reading().page.count().unwrap().0, pages - 1);
+        assert_eq!(w.reading().pages.count().unwrap().0, pages - 1);
         // The middle does nothing.
         w.press(Pos2::new(650.0, 400.0));
-        assert_eq!(w.reading().page.count().unwrap().0, pages - 1);
+        assert_eq!(w.reading().pages.count().unwrap().0, pages - 1);
         w.key(Key::ArrowRight);
         w.key(Key::ArrowRight);
 
@@ -1102,7 +989,7 @@ mod tests {
         w.shown();
         let place = w.reading().place();
         assert!(place.chapter == 1 && place.paragraph > 5);
-        let words = w.reading().page.words(place.paragraph);
+        let words = w.reading().pages.text.words(place.paragraph as usize);
         w.ribbon(&words);
         let bookmarks = |w: &Window| w.chat.engine.books_here()[0].bookmarks.clone();
         assert_eq!(bookmarks(&w)[0].place, place);
@@ -1119,7 +1006,7 @@ mod tests {
         w.click("A+");
         w.shown();
         assert_eq!(w.chat.engine.book_size(), 20);
-        assert!(w.reading().page.has(place));
+        assert!(w.reading().pages.has(place));
         w.ribbon("chapter 2 line");
         assert!(bookmarks(&w).is_empty());
         let place = w.reading().place();
@@ -1175,10 +1062,10 @@ mod tests {
         w.key(Key::Space);
         w.click("Close");
         assert!(!w.shown().contains("What the note says."));
-        assert_eq!(w.reading().page.count().unwrap().0, 1);
+        assert_eq!(w.reading().pages.count().unwrap().0, 1);
         w.press(mark);
         w.click("Go to note");
-        assert_eq!(w.reading().page.chapter, 2);
+        assert_eq!(w.reading().pages.chapter, 2);
         w.click("Back to p. 1");
         assert_eq!(w.reading().place(), Place::default());
         assert!(!w.shown().contains("Back"));
@@ -1192,7 +1079,7 @@ mod tests {
         assert!(w.shown().contains("Found: 1"));
         w.click("chapter 2 line 70");
         assert!(w.shown().contains("chapter 2 line 70"));
-        assert_eq!(w.reading().page.chapter, 1);
+        assert_eq!(w.reading().pages.chapter, 1);
         w.key(Key::ArrowLeft);
         w.click("Search");
         assert!(w.shown().contains("Found: 1"), "the list stays");

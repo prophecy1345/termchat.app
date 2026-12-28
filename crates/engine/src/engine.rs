@@ -103,7 +103,7 @@ pub use search::{Hit, HitChat, hit_row, search_rows};
 pub use shelf::check_received;
 pub use shelf::{
     AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
-    BookWriter, Bookmark, Follow, Found, Place, WrittenBackup, WrittenBook,
+    BookWriter, Bookmark, Follow, Found, MAX_FOUND, Place, WrittenBackup, WrittenBook,
 };
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
@@ -6223,7 +6223,7 @@ fn show_count(messages: &mut Vec<Msg>, shown: &mut u64, n: u64, marker: &str, ta
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// ADR-056: a puzzle only after a refusal, over Tor, on a relay of 0.50.0 on.
@@ -6724,7 +6724,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    pub(super) fn offline(name: &str) -> (Box<Engine>, std::path::PathBuf) {
+    pub(crate) fn offline(name: &str) -> (Box<Engine>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("termchat-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let setup = Setup {

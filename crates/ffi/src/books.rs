@@ -128,6 +128,7 @@ pub struct PageStart {
 pub fn cut_pages(blocks: Vec<PageBlock>, height: f32) -> Vec<PageStart> {
     let own = |b: PageBlock| pages::Block {
         lines: b.lines,
+        chars: Vec::new(),
         after: b.after,
         heading: b.heading,
     };
