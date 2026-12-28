@@ -12,6 +12,9 @@ use super::{Fail, Mark, err, last_mark, status_of};
 
 const CLOCK_SKEW: u64 = 60;
 const ALERT_WAIT: Duration = Duration::from_secs(60);
+/// An alert is said once, so it waits this long for what is still unread: a
+/// new session of the owner, or a pulse. Our relay may be down: then it goes.
+const READ_WAIT: Duration = Duration::from_secs(10);
 // ADR-034 minimums; debug builds keep one second so the end-to-end test stays fast.
 const MIN_EVERY: u64 = if cfg!(debug_assertions) { 1 } else { 10 };
 const MIN_AFTER: u64 = if cfg!(debug_assertions) { 1 } else { 30 };
@@ -207,7 +210,10 @@ impl Watch {
                 {
                     deadline.hear(now, engine::now(), sent_at);
                 }
-                if deadline.due(now) {
+                let read = e.caught_up(owner) && e.caught_up(peer);
+                if (read || now.saturating_duration_since(deadline.at) >= READ_WAIT)
+                    && deadline.due(now)
+                {
                     let contact = e.name(&e.data.contacts[peer]);
                     let text = format!(
                         "{contact} has been silent for {}",

@@ -2084,6 +2084,9 @@ async fn a_slow_relay_of_ours_loses_nothing() {
     };
     let (mut server, mut alice) = (engine("box", &slow), engine("alice", &url));
     pair(&mut server, &mut alice).await;
+    let mut probe = engine("probe", &url);
+    pair(&mut server, &mut probe).await;
+    drop(probe);
     let key = server.me();
     drop(server);
     wait.store(2, std::sync::atomic::Ordering::Relaxed);
@@ -2092,10 +2095,13 @@ async fn a_slow_relay_of_ours_loses_nothing() {
     std::fs::write(&report, "all good").unwrap();
     let (pw, report) = (pw.to_str().unwrap(), report.to_str().unwrap());
 
+    let watch = "watch monitor probe --notify alice --after 1";
+    let watch: Vec<_> = watch.split(' ').collect();
     for (n, args) in [
-        ["send", "alice", "disk full"],
-        ["send", "alice", "disk full"],
-        ["send-file", "alice", report],
+        &["send", "alice", "disk full"][..],
+        &["send", "alice", "disk full"],
+        &["send-file", "alice", report],
+        &watch,
     ]
     .iter()
     .enumerate()
@@ -2116,7 +2122,7 @@ async fn a_slow_relay_of_ours_loses_nothing() {
         })
         .await;
 
-        let mut daemon = None;
+        let (mut daemon, mut monitor) = (None, None);
         if n == 0 {
             let args = [&args[..], &["--password-file", pw, "--timeout", "1"]].concat();
             let (code, _, err) = text(&termchat(&mut alice, &home, &args).await);
@@ -2139,17 +2145,32 @@ async fn a_slow_relay_of_ours_loses_nothing() {
                     .unwrap(),
             ));
             pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
-            let (code, _, err) = text(&termchat(&mut alice, &home, args).await);
-            assert_eq!(code, Some(0), "{err}");
+            if n == 3 {
+                // Due before our relay has let us in; it is said only once.
+                monitor = Some(Reap(
+                    Command::new(env!("CARGO_BIN_EXE_termchat"))
+                        .env("TERMCHAT_HOME", &home)
+                        .args(*args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap(),
+                ));
+            } else {
+                let (code, _, err) = text(&termchat(&mut alice, &home, args).await);
+                assert_eq!(code, Some(0), "{err}");
+            }
         }
         pump(&mut alice, |e| {
             (e.data.contacts[i].messages.iter()).any(|m| match n {
                 2 => !m.mine && m.file.as_ref().is_some_and(|f| f.name == "report.txt"),
+                3 => !m.mine && m.text == "probe has been silent for 1 seconds",
                 _ => !m.mine && m.text == "disk full",
             })
         })
         .await;
-        drop(daemon);
+        drop((monitor, daemon));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
