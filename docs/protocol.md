@@ -466,7 +466,8 @@ without a `BookAck`. The receiver takes only the next part of the transfer it as
 for, from the device it asked, and checks the whole book before it is on the shelf.
 
 `BookReplaced { old: [u8; 16], new: [u8; 16] }` (ADR-104, `Understands` level 33;
-a device below it is sent `Gone`): copy `new` takes over from `old`. The receiver
+a device below it is sent nothing, and the old copy stays there until it is
+updated): copy `new` takes over from `old`. The receiver
 moves its own place and marks of `old`, the ones taken away too, to `new` with
 their versions, removes `old` and sends on what was news for `new`. Later words
 about `old` count for `new`. If it does not know `new`, it does nothing: the

@@ -302,16 +302,26 @@ async fn a_replaced_book_is_replaced_on_our_devices() {
     .await;
     assert_eq!(e[0].books_here().len(), 1);
 
-    // A laptop with the version before is told in the words it knows.
+    // A laptop with the version before keeps both (amendment 2).
     let laptop = e[0].data.contacts.iter_mut().find(|c| c.own).unwrap();
-    laptop.understands = 32;
+    let level = std::mem::replace(&mut laptop.understands, 32);
+    assert!(level > 32);
     let newest = add(&mut e[0], "War");
     assert!(e[0].replace_book(&new, &newest).unwrap());
-    pump(&mut e, |e| {
-        elsewhere(&e[1], &new).is_none()
-            && elsewhere(&e[1], &newest).is_some_and(|b| b.bookmarks.len() == 46)
-    })
-    .await;
+    let whole = |b: &BookInfo| b.bookmarks.len() == 46;
+    pump(&mut e, |e| elsewhere(&e[1], &newest).is_some_and(whole)).await;
+    settle(&mut e, 500).await;
+    assert!(elsewhere(&e[1], &new).is_some_and(whole));
+
+    // Updated, it says so and hears which copy took over.
+    let phone = e[0].me();
+    let phone = e[1].index(&phone).unwrap();
+    e[1].data.contacts[phone].told = 0;
+    assert!(e[1].persist());
+    drop(e.remove(1));
+    e.push(unlock(&dir, "laptop"));
+    pump(&mut e, |e| elsewhere(&e[1], &new).is_none()).await;
+    assert!(elsewhere(&e[1], &newest).is_some_and(whole));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

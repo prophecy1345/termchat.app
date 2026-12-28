@@ -502,5 +502,17 @@ async fn a_replaced_book_hands_over_what_only_this_device_has() {
     e.book_in(from, Body::BookPlace { id: old, place });
     let all = marks(&e);
     assert_eq!((all.0, all.1, all.2.len()), ([7; 16], at(30), 2));
+
+    // Amendment 2: an older version is not told that a replaced copy is gone,
+    // until the person removes the last one, too.
+    let gone = |e: &Engine, takes_pages| -> Vec<BookId> {
+        let index = e.shelf.as_ref().unwrap();
+        index.gone_for(takes_pages).map(|e| e.id).collect()
+    };
+    assert!(gone(&e, false).is_empty() && gone(&e, true).is_empty());
+    let books = vec![said(7, latest(), BookState::Gone)];
+    e.book_in(from, Body::BookList { books });
+    assert_eq!(gone(&e, true), [[7; 16]]);
+    assert_eq!(gone(&e, false), [old, new, [7; 16]]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

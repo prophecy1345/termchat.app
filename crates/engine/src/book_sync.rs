@@ -337,6 +337,21 @@ impl Index {
         self.gone.iter().any(|(gone, _)| gone == id)
     }
 
+    /// What another device hears is gone. Of a replaced copy it hears apart;
+    /// an older version, `!takes_pages`, keeps that until it is updated, but
+    /// not when the person removed the one after it as well (ADR-104).
+    fn gone_for(&self, takes_pages: bool) -> impl Iterator<Item = BookEntry> {
+        let told = move |(id, _): &&(BookId, u64)| {
+            let heir = self.heir(id);
+            heir == *id || (!takes_pages && self.is_gone(&heir))
+        };
+        self.gone.iter().filter(told).map(|(id, at)| BookEntry {
+            id: *id,
+            at: *at,
+            state: BookState::Gone,
+        })
+    }
+
     /// Off every device, for good. `true`: its file here goes, too.
     fn remove_everywhere(&mut self, id: BookId, at: u64) -> bool {
         let had = self.books.iter().any(|b| b.id == id);
@@ -654,22 +669,11 @@ impl Engine {
             self.share(&body);
         }
         let (old, new) = (*old, *new);
-        self.share_by(|e, key| {
-            Some(match e.takes_pages(key) {
-                true => Body::BookReplaced { old, new },
-                false => Body::BookList {
-                    books: vec![BookEntry {
-                        id: old,
-                        at: millis(),
-                        state: BookState::Gone,
-                    }],
-                },
-            })
-        });
+        self.share(&Body::BookReplaced { old, new });
     }
 
-    /// A device with an older version is told that the old copy is gone, and
-    /// nothing of highlights.
+    /// A device with an older version hears nothing of highlights, and keeps a
+    /// replaced copy until it is updated: it would tell others that it is gone.
     fn takes_pages(&self, key: &Ed25519Key) -> bool {
         let device = self.index(key).map(|i| &self.data.contacts[i]);
         device.is_some_and(|c| c.understands >= BOOK_PAGES_LEVEL)
@@ -781,16 +785,15 @@ impl Engine {
     /// What waits for a relay is only in memory, and a lock drops it: so a
     /// device out of reach is marked instead, and gets everything later.
     pub(super) fn share(&mut self, body: &Body) {
-        let new = matches!(body, Body::BookHighlights { .. });
-        self.share_by(|e, key| (!new || e.takes_pages(key)).then(|| body.clone()));
-    }
-
-    fn share_by(&mut self, body: impl Fn(&Self, &Ed25519Key) -> Option<Body>) {
+        let new = matches!(
+            body,
+            Body::BookHighlights { .. } | Body::BookReplaced { .. }
+        );
         let (up, away): (Vec<_>, Vec<_>) =
             (self.book_peers().into_iter()).partition(|k| !self.book_away(k));
         for key in up {
-            if let Some(body) = body(self, &key) {
-                self.book_send(key, body);
+            if !new || self.takes_pages(&key) {
+                self.book_send(key, body.clone());
             }
         }
         let marked = self.merge_shelf(|index| {
@@ -844,12 +847,7 @@ impl Engine {
         let Some(index) = &self.shelf else { return };
         let mut replaced = index.replaced.clone();
         replaced.retain(|_| takes_pages);
-        let plain = |(id, _): &&(BookId, u64)| !replaced.iter().any(|(old, _)| old == id);
-        let gone = index.gone.iter().filter(plain).map(|(id, at)| BookEntry {
-            id: *id,
-            at: *at,
-            state: BookState::Gone,
-        });
+        let gone = index.gone_for(takes_pages);
         // Had again since: the entry of the book itself is the later one.
         let left = index.left.iter().map(|(id, at)| BookEntry {
             id: *id,

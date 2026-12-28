@@ -187,7 +187,7 @@ Status: **accepted** 2026-12-28 (owner). Found by an audit of the code before it
 - It gets the new copy in the list, with the place and the marks, as now. The old copy stays there too, until that device is updated.
 - Once it says level 33, it gets `BookReplaced` with everything else at once, moves its own marks and removes the old copy.
 - What it says of the old copy meanwhile goes to the new one, as amendment 1 has it.
-- A book removed by the person is "gone" for every version, as before. Only a replaced one is kept from older versions.
+- A book removed by the person is "gone" for every version, as before. Only a replacement is kept from older versions, and only until the new copy is removed too.
 
 **Cost.** Two copies in the list of a device that is not updated. Nothing on the wire changes.
 
