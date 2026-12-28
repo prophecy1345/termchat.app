@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.100.1
+
+- **`termchat watch monitor`** reads what waits on the relay before it reports
+  an outage, for at most 10 seconds. An owner who had restored from a backup
+  could miss the alert, which is sent only once.
+- **Books on your own devices**: when the device that sends a book goes silent,
+  cannot send it or removes it, another one that has it goes on from the same
+  place.
+
 ## 0.100.0
 
 - **`termchat send` and `send-file`** read what waits on the relay before they
