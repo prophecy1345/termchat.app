@@ -56,7 +56,7 @@ Other readers, checked 2026-12-28. Apple Books: a press on the right margin or a
 - A link inside a note does nothing.
 - Limits: 20,000 notes in a book, 64 KiB shown of one note. A number that leads nowhere stays plain text.
 
-**Books that are already here have no footnotes** until they are added again. If a book with the same title and author is here, the app offers **Replace**: when the text of both copies is the same, the place, bookmarks and highlights move to the new one and the old one goes; with the sync on, on all devices. When the text differs, both stay, and the app says so.
+**Books that are already here have no footnotes** until they are added again. If a book with the same title and author is here, the app offers **Replace**: when the words and the pictures of both copies are the same, the place, bookmarks and highlights move to the new one and the old one goes; with the sync on, on all devices. When they differ, both stay, and the app says so.
 
 ### 5. Finding one's way
 
@@ -135,7 +135,7 @@ Recently opened first, or by title, or by author. When a book was opened is kept
 - The page number of the book is the same in all three apps.
 - FB2 and EPUB notes: a note that is missing, twice, in a circle, 20,000 and 20,001, an address out of the book. Fuzzing of both parsers and of a received book.
 - Highlights changed apart, crossed, twice, out of order on three engines; an older version on one device; the same backup restored twice.
-- Replace: the same text, another text, with the sync on.
+- Replace: the same text, another text, other pictures, with the sync on.
 - By hand on a phone: swipe, sides, corner and footnote next to one another, TalkBack, animations off.
 
 ## Stages
@@ -153,3 +153,25 @@ One release, 0.101.0.
 2. A quote is plain text with the title and chapter, the place is found by the words, no new message kind for contacts: yes.
 3. One serif font is added to the desktop app: yes.
 4. A page of the book is 1,800 characters: yes.
+
+## Amendment 1: Replace on several devices
+
+Status: **accepted** 2026-12-28 (owner). Found by an audit of the code before its release.
+
+**The problem.** The device that replaces a book moves the bookmarks it knows and tells the others that the old copy is gone. A bookmark set on another device that it has not heard of goes with the old copy, without a word.
+
+**Decision.** Another `Body` kind, between one's own devices only, at the same `Understands` level 33:
+
+```rust
+Body::BookReplaced { old: BookId, new: BookId }
+```
+
+- It is sent instead of "gone", after the new copy with its place and marks.
+- A device that hears it moves its own place, bookmarks and highlights of the old copy to the new one, the removed ones too, each with the version it has: the later one wins, as always. Then the old copy goes, and the device tells the others what it added.
+- Each device remembers which copy took over, in the list of removed books (400). A place or a bookmark that comes late for the old copy goes to the new one.
+- If the new copy is not known yet, nothing is removed. The message comes again with the daily exchange.
+- Accepted as all `Book…` bodies: from our own confirmed devices that sync. Equal ids are ignored, and so is a copy that was itself replaced by this one: no circles.
+
+**Limits.** A device with an older version is told "gone", as now: what it had not sent is lost. If two devices replace the same copy at once, both new copies stay.
+
+**Not chosen.** Matching by title and author on the other device: marks could go to another edition. Keeping the old copy until every device has answered: one that is off for good would keep it forever.
