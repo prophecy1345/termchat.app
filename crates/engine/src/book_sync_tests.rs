@@ -275,7 +275,7 @@ async fn a_switch_that_is_off_takes_nothing() {
     };
     e.book_in(from, gone());
     e.book_in(from, other());
-    assert!(!e.books_sync().unwrap());
+    assert!(!e.books_sync());
     assert_eq!((e.books_here().len(), e.books_elsewhere().len()), (1, 0));
 
     e.set_books_sync(true).unwrap();

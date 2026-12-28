@@ -18,6 +18,7 @@ use crate::picture::AiImage;
 
 #[path = "book_sync.rs"]
 mod sync;
+pub use sync::Follow;
 #[path = "book_transfer.rs"]
 mod transfer;
 
@@ -102,6 +103,11 @@ impl BookInfo {
         }
     }
 
+    /// About how large it is.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.records) * PART as u64
+    }
+
     /// For a backup: other devices are linked anew after a restore.
     pub(super) fn alone(mut self) -> Self {
         self.on.clear();
@@ -169,6 +175,10 @@ pub(super) struct Index {
     /// Removed from every device, and when, in milliseconds.
     #[serde(default)]
     gone: Vec<(BookId, u64)>,
+    /// Removed from this device only, and when: a device that was out of
+    /// reach hears it later.
+    #[serde(default)]
+    left: Vec<(BookId, u64)>,
     /// The book on its way here from another device.
     #[serde(default)]
     getting: Option<transfer::Getting>,

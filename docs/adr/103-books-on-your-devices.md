@@ -64,6 +64,7 @@ Body::BookStop  { transfer }
 
 - Every state message can come twice or late: the version decides, so there is no order to keep.
 - A device that was just linked or just turned the switch on sends `again`, and the others send their whole list. It asks once a day as well: so what was lost on the way or while it was away longer than the relay keeps messages (14 days) comes too.
+- What changes while the relay is out of reach is not queued: that device is marked, and gets the whole list once the relay is back, also after a lock or a restart.
 - The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
 - The device that gets the book drives: parts that are here are on its disk, and it asks from the first missing one after a restart, after 30 seconds without a part, then after twice as long each time, up to an hour. The device that has the book keeps nothing about it on the disk. When several have it, the one heard last is asked.
 - By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. To be measured before the release.

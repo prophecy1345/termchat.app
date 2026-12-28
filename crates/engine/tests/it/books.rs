@@ -1,7 +1,11 @@
 //! ADR-103, through a real relay: the list of books, places and bookmarks
 //! follow on our own devices, and only there.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{PASSWORD, befriend, engine, pump, settle, start_roomy_relay};
 use crate::restore::link;
@@ -108,7 +112,7 @@ async fn books_places_and_bookmarks_follow_on_our_devices() {
     e[1].erase_books().unwrap();
     pump(&mut e, |e| elsewhere(&e[0], &lost).is_none()).await;
     assert_eq!(e[0].books_here().len(), 1);
-    assert!(!e[1].books_sync().unwrap() && e[1].books_elsewhere().is_empty());
+    assert!(!e[1].books_sync() && e[1].books_elsewhere().is_empty());
 
     // Bob syncs his own, and never heard of ours.
     assert!(e[2].books().unwrap().is_empty() && e[2].books_elsewhere().is_empty());
@@ -129,6 +133,71 @@ fn add_big(e: &mut Engine) -> BookId {
     let parsed = books::read(text.as_bytes(), &AtomicBool::new(false)).unwrap();
     let written = e.begin_book().unwrap().finish(&parsed.book).unwrap();
     e.add_book(written).unwrap()
+}
+
+/// A way to the relay at `url` that can be cut: its address and the switch.
+async fn cuttable(url: &str) -> (String, Arc<AtomicBool>) {
+    let relay = url.trim_start_matches("ws://").trim_end_matches('/');
+    let relay = relay.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let way = format!("ws://{}/", listener.local_addr().unwrap());
+    let up = Arc::new(AtomicBool::new(true));
+    let on = up.clone();
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            if on.load(Ordering::Relaxed) {
+                let mut to = TcpStream::connect(&relay).await.unwrap();
+                tokio::spawn(async move { copy_bidirectional(&mut from, &mut to).await });
+            }
+        }
+    });
+    (way, up)
+}
+
+/// Read on the way, without a network, and locked: the other device hears of
+/// it once this one is on the relay again, not a day later.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_offline_goes_after_a_restart() {
+    let url = start_roomy_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-book-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, up) = cuttable(&url).await;
+    let mut e: Vec<_> = ["phone", "laptop"]
+        .map(|name| engine(&dir, name, &url))
+        .into();
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let [id, gone] = ["War", "Peace"].map(|title| add(&mut e[0], title));
+    pump(&mut e, |e| e[1].books_elsewhere().len() == 2).await;
+    settle(&mut e, 500).await;
+    let unlock = || {
+        let state = dir.join("phone");
+        let Unlocked::Open(mut x) = Engine::unlock(&state, PASSWORD.as_bytes()).unwrap() else {
+            panic!("no state");
+        };
+        x.books_on = true;
+        x.books().unwrap();
+        x
+    };
+    drop(e.remove(0));
+    up.store(false, Ordering::Relaxed);
+    let mut offline = unlock();
+    offline.set_place(&id, at(9)).unwrap();
+    offline.share_places();
+    assert!(offline.switch_bookmark(&id, at(4), "four").unwrap());
+    offline.remove_book(&gone).unwrap();
+    drop(offline);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    up.store(true, Ordering::Relaxed);
+    e.insert(0, unlock());
+    pump(&mut e, |e| {
+        let all = e[1].books_elsewhere();
+        all.len() == 1 && all[0].place == at(9) && all[0].bookmarks.len() == 1
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// ADR-103, stage 2: the book itself comes when asked for, over restarts of
