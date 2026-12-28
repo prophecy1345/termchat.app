@@ -47,7 +47,7 @@ brew install prophecy1345/tap/termchat    # или: curl -fsSL https://raw.githu
 **Статус: готов к работе и растёт новыми функциями.** Криптография —
 [vodozemac](https://github.com/matrix-org/vodozemac) (Olm и Megolm: рукопожатие в
 стиле X3DH и Double Ratchet, та же схема, что в Signal и Matrix), аудит в 2022 году,
-не самописная. Больше 25 внутренних ревью безопасности, опубликованы с находками и
+не самописная. Больше 40 внутренних ревью безопасности, опубликованы с находками и
 исправлениями в [docs/security](docs/security/); независимого аудита пока нет.
 Сравнение с Signal, SimpleX, Session и Briar:
 [termchat.app/ru/compare](https://termchat.app/ru/compare/).
