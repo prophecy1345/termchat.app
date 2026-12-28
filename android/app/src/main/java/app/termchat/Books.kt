@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
 import app.termchat.engine.OpenBook
+import app.termchat.engine.PlaceView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -52,6 +53,9 @@ class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, at: UInt) {
 /** ADR-102: the open book. [open] holds the file key: [Model.closeBook] frees it. */
 class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>, first: Page) {
     var page by mutableStateOf(first)
+
+    /** ADR-103: where another device stopped, while this is open. */
+    var away by mutableStateOf<PlaceView?>(null)
 }
 
 /** ADR-102: the books on this phone, and adding one. */
@@ -60,7 +64,11 @@ fun Books(m: Model) {
     val a = m.account ?: return
     val context = LocalContext.current
     val list = remember(m.version) { runCatching { a.books() } }
+    val elsewhere = remember(m.version) { a.booksElsewhere() }
+    val sync = remember(m.version) { a.booksSync() }
+    val getting = remember(m.version) { a.gettingBook() }
     var removing by remember { mutableStateOf<BookView?>(null) }
+    var everywhere by remember { mutableStateOf<BookView?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         m.addBook { decoder ->
@@ -90,8 +98,14 @@ fun Books(m: Model) {
             Text("FB2, .fb2.zip or EPUB, up to 25 MiB. A book is copied here, encrypted. Its file stays where it was: deleting it is up to you.", style = Tc.small)
             if (!a.isPrimary()) Text("Books on this device are not in the backup: the main device makes it.", style = Tc.small)
             list.exceptionOrNull()?.let { Text(it.message ?: "$it", style = Tc.small.copy(color = Tc.danger)) }
-            if (list.getOrNull()?.isEmpty() == true) Text("No books yet.", style = Tc.mono.dim)
+            if (getting != null) Text("A book is on its way: keep termchat.app open on both devices.", style = Tc.small)
+            if (list.getOrNull()?.isEmpty() == true && elsewhere.isEmpty()) Text("No books yet.", style = Tc.mono.dim)
         }
+        // ADR-103: only with a device to sync with.
+        if (sync != null) MenuRow(
+            "Sync with my devices: ${if (sync) "on" else "off"}",
+            "The list, places and bookmarks go by themselves, a book when you get it.",
+        ) { m.bookSlow { it.setBooksSync(!sync) } }
         LazyColumn {
             itemsIndexed(list.getOrDefault(emptyList()), key = { _, b -> b.id }) { _, b ->
                 Row(
@@ -106,11 +120,44 @@ fun Books(m: Model) {
                 }
                 Line()
             }
+            itemsIndexed(elsewhere, key = { _, b -> "elsewhere " + b.id }) { _, b ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(b.title, style = Tc.mono.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val percent = getting?.takeIf { it.id == b.id }?.let { " · ${it.percent}%" } ?: ""
+                        Text("${b.mib} MiB, on another device$percent", style = Tc.small)
+                    }
+                    if (getting?.id == b.id) Flat("Stop", color = Tc.dim) { m.bookDo { it.stopGetting() } }
+                    else Flat("Get", enabled = getting == null) { m.bookDo { it.getBook(b.id) } }
+                    IconTap("close", "Remove ${b.title}", Tc.dim) { everywhere = b }
+                }
+                Line()
+            }
         }
     }
     removing?.let { b ->
-        Confirm(m, "Remove this book?", "${b.title}\n\nIts text, place and bookmarks are erased from this device.", "Remove", { removing = null }) {
-            m.bookSlow { it.removeBook(b.id) }
+        val here = { removing = null; m.bookSlow { it.removeBook(b.id, false) } }
+        if (sync != true) {
+            Confirm(m, "Remove this book?", "${b.title}\n\nIts text, place and bookmarks are erased from this device.", "Remove", { removing = null }, here)
+        } else AlertDialog(
+            onDismissRequest = { removing = null },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Remove this book?", style = Tc.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(b.title, style = Tc.mono, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (b.elsewhere) Text("Removed from this device, it stays on your other one.", style = Tc.small)
+                    Flat("Remove from this device", color = Tc.danger) { here() }
+                    Flat("Remove everywhere", color = Tc.danger) { removing = null; everywhere = b }
+                }
+            },
+            confirmButton = { Flat("Cancel", color = Tc.dim) { removing = null } },
+        )
+    }
+    everywhere?.let { b ->
+        Confirm(m, "Remove everywhere?", "${b.title}\n\nErased from ALL your devices that sync books, with its place and bookmarks.", "Remove", { everywhere = null }) {
+            m.bookSlow { it.removeBook(b.id, true) }
         }
     }
 }
@@ -148,6 +195,12 @@ fun ReadBook(m: Model) {
         // The system ended the app meanwhile, or the book did not open.
         LaunchedEffect(Unit) { m.screen = Screen.Books }
         return
+    }
+    LaunchedEffect(r) {
+        while (true) {
+            delay(1000)
+            m.followBook(r)
+        }
     }
     val look = remember(m.version) { a.bookLook() }
     val page = r.page
@@ -189,6 +242,15 @@ fun ReadBook(m: Model) {
                     KeepOpen("Colours: ${look.colours}") { m.bookDo { a.nextBookColours() } }
                 }
             }
+        }
+        // The page does not jump by itself.
+        if (r.away != null) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("You read on another device", style = Tc.small, modifier = Modifier.weight(1f))
+            Flat("Go there", enabled = !m.busy) { marks = null; m.goThere(r) }
         }
         Line()
         Box(Modifier.fillMaxSize().background(back)) {

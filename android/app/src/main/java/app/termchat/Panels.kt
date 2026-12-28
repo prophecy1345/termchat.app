@@ -797,6 +797,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         if (a.changedSinceBackup()) Text("Changed since this backup: blocks or removals. Make a new backup.", style = Tc.small.copy(color = Tc.warn))
                         val books = remember(m.version) { a.booksSize() }
                         if (books > 0uL) Text("With your books the file takes about ${(books + 1048575uL) / 1048576uL} MiB.", style = Tc.small)
+                        val away = remember(m.version) { a.booksElsewhere().size }
+                        if (away > 0) Text("Books only on your other devices, not in the backup: $away.", style = Tc.small)
                         Field(f2, { f2 = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
                         Field(f3, { f3 = it }, "Repeat", Modifier.fillMaxWidth(), secret = true)
                         Field(f4, { f4 = it }, "Duress password (optional)", Modifier.fillMaxWidth(), secret = true)

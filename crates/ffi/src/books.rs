@@ -4,11 +4,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use termchat_engine::books::{Chapter, Kind, Paragraph};
-use termchat_engine::engine::{AddingBook, BOOK_SIZES, BookColours, BookId, BookReader, Place};
+use termchat_engine::engine::{
+    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, Place,
+};
 use termchat_engine::{Engine, picture};
 use zeroize::Zeroizing;
 
-use crate::{Account, Event, Picture, Result, hex};
+use crate::{Account, Event, Picture, Result, hex, runtime};
 
 /// The platform's isolated image decoder; `None`: it cannot be shown.
 #[uniffi::export(with_foreign)]
@@ -32,6 +34,23 @@ pub struct BookView {
     pub chapter: u32,
     pub paragraph: u32,
     pub bookmarks: Vec<BookmarkView>,
+    /// About how large it is.
+    pub mib: u64,
+    /// Another device of ours has it.
+    pub elsewhere: bool,
+}
+
+/// ADR-103: a book on its way here from another device.
+#[derive(uniffi::Record)]
+pub struct GettingBook {
+    pub id: String,
+    pub percent: u8,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlaceView {
+    pub chapter: u32,
+    pub paragraph: u32,
 }
 
 /// How a book is shown: the text's size, and the colours by name with their
@@ -70,11 +89,16 @@ pub enum BookParagraph {
 pub struct OpenBook {
     id: BookId,
     reader: Mutex<BookReader>,
+    follow: Mutex<Follow>,
 }
 
 impl OpenBook {
     fn read<T>(&self, f: impl FnOnce(&mut BookReader) -> T) -> T {
         f(&mut self.reader.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn follow<T>(&self, f: impl FnOnce(&mut Follow) -> T) -> T {
+        f(&mut self.follow.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn at(&self, n: u32) -> std::result::Result<Chapter, String> {
@@ -84,6 +108,19 @@ impl OpenBook {
 
 #[uniffi::export]
 impl OpenBook {
+    /// ADR-103: where another device stopped, while this one is open.
+    pub fn away(&self) -> Option<PlaceView> {
+        self.follow(|f| f.away).map(|p| PlaceView {
+            chapter: p.chapter,
+            paragraph: p.paragraph,
+        })
+    }
+
+    /// The person went there.
+    pub fn went(&self) {
+        self.follow(|f| f.away = None);
+    }
+
     /// Empty: the chapter has no title.
     pub fn chapters(&self) -> Vec<String> {
         self.read(|r| r.chapter_titles().map(String::from).collect())
@@ -128,6 +165,25 @@ impl OpenBook {
     }
 }
 
+fn view(b: &BookInfo) -> BookView {
+    BookView {
+        id: hex(&b.id),
+        title: b.title.clone(),
+        author: b.author.clone(),
+        chapter: b.place.chapter,
+        paragraph: b.place.paragraph,
+        bookmarks: (b.bookmarks.iter())
+            .map(|m| BookmarkView {
+                chapter: m.place.chapter,
+                paragraph: m.place.paragraph,
+                words: m.words.clone(),
+            })
+            .collect(),
+        mib: b.bytes().div_ceil(1 << 20),
+        elsewhere: b.is_elsewhere(),
+    }
+}
+
 fn book_id(id: &str) -> std::result::Result<BookId, String> {
     crate::channel_key(id).map_err(|_| "this book is gone".into())
 }
@@ -135,12 +191,16 @@ fn book_id(id: &str) -> std::result::Result<BookId, String> {
 /// The book being added, shared with the account's timer.
 pub(crate) type Adding = Arc<Mutex<Option<AddingBook>>>;
 
-/// How far the book being added is, and what to say once it is on the shelf
-/// or not.
-pub(crate) fn step(e: &mut Engine, adding: &Adding) -> (Option<u32>, Option<Event>) {
+/// How far the book being added is, and the one from another device.
+type Progress = (Option<u32>, Option<(BookId, u8)>);
+
+/// The progress, and what to say once the added book is on the shelf or not.
+pub(crate) fn step(e: &mut Engine, adding: &Adding) -> (Progress, Option<Event>) {
+    let getting = e.getting_book();
     let mut adding = adding.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(done) = adding.as_ref().and_then(AddingBook::finished) else {
-        return (adding.as_ref().map(AddingBook::percent), None);
+        let percent = adding.as_ref().map(AddingBook::percent);
+        return ((percent, getting), None);
     };
     *adding = None;
     let said = match done.and_then(|book| e.add_book(book)) {
@@ -153,7 +213,7 @@ pub(crate) fn step(e: &mut Engine, adding: &Adding) -> (Option<u32>, Option<Even
         }
         Err(text) => Event::Notice { text },
     };
-    (None, Some(said))
+    ((None, getting), Some(said))
 }
 
 impl Account {
@@ -205,22 +265,39 @@ impl Account {
     }
 
     pub fn books(&self) -> Result<Vec<BookView>> {
-        let mut e = self.lock();
-        let books = e.books()?.iter().map(|b| BookView {
-            id: hex(&b.id),
-            title: b.title.clone(),
-            author: b.author.clone(),
-            chapter: b.place.chapter,
-            paragraph: b.place.paragraph,
-            bookmarks: (b.bookmarks.iter())
-                .map(|m| BookmarkView {
-                    chapter: m.place.chapter,
-                    paragraph: m.place.paragraph,
-                    words: m.words.clone(),
-                })
-                .collect(),
-        });
-        Ok(books.collect())
+        Ok(self.lock().books()?.iter().map(view).collect())
+    }
+
+    /// ADR-103: those only on our other devices, once `books` was read.
+    pub fn books_elsewhere(&self) -> Vec<BookView> {
+        self.lock().books_elsewhere().iter().map(view).collect()
+    }
+
+    /// Whether books sync; `None`: there is no device to sync with.
+    pub fn books_sync(&self) -> Option<bool> {
+        let e = self.lock();
+        e.has_linked_device().then(|| e.books_sync())
+    }
+
+    pub fn set_books_sync(&self, on: bool) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().set_books_sync(on)?)
+    }
+
+    pub fn get_book(&self, id: String) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().get_book(&book_id(&id)?)?)
+    }
+
+    pub fn getting_book(&self) -> Option<GettingBook> {
+        let (id, percent) = self.lock().getting_book()?;
+        let id = hex(&id);
+        Some(GettingBook { id, percent })
+    }
+
+    pub fn stop_getting(&self) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().stop_book()?)
     }
 
     /// About how much the books add to a backup, in bytes.
@@ -266,17 +343,42 @@ impl Account {
 
     pub fn open_book(&self, id: String) -> Result<Arc<OpenBook>> {
         let id = book_id(&id)?;
-        let reader = Mutex::new(self.lock().open_book(&id)?);
-        Ok(Arc::new(OpenBook { id, reader }))
+        let mut e = self.lock();
+        let reader = Mutex::new(e.open_book(&id)?);
+        // After opening: that mends a place outside the book.
+        let info = e.books_here().iter().find(|b| b.id == id);
+        let place = info.map(|b| b.place).unwrap_or_default();
+        let follow = Mutex::new(Follow::new(place));
+        Ok(Arc::new(OpenBook { id, reader, follow }))
     }
 
-    pub fn remove_book(&self, id: String) -> Result<()> {
-        Ok(self.lock().remove_book(&book_id(&id)?)?)
+    /// `everywhere`: from all our devices that sync, too.
+    pub fn remove_book(&self, id: String, everywhere: bool) -> Result<()> {
+        let _rt = runtime().enter();
+        let (id, mut e) = (book_id(&id)?, self.lock());
+        match everywhere {
+            true => e.remove_book_everywhere(&id)?,
+            false => e.remove_book(&id)?,
+        }
+        Ok(())
     }
 
+    /// The place of the open book before it closes, for our other devices too.
     pub fn set_book_place(&self, book: Arc<OpenBook>, chapter: u32, paragraph: u32) -> Result<()> {
+        let _rt = runtime().enter();
         let place = Place { chapter, paragraph };
-        Ok(self.lock().set_place(&book.id, place)?)
+        let mut e = self.lock();
+        book.follow(|f| f.keep(&mut e, &book.id, place))?;
+        e.share_places();
+        Ok(())
+    }
+
+    /// Once a second, the open book being at this place. `false`: it was
+    /// removed on another device.
+    pub fn follow_book(&self, book: Arc<OpenBook>, chapter: u32, paragraph: u32) -> bool {
+        let place = Place { chapter, paragraph };
+        let mut e = self.lock();
+        book.follow(|f| f.tick(&mut e, &book.id, place))
     }
 
     /// Adds a bookmark, or takes the one there away.

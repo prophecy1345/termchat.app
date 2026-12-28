@@ -281,6 +281,28 @@ class Model(private val context: Context) : Listener {
             .onFailure { note = it.message ?: "$it" }
     }
 
+    /** ADR-103, once a second while [r] is open: our other devices read and remove it, too. */
+    fun followBook(r: Reading) {
+        val a = account ?: return
+        if (reading !== r) return
+        if (a.followBook(r.open, r.page.chapter, r.page.at)) {
+            r.away = r.open.away()
+            return
+        }
+        closeBook(save = false)
+        screen = Screen.Books
+        // Not a note: a change of screen takes those away.
+        notice = "This book was removed on your other device."
+    }
+
+    /** To where another device stopped. */
+    fun goThere(r: Reading) {
+        val to = r.away ?: return
+        r.open.went()
+        r.away = null
+        turnTo(r, to.chapter, to.paragraph)
+    }
+
     fun closeBook(save: Boolean = true) {
         if (save) savePlace()
         reading?.open?.destroy()

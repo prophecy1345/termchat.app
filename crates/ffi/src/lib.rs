@@ -1462,7 +1462,7 @@ impl Account {
         let added = Arc::clone(&adding);
         let poll = runtime().spawn(async move {
             let mut ticked = std::time::Instant::now();
-            let mut percent = None;
+            let mut progress = (None, None);
             loop {
                 let (events, changed, more) = {
                     let mut e = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1483,7 +1483,7 @@ impl Account {
                     let mut events: Vec<Event> =
                         happened.into_iter().map(|h| event(&e, h)).collect();
                     let (now, said) = books::step(&mut e, &added);
-                    changed |= std::mem::replace(&mut percent, now) != now;
+                    changed |= std::mem::replace(&mut progress, now) != now;
                     events.extend(said);
                     (events, changed, more)
                 };
@@ -4989,6 +4989,10 @@ mod tests {
         // Ours is made anew; a wrong length is not believed.
         assert!(is_image(open.picture(0).unwrap().unwrap()));
         assert!(open.picture(1).unwrap().is_none() && open.picture(2).unwrap().is_none());
+        // ADR-103: no other device, so nothing to sync with or to follow.
+        assert!(a.books_sync().is_none() && a.books_elsewhere().is_empty());
+        assert!(a.get_book(view.id.clone()).is_err() && a.getting_book().is_none());
+        assert!(a.follow_book(open.clone(), 0, 0) && open.away().is_none());
         a.set_book_place(open.clone(), 0, 1).unwrap();
         a.switch_bookmark(open.clone(), 0, 1).unwrap();
         a.resize_book(true).unwrap();
