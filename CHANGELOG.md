@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.100.0
 
 - **`termchat send` and `send-file`** read what waits on the relay before they
   encrypt. A contact who had restored from a backup never saw what these
