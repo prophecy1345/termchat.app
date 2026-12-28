@@ -172,6 +172,23 @@ Body::BookReplaced { old: BookId, new: BookId }
 - If the new copy is not known yet, nothing is removed. The message comes again with the daily exchange.
 - Accepted as all `Book…` bodies: from our own confirmed devices that sync. Equal ids are ignored, and so is a copy that was itself replaced by this one: no circles.
 
-**Limits.** A device with an older version is told "gone", as now: what it had not sent is lost. If two devices replace the same copy at once, both new copies stay.
+**Limits.** A device with an older version is told "gone", as now: what it had not sent is lost (changed by amendment 2). If two devices replace the same copy at once, both new copies stay.
 
 **Not chosen.** Matching by title and author on the other device: marks could go to another edition. Keeping the old copy until every device has answered: one that is off for good would keep it forever.
+
+## Amendment 2: Replace, and a device with an older version
+
+Status: **accepted** 2026-12-28 (owner). Found by an audit of the code before its release; amends amendment 1.
+
+**The problem.** A device with an older version is told "gone". It passes that on to the others in its own daily list. A third device, with the new version, may hear "gone" from it before it hears `BookReplaced`: its own bookmarks and highlights of the old copy that nobody has heard of yet are then lost. Amendment 1 promised this loss only for the older version.
+
+**Decision.** A device with an older version is not told that the old copy is gone.
+
+- It gets the new copy in the list, with the place and the marks, as now. The old copy stays there too, until that device is updated.
+- Once it says level 33, it gets `BookReplaced` with everything else at once, moves its own marks and removes the old copy.
+- What it says of the old copy meanwhile goes to the new one, as amendment 1 has it.
+- A book removed by the person is "gone" for every version, as before. Only a replaced one is kept from older versions.
+
+**Cost.** Two copies in the list of a device that is not updated. Nothing on the wire changes.
+
+**Not chosen.** Keeping the marks of a removed book for a late `BookReplaced`: what a person removed must go. Refusing **Replace** until all devices are updated: one that is off for good would block it forever.
