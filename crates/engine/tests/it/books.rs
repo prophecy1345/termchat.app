@@ -286,16 +286,32 @@ async fn a_replaced_book_is_replaced_on_our_devices() {
     e[1].get_book(&old).unwrap();
     pump(&mut e, |e| e[1].books_here().len() == 1).await;
 
+    // Set on the laptop, and the phone has not heard of it (audit 2026-12-28).
+    assert!(e[1].switch_bookmark(&old, at(46), "late").unwrap());
+    e[1].set_place(&old, at(12)).unwrap();
     let new = add(&mut e[0], "War");
     assert_eq!(e[0].book_twin(&new), Some(old));
     assert!(e[0].replace_book(&old, &new).unwrap());
+    let whole = |b: &BookInfo| b.id == new && b.place == at(12) && b.bookmarks.len() == 46;
     pump(&mut e, |e| {
         e[1].books_here().is_empty()
             && elsewhere(&e[1], &old).is_none()
-            && elsewhere(&e[1], &new).is_some_and(|b| b.place == at(9) && b.bookmarks.len() == 45)
+            && elsewhere(&e[1], &new).is_some_and(whole)
+            && e[0].books_here().iter().all(whole)
     })
     .await;
     assert_eq!(e[0].books_here().len(), 1);
+
+    // A laptop with the version before is told in the words it knows.
+    let laptop = e[0].data.contacts.iter_mut().find(|c| c.own).unwrap();
+    laptop.understands = 32;
+    let newest = add(&mut e[0], "War");
+    assert!(e[0].replace_book(&new, &newest).unwrap());
+    pump(&mut e, |e| {
+        elsewhere(&e[1], &new).is_none()
+            && elsewhere(&e[1], &newest).is_some_and(|b| b.bookmarks.len() == 46)
+    })
+    .await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

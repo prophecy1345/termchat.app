@@ -3552,7 +3552,8 @@ impl Engine {
             | Body::BookStart { .. }
             | Body::BookPart { .. }
             | Body::BookAck { .. }
-            | Body::BookStop { .. }) => {
+            | Body::BookStop { .. }
+            | Body::BookReplaced { .. }) => {
                 // As a `FilePart`: saved with the next ones.
                 let part = matches!(body, Body::BookPart { .. });
                 if self.data.contacts[i].own && self.lists(&sender) {

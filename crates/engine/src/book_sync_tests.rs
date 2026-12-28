@@ -439,3 +439,68 @@ async fn an_old_not_here_does_not_stop_a_book_on_its_way() {
     assert!(e.shelf.as_ref().unwrap().left.is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-104, amendment 1: another copy takes over, and nothing set on this
+/// device or said late is lost.
+#[tokio::test]
+async fn a_replaced_book_hands_over_what_only_this_device_has() {
+    let (mut e, dir) = offline("book-sync-replaced");
+    let from = [2; 32];
+    let (old, new) = (add(&mut e), [9; 16]);
+    e.set_books_sync(true).unwrap();
+    e.book_in(from, says(true));
+    e.set_place(&old, at(7)).unwrap();
+    assert!(e.switch_bookmark(&old, at(3), "three").unwrap());
+    assert!(e.switch_bookmark(&old, at(4), "four").unwrap());
+    assert!(!e.switch_bookmark(&old, at(4), "").unwrap());
+    let replaced = |old, new| Body::BookReplaced { old, new };
+
+    // Not from a stranger, not by itself, not by a copy we never heard of.
+    e.book_in([3; 32], replaced(old, new));
+    e.book_in(from, replaced(old, old));
+    e.book_in(from, replaced(old, new));
+    assert_eq!(e.books_here().len(), 1);
+
+    let books = vec![here(9, 1, BookPlace::default())];
+    e.book_in(from, Body::BookList { books });
+    let mut four = mark(9, 4, Some("four"), version(1, 2));
+    e.book_in(
+        from,
+        Body::BookMarks {
+            marks: vec![four.clone()],
+        },
+    );
+    e.book_in(from, replaced(old, new));
+    assert!(e.books_here().is_empty());
+    assert!(!data::books_dir(&e.path).join(file_name(&old)).exists());
+    let marks = |e: &Engine| {
+        let b = &e.books_elsewhere()[0];
+        let marks = b.bookmarks.iter().map(|m| m.words.clone());
+        (b.id, b.place, marks.collect::<Vec<_>>())
+    };
+    // The one taken away here stays away.
+    assert_eq!(marks(&e), (new, at(7), vec!["three".to_string()]));
+
+    // Late words about the old copy, and no way back.
+    four.id = old;
+    four.place = wire(at(5), version(5, 2));
+    e.book_in(from, Body::BookMarks { marks: vec![four] });
+    let place = wire(at(20), version(latest(), 2));
+    e.book_in(from, Body::BookPlace { id: old, place });
+    e.book_in(from, replaced(new, old));
+    e.book_in(from, replaced(old, [8; 16]));
+    let both = vec!["three".to_string(), "four".to_string()];
+    assert_eq!(marks(&e), (new, at(20), both));
+    let index = e.shelf.as_ref().unwrap();
+    assert_eq!(index.replaced, [(old, new)]);
+
+    // A copy of the copy: the words go to the last one.
+    let books = vec![here(7, 1, BookPlace::default())];
+    e.book_in(from, Body::BookList { books });
+    e.book_in(from, replaced(new, [7; 16]));
+    let place = wire(at(30), version(latest(), 3));
+    e.book_in(from, Body::BookPlace { id: old, place });
+    let all = marks(&e);
+    assert_eq!((all.0, all.1, all.2.len()), ([7; 16], at(30), 2));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

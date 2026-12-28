@@ -186,6 +186,9 @@ pub(super) struct Index {
     /// Removed from every device, and when, in milliseconds.
     #[serde(default)]
     gone: Vec<(BookId, u64)>,
+    /// ADR-104: of those, the ones another copy took over from, and which.
+    #[serde(default)]
+    replaced: Vec<(BookId, BookId)>,
     /// Removed from this device only, and when: a device that was out of
     /// reach hears it later.
     #[serde(default)]
@@ -663,7 +666,7 @@ impl Engine {
                 moved.map_err(|e| format!("cannot restore your books: {e}"))?;
             }
             let index = match read_index(&dir, &self.key)? {
-                Listed::Whole(index) => index,
+                Listed::Whole(index) => *index,
                 Listed::None => Index::default(),
                 Listed::Damaged => return Err("the list of your books is damaged".into()),
             };
@@ -855,22 +858,25 @@ impl Engine {
         if old == new || !books.0.same(&mut books.1)? {
             return Ok(false);
         }
-        let me = self.me();
-        let sync = self.change_shelf(|index| {
-            let from = find(index, old)?.clone();
-            let to = find(index, new)?;
-            to.place_it(from.place, me);
-            for m in from.bookmarks {
-                to.mark(m.place, Some(m.words), me);
+        self.change_shelf(|index| {
+            find(index, old)?;
+            find(index, new)?;
+            match index.sync {
+                true => drop(
+                    index
+                        .replace(*old, *new)
+                        .ok_or("cannot replace this book")?,
+                ),
+                false => {
+                    index.hand_over(old, new);
+                    index.remove_here(old);
+                }
             }
-            Ok(index.sync)
+            Ok(())
         })?;
-        // Its new state goes before the old one is gone.
-        self.book_replaced(new);
-        match sync {
-            true => self.remove_book_everywhere(old)?,
-            false => self.remove_book(old)?,
-        }
+        self.settle_book();
+        self.book_replaced(old, new);
+        self.erase_book_file(old)?;
         Ok(true)
     }
 
@@ -953,7 +959,7 @@ impl Engine {
 }
 
 enum Listed {
-    Whole(Index),
+    Whole(Box<Index>),
     Damaged,
     None,
 }

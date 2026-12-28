@@ -1548,6 +1548,12 @@ pub enum Body {
     BookStop {
         transfer: BookTransfer,
     },
+    /// ADR-104, amendment 1: copy `new` takes over from `old`, which goes from
+    /// every device; each hands over its own place and bookmarks first.
+    BookReplaced {
+        old: BookId,
+        new: BookId,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1642,7 +1648,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 86;
+const KNOWN_KINDS: u32 = 87;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1682,6 +1688,8 @@ pub const NO_VOICE_LEVEL: u16 = 30;
 pub const NOTE_EDIT_LEVEL: u16 = 31;
 /// ADR-103: the level from which our own device takes `BookSync` and the rest.
 pub const BOOKS_LEVEL: u16 = 32;
+/// ADR-104: the level from which our own device takes `BookReplaced`.
+pub const BOOK_PAGES_LEVEL: u16 = 33;
 /// ADR-103: a book's title, author or the words of a bookmark, in bytes.
 pub const MAX_BOOK_TEXT: usize = 800;
 /// ADR-103: in one message; the sender packs by size, too.
@@ -1855,8 +1863,8 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 28 = documents with them (ADR-097, amendment 2), 29 = voice calls
 /// (ADR-098), 30 = who does not take voice messages (ADR-100), 31 = edits of
 /// notes in order (ADR-046, amendment 5), 32 = books on our own devices
-/// (ADR-103).
-pub const UNDERSTANDS: u16 = BOOKS_LEVEL;
+/// (ADR-103), 33 = a book replaced by another copy (ADR-104).
+pub const UNDERSTANDS: u16 = BOOK_PAGES_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2548,6 +2556,7 @@ fn direct_only(body: &Body) -> bool {
             | Body::BookPart { .. }
             | Body::BookAck { .. }
             | Body::BookStop { .. }
+            | Body::BookReplaced { .. }
     )
 }
 
@@ -3435,8 +3444,7 @@ mod tests {
             let raw = postcard::to_allocvec(&with(body)).unwrap();
             assert_eq!(u32::from(raw[head.len()]), kind);
         }
-        let stop = Body::BookStop { transfer: [5; 16] };
-        let raw = postcard::to_allocvec(&with(stop)).unwrap();
+        let raw = postcard::to_allocvec(&with(replaced())).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3462,7 +3470,7 @@ mod tests {
     }
 
     /// ADR-103: one of each kind, in their order on the wire.
-    fn book_bodies() -> [Body; 9] {
+    fn book_bodies() -> [Body; 10] {
         let on = Body::BookSync {
             on: true,
             again: false,
@@ -3493,7 +3501,15 @@ mod tests {
                 next: BOOK_PARTS,
             },
             Body::BookStop { transfer: [5; 16] },
+            replaced(),
         ]
+    }
+
+    fn replaced() -> Body {
+        Body::BookReplaced {
+            old: [4; 16],
+            new: [6; 16],
+        }
     }
 
     /// 256 MiB in parts of 64,000 bytes.

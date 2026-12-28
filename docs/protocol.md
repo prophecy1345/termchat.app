@@ -465,6 +465,13 @@ them are its contents in JSON, which say where each one is. At most 64 parts go
 without a `BookAck`. The receiver takes only the next part of the transfer it asked
 for, from the device it asked, and checks the whole book before it is on the shelf.
 
+`BookReplaced { old: [u8; 16], new: [u8; 16] }` (ADR-104, `Understands` level 33;
+a device below it is sent `Gone`): copy `new` takes over from `old`. The receiver
+moves its own place and marks of `old`, the ones taken away too, to `new` with
+their versions, removes `old` and sends on what was news for `new`. Later words
+about `old` count for `new`. If it does not know `new`, it does nothing: the
+message comes again with the full list.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256
