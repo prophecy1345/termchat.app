@@ -580,6 +580,144 @@ async fn a_book_added_again_asks_to_replace_the_old_copy() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// ADR-104: paragraphs chosen by keys, marked, noted, quoted and found.
+#[tokio::test(flavor = "multi_thread")]
+async fn paragraphs_are_highlighted_quoted_and_found_again() {
+    let (dir, mut app) = deck("books-highlights");
+    let path = dir.join("long.fb2");
+    std::fs::write(&path, fb2()).unwrap();
+    switch(&mut app);
+    add_from_disk(&mut app, &path);
+    press(&mut app, KeyCode::Enter);
+    let marks = |app: &mut App| -> Vec<_> {
+        let books = main(app).engine.books_here();
+        let all = books[0].highlights();
+        all.map(|h| (h.from.paragraph, h.to.paragraph, h.colour, h.note.clone()))
+            .collect()
+    };
+    let chosen = |app: &mut App| match reading(app).over {
+        Some(books::Over::Select(from, to)) => (from, to),
+        _ => panic!("nothing is chosen"),
+    };
+    for size in SIZES.into_iter().chain([BIG]) {
+        draw(&app, size);
+        char(&mut app, 't');
+        press(&mut app, KeyCode::PageUp);
+        press(&mut app, KeyCode::Enter);
+        draw(&app, size);
+        char(&mut app, 'v');
+        assert_eq!(chosen(&mut app), (0, 0));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(chosen(&mut app), (0, 0), "nothing is before the first");
+        // The page follows what is chosen, down and up again.
+        for n in 1..=20 {
+            press(&mut app, KeyCode::Down);
+            let shot = draw(&app, size).all();
+            assert_eq!(chosen(&mut app), (n, n));
+            let line = format!("chapter 1 line {} ", n - 1);
+            assert!(shot.contains(&line), "{line} at {size:?} {shot}");
+        }
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(chosen(&mut app), (20, 21));
+        assert!(draw(&app, size).all().contains("esc cancel"));
+        char(&mut app, '3');
+        assert_eq!(marks(&mut app), [(20, 21, 2, String::new())]);
+
+        // The same paragraphs again are the same highlight.
+        let choose = |app: &mut App| {
+            draw(app, size);
+            char(app, 'v');
+            while chosen(app).0 != 20 {
+                let by = if chosen(app).0 < 20 {
+                    KeyCode::Down
+                } else {
+                    KeyCode::Up
+                };
+                press(app, by);
+                draw(app, size);
+            }
+            press(app, KeyCode::Right);
+        };
+        choose(&mut app);
+        char(&mut app, 'n');
+        app.on_paste("why this");
+        assert!(draw(&app, size).all().contains("why this"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(marks(&mut app), [(20, 21, 2, "why this".into())]);
+
+        // In the list: another colour, the place, and off.
+        char(&mut app, 'h');
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("1: chapter 1 line 19"), "{size:?} {shot}");
+        char(&mut app, '1');
+        assert_eq!(marks(&mut app), [(20, 21, 0, "why this".into())]);
+        char(&mut app, 'n');
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+        assert!(draw(&app, size).all().contains("chapter 1 line 19"));
+        char(&mut app, 'h');
+        char(&mut app, 'd');
+        assert!(marks(&mut app).is_empty());
+        let shot = draw(&app, size).all();
+        assert!(shot.contains("No highlights yet"), "{size:?} {shot}");
+        press(&mut app, KeyCode::Esc);
+    }
+
+    // A quote goes after what is being written, and is not sent.
+    let m = main(&mut app);
+    let bob = m.engine.index(&[7; 32]).unwrap();
+    let sent = m.engine.data.contacts[bob].messages.len();
+    m.engine.data.contacts[bob].draft = "look:".into();
+    char(&mut app, 'v');
+    let from = chosen(&mut app).0;
+    char(&mut app, 'q');
+    let shot = draw(&app, BIG).all();
+    assert!(
+        shot.contains("quote to") && shot.contains("you send it"),
+        "{shot}"
+    );
+    let row = main(&mut app).forward_rows();
+    let row = row.iter().position(|t| *t == To::Chat([7; 32])).unwrap();
+    for _ in 0..row {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    let m = main(&mut app);
+    assert!(m.popup.is_none() && m.selected == bob);
+    let text = m.input.to_string();
+    assert!(text.starts_with("look:\n> chapter 1 line"), "{text}");
+    assert!(text.ends_with("— Long Way, Ann, Part 1"), "{text}");
+    assert_eq!(m.engine.data.contacts[bob].messages.len(), sent);
+
+    // From a message back to the words, and no trace with Books off.
+    let mut msg = Msg::default();
+    (msg.text, msg.id) = (text, Some(77));
+    m.engine.data.contacts[bob].messages.push(msg);
+    m.engine.books_on = false;
+    assert!(!m.quote_here(sent));
+    m.engine.books_on = true;
+    assert!(m.quote_here(sent) && !m.quote_here(0));
+    let place = m.engine.books_here()[0].place;
+    m.picked = Some(sent);
+    assert!(draw(&app, (120, 40)).all().contains("B find in my books"));
+    char(&mut app, 'B');
+    for _ in 0..500 {
+        app.on_tick();
+        if !matches!(main(&mut app).popup, Some(Popup::FindQuote(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (spot, _) = reading(&mut app).pages.borrow().found().unwrap();
+    assert_eq!(spot.paragraph as usize, from);
+    draw(&app, BIG);
+    char(&mut app, 'u');
+    assert_eq!(place_of(&mut app), place, "back where the book was left");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 async fn relay() -> String {
     use termchat_relay::{Config, Limits, serve};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

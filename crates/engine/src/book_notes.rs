@@ -357,7 +357,7 @@ impl BookInfo {
         let quote: String = lines.map(|l| format!("> {}\n", escape(l))).collect();
         let source = [&self.title, &self.author, chapter].map(|s| escape(s.trim()));
         let source: Vec<_> = source.into_iter().filter(|s| !s.is_empty()).collect();
-        Ok(format!("{quote}— {}\n", source.join(", ")))
+        Ok(format!("{quote}— {}", source.join(", ")))
     }
 }
 

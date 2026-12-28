@@ -4,7 +4,9 @@
 use std::cell::Cell;
 
 use termchat_engine::books::Paragraph;
-use termchat_engine::engine::{AddingBook, BookId, BookInfo, Follow, Place};
+use termchat_engine::engine::{
+    AddingBook, BookId, BookInfo, Follow, Highlight, Place, QuoteSearch, add_to_draft, quoted,
+};
 use termchat_engine::pages::{Pages, Search, Spot};
 use termchat_engine::picture::reencode;
 
@@ -30,6 +32,8 @@ pub struct Reading {
     pub search: Search,
     /// ADR-103.
     pub follow: Follow,
+    /// The highlights listed, with the first words of each.
+    pub listed: Vec<(Highlight, String)>,
     wheel: Option<Instant>,
 }
 
@@ -40,12 +44,19 @@ pub enum Over {
     /// The number of a page to go to.
     Page(Input),
     Note(Note),
+    /// ADR-104: paragraphs of the chapter chosen, the first and the last.
+    Select(usize, usize),
+    /// A note being written for a highlight, from this row of the list.
+    Write(Input, Highlight, Option<usize>),
+    /// Text as a quote, and the chat it goes to.
+    Quote(String, Option<To>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Contents,
     Bookmarks,
+    Highlights,
     Search,
 }
 
@@ -75,8 +86,33 @@ impl Reading {
         match &mut self.over {
             Some(Over::List(List::Search, _)) => self.words.insert(text),
             Some(Over::Page(number)) => number.insert(text),
+            Some(Over::Write(note, ..)) => note.insert(text),
             _ => {}
         }
+    }
+
+    /// The paragraph beside `n` that has text.
+    fn text_beside(&self, n: usize, by: isize) -> Option<usize> {
+        let pages = self.pages.borrow();
+        let all = &pages.text.paragraphs;
+        let beside = |n: &usize| n.checked_add_signed(by);
+        std::iter::successors(beside(&n), beside)
+            .take_while(|n| *n < all.len())
+            .find(|n| all[*n].chars() > 0)
+    }
+
+    /// Turns to the page with paragraph `n`.
+    fn show(&mut self, n: usize) -> Result<(), String> {
+        let pages = self.pages.get_mut();
+        for _ in 0..pages.count().map_or(0, |(_, all)| all) {
+            let lines = pages.lines(0);
+            if lines.iter().any(|l| l.0 == n) {
+                break;
+            }
+            let on = lines.first().is_some_and(|l| l.0 < n);
+            pages.turn(if on { 1 } else { -1 })?;
+        }
+        Ok(())
     }
 
     /// The footnote number `at` of this page.
@@ -113,6 +149,44 @@ impl Main {
         self.engine.books_on
             && self.group_index().is_none()
             && self.engine.has_book(self.selected, m)
+    }
+
+    /// ADR-104: whether message `m` has a quote to look for in our books.
+    pub fn quote_here(&self, m: usize) -> bool {
+        let quote = |m: &data::Msg| m.file.is_none() && quoted(&m.text).is_some();
+        self.engine.books_on && self.messages().get(m).is_some_and(quote)
+    }
+
+    pub fn find_quote(&mut self, m: usize) {
+        let text = self.messages().get(m).map(|m| m.text.clone());
+        self.popup = Some(match self.engine.find_quote(&text.unwrap_or_default()) {
+            Ok(search) => Popup::FindQuote(search),
+            Err(e) => Popup::Notice(e),
+        });
+    }
+
+    /// The book with the words of the quote opens there.
+    pub fn quote_found(&mut self) {
+        let Some(Popup::FindQuote(search)) = &self.popup else {
+            return;
+        };
+        let search: &QuoteSearch = search;
+        let Some(done) = search.poll() else { return };
+        let open = |this: &mut Self| {
+            let none = "These words are in none of the books on this device.";
+            let (id, found) = done?.ok_or(none)?;
+            let mut popup = this.open_book(id)?;
+            if let Popup::Book(r) = &mut popup {
+                let spot = Spot {
+                    paragraph: found.place.paragraph,
+                    into: found.at,
+                };
+                // A jump: the way back is where the book was left.
+                (r.pages.get_mut()).jump(found.place.chapter, spot, found.len)?;
+            }
+            Ok::<_, String>(popup)
+        };
+        self.popup = Some(open(self).unwrap_or_else(Popup::Notice));
     }
 
     pub fn books_window(&mut self) -> Popup {
@@ -204,6 +278,7 @@ impl Main {
             looked: Input::default(),
             search: Search::default(),
             follow: Follow::new(place),
+            listed: Vec::new(),
             wheel: None,
         })))
     }
@@ -318,6 +393,27 @@ impl Main {
                     Ok(())
                 }
             },
+            Some(Over::Select(from, to)) => self.on_select_key(&mut r, from, to, k.code),
+            Some(Over::Write(note, mark, row)) => self.on_note_key(&mut r, note, mark, row, k),
+            Some(Over::Quote(text, to)) => match k.code {
+                KeyCode::Esc => Ok(()),
+                KeyCode::Enter if self.forward_rows().iter().any(|t| Some(*t) == to) => {
+                    self.popup = Some(Popup::Book(r));
+                    self.save_place();
+                    self.popup = None;
+                    self.put_quote(to, &text);
+                    return None;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    let to = step(&self.forward_rows(), to, k.code);
+                    r.over = Some(Over::Quote(text, to));
+                    Ok(())
+                }
+                _ => {
+                    r.over = Some(Over::Quote(text, to));
+                    Ok(())
+                }
+            },
             None if k.code == KeyCode::Esc => {
                 let books = self.engine.books_here();
                 let at = books.iter().position(|b| b.id == r.id).unwrap_or(0);
@@ -351,6 +447,21 @@ impl Main {
             }
             KeyCode::Char('t') => r.over = list(List::Contents, r.place().chapter as usize),
             KeyCode::Char('m') => r.over = list(List::Bookmarks, 0),
+            KeyCode::Char('h') => {
+                self.list_highlights(r);
+                r.over = list(List::Highlights, 0);
+            }
+            KeyCode::Char('v') => {
+                let first = r.pages.get_mut().lines(0).first().map(|l| l.0);
+                let text = |n: usize| r.pages.borrow().text.paragraphs[n].chars() > 0;
+                let first = first.and_then(|n| match text(n) {
+                    true => Some(n),
+                    false => r.text_beside(n, 1),
+                });
+                let first = first.ok_or("no text on this page")?;
+                r.show(first)?;
+                r.over = Some(Over::Select(first, first));
+            }
             KeyCode::Char('/') => r.over = list(List::Search, 0),
             KeyCode::Char('p') => r.over = Some(Over::Page(Input::default())),
             KeyCode::Char('u') => return self.move_book(r, Pages::go_back),
@@ -388,6 +499,109 @@ impl Main {
         Ok(())
     }
 
+    fn list_highlights(&self, r: &mut Reading) {
+        let all = self.book(&r.id).into_iter().flat_map(BookInfo::highlights);
+        let all: Vec<_> = all.cloned().collect();
+        let words = r.pages.get_mut().reader.excerpts(all.iter());
+        r.listed = all.into_iter().zip(words).collect();
+    }
+
+    /// The text of these paragraphs; marked already, with its colour and note.
+    fn chosen(&self, r: &Reading, from: usize, to: usize) -> Highlight {
+        let pages = r.pages.borrow();
+        let end = pages.text.paragraphs.get(to).map_or(0, Paragraph::chars);
+        let spot = |n: usize, into: usize| Spot {
+            paragraph: n as u32,
+            into: into as u32,
+        };
+        let new = Highlight::new(pages.chapter, spot(from, 0), spot(to, end), 0, "");
+        let mut all = self.book(&r.id).into_iter().flat_map(BookInfo::highlights);
+        let same = |h: &&Highlight| (h.chapter, h.from, h.to) == (new.chapter, new.from, new.to);
+        all.find(same).cloned().unwrap_or(new)
+    }
+
+    fn on_select_key(
+        &mut self,
+        r: &mut Reading,
+        from: usize,
+        to: usize,
+        code: KeyCode,
+    ) -> Result<(), String> {
+        let mut mark = self.chosen(r, from, to);
+        let (first, last) = (mark.from, mark.to);
+        let text = |r: &Reading| r.pages.borrow().text.text(first, last);
+        let (from, to) = match code {
+            KeyCode::Esc => return Ok(()),
+            KeyCode::Char(c @ '1'..='4') => {
+                let colour = c as u8 - b'1';
+                mark.colour = colour;
+                return self.engine.set_highlight(&r.id, mark);
+            }
+            KeyCode::Char('n') => {
+                r.over = Some(Over::Write(Input::from(mark.note.as_str()), mark, None));
+                return Ok(());
+            }
+            KeyCode::Char('c') => {
+                copy_to_clipboard(&text(r));
+                r.says = "copied (if your terminal supports OSC 52)".into();
+                return Ok(());
+            }
+            KeyCode::Char('q') => {
+                let book = self.book(&r.id).ok_or("this book is gone")?;
+                let quote = book.quote(&r.pages.borrow().text.title, &text(r))?;
+                r.over = Some(Over::Quote(quote, self.forward_rows().first().copied()));
+                return Ok(());
+            }
+            KeyCode::Up => r.text_beside(from, -1).map_or((from, from), |n| (n, n)),
+            KeyCode::Down => r.text_beside(to, 1).map_or((to, to), |n| (n, n)),
+            KeyCode::Right => (from, r.text_beside(to, 1).unwrap_or(to)),
+            KeyCode::Left if to > from => (from, r.text_beside(to, -1).unwrap_or(from)),
+            _ => (from, to),
+        };
+        r.show(to)?;
+        r.over = Some(Over::Select(from, to));
+        Ok(())
+    }
+
+    fn on_note_key(
+        &mut self,
+        r: &mut Reading,
+        mut note: Input,
+        mark: Highlight,
+        row: Option<usize>,
+        k: KeyEvent,
+    ) -> Result<(), String> {
+        if k.code != KeyCode::Esc {
+            let entered = note.on_key(k);
+            let mut new = mark.clone();
+            new.note = note.trim().into();
+            let done = match entered {
+                true => self.engine.set_highlight(&r.id, new),
+                false => Ok(()),
+            };
+            if !entered || done.is_err() {
+                r.over = Some(Over::Write(note, mark, row));
+                return done;
+            }
+            self.list_highlights(r);
+        }
+        r.over = row.map(|at| Over::List(List::Highlights, at));
+        Ok(())
+    }
+
+    /// Into the field of this chat, after what is being written there.
+    fn put_quote(&mut self, to: Option<To>, text: &str) {
+        let Some(row) = self.forward_rows().iter().position(|t| Some(*t) == to) else {
+            return;
+        };
+        self.stash_draft();
+        self.select(row);
+        self.load_draft();
+        let mut draft = self.input.to_string();
+        add_to_draft(&mut draft, text);
+        self.input = Input::from(draft.as_str());
+    }
+
     fn on_page_number_key(
         &mut self,
         r: &mut Reading,
@@ -423,6 +637,7 @@ impl Main {
         let rows = match list {
             List::Contents => r.pages.borrow().reader.chapter_titles().len(),
             List::Bookmarks => marks.len(),
+            List::Highlights => r.listed.len(),
             List::Search => found.len(),
         };
         let page = r.size.get().1.max(1);
@@ -447,6 +662,7 @@ impl Main {
                     List::Bookmarks => {
                         (marks.get(at)).map(|m| (m.place.chapter, m.place.into(), 0))
                     }
+                    List::Highlights => (r.listed.get(at)).map(|(h, _)| (h.chapter, h.from, 0)),
                     List::Search => found.get(at).map(|f| {
                         let paragraph = f.place.paragraph;
                         (
@@ -467,6 +683,24 @@ impl Main {
                 if let Some(place) = marks.get(at).map(|m| m.place) {
                     self.engine.switch_bookmark(&r.id, place, "")?;
                     to = to.min(rows.saturating_sub(2));
+                }
+            }
+            KeyCode::Char(c @ ('d' | 'n' | '1'..='4')) if list == List::Highlights => {
+                if let Some((mut h, _)) = r.listed.get(at).cloned() {
+                    match c {
+                        'd' => self.engine.remove_highlight(&r.id, &h)?,
+                        'n' => {
+                            r.over = Some(Over::Write(Input::from(h.note.as_str()), h, Some(at)));
+                            return Ok(());
+                        }
+                        c => {
+                            let colour = c as u8 - b'1';
+                            h.colour = colour;
+                            self.engine.set_highlight(&r.id, h)?;
+                        }
+                    }
+                    self.list_highlights(r);
+                    to = to.min(r.listed.len().saturating_sub(1));
                 }
             }
             _ if list == List::Search && to == at => {

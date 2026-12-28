@@ -443,7 +443,7 @@ internal fun ShareTo(m: Model) {
         onDismissRequest = cancel,
         containerColor = Tc.surface,
         shape = corner,
-        title = { Text("Share to…", style = Tc.name) },
+        title = { Text(if (share.book) "Quote to" else "Share to", style = Tc.name) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(what, style = Tc.small)
@@ -455,7 +455,7 @@ internal fun ShareTo(m: Model) {
                     Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         // Audit G8: encrypting up to 25 MiB is off the main thread.
                         m.slow({
-                            if (share.bytes != null) a.sendFile(c.index, c.fingerprint, share.name ?: "file", share.bytes) else a.setDraft(c.index, share.text ?: "")
+                            if (share.bytes != null) a.sendFile(c.index, c.fingerprint, share.name ?: "file", share.bytes) else a.addDraft(c.index, share.text ?: "")
                         }) { r ->
                             r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Chat(c.index)) }
                                 .onFailure { done(it.message ?: "$it", Screen.Chats) }
@@ -468,7 +468,7 @@ internal fun ShareTo(m: Model) {
                 groups.forEach { g ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         m.slow({
-                            if (share.bytes != null) a.sendGroupFile(g.index, g.id, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
+                            if (share.bytes != null) a.sendGroupFile(g.index, g.id, share.name ?: "file", share.bytes) else a.addGroupDraft(g.index, share.text ?: "")
                         }) { r ->
                             r.onSuccess {
                                 // Where it went, not the channel open last.

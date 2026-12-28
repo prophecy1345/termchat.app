@@ -11,9 +11,9 @@ use eframe::egui::{
     Sense, Vec2, WidgetInfo, vec2,
 };
 use termchat_engine::books::{Kind, Paragraph};
-use termchat_engine::engine::Found;
+use termchat_engine::engine::{Found, Highlight, part_of};
 use termchat_engine::icons::{self, Icon};
-use termchat_engine::pages::{self, Pages};
+use termchat_engine::pages::{self, Pages, Spot};
 use termchat_engine::picture::{MAX_PIXELS, Picture, decode, sides};
 
 use crate::sprites;
@@ -42,6 +42,19 @@ pub enum Touch {
     Turn(i32),
     Note(u32),
     Mark,
+    /// This text, dragged over.
+    Select(Spot, Spot),
+    Highlight(Highlight),
+    Unselect,
+}
+
+/// What is drawn over the text of a chapter.
+pub struct Marks<'a> {
+    /// The page has a bookmark.
+    pub ribbon: bool,
+    /// In this chapter, with their colours.
+    pub highlights: Vec<(&'a Highlight, Color32)>,
+    pub chosen: Option<(Spot, Spot)>,
 }
 
 enum Shown {
@@ -79,6 +92,10 @@ pub struct Page {
     /// By paragraph: those on this page and beside it.
     pictures: HashMap<usize, Shown>,
     wheel: Wheel,
+    /// Where the drag over the text began.
+    pub anchor: Option<Spot>,
+    /// The end of the selected text is in the lower half.
+    pub low: bool,
 }
 
 /// One notch of a wheel is a page; so is one move of two fingers, however
@@ -257,6 +274,42 @@ impl Page {
         }
     }
 
+    /// The character nearest to `at`, a position on the page.
+    fn spot(&self, ui: &egui::Ui, pages: &Pages, at: Pos2, size: f32) -> Option<Spot> {
+        let away = |p: &Piece| (p.y - at.y).max(at.y - (p.y + p.bottom - p.top)).max(0.0);
+        let text = |p: &Piece| matches!(pages.text.paragraphs[p.block], Paragraph::Text { .. });
+        let pieces = self.pieces(pages, 0).into_iter().filter(text);
+        let piece = pieces.min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let (block, p) = (
+            &self.blocks[piece.block],
+            &pages.text.paragraphs[piece.block],
+        );
+        let (width, _) = self.of.map(|(_, room, _)| (room.x, room.y))?;
+        let ink = Ink {
+            text: Color32::WHITE,
+            accent: Color32::WHITE,
+        };
+        // Not into the lines of the pages beside.
+        let y = (at.y - piece.y + piece.top).clamp(piece.top, (piece.bottom - 1.0).max(piece.top));
+        let cursor = galley(ui, p, width, size, ink).cursor_from_pos(vec2(at.x - block.left, y));
+        Some(Spot {
+            paragraph: piece.block as u32,
+            into: (cursor.index.0 as u32).min(p.chars() as u32),
+        })
+    }
+
+    /// All the text of this page.
+    fn all_text(pages: &Pages) -> Option<(Spot, Spot)> {
+        let lines = pages.lines(0);
+        let (&(first, from, _), &(last, _, until)) = (lines.first()?, lines.last()?);
+        let spot = |block: usize, into: u32| Spot {
+            paragraph: block as u32,
+            into,
+        };
+        let end = (pages.chars(last, until - 1).1).min(pages.text.paragraphs[last].chars() as u32);
+        Some((spot(first, pages.chars(first, from).0), spot(last, end)))
+    }
+
     /// What a screen reader says for this page.
     fn read_out(pages: &Pages) -> String {
         let mut out = String::new();
@@ -279,7 +332,7 @@ impl Page {
         pages: &mut Pages,
         ink: Ink,
         size: u8,
-        marked: bool,
+        marks: &Marks,
         keys: bool,
     ) -> Option<Touch> {
         let all = ui.available_rect_before_wrap();
@@ -290,20 +343,29 @@ impl Page {
         let points = f32::from(size);
         let mut touch = None;
 
-        let page = ui.interact(all, ui.scope_id().with("page"), Sense::click());
+        let page = ui.interact(all, ui.scope_id().with("page"), Sense::click_and_drag());
         page.widget_info(|| WidgetInfo::labeled(Role::Label, true, Self::read_out(pages)));
-        if page.clicked()
-            && let Some(at) = page.interact_pointer_pos()
-        {
-            let part = (at.x - all.left()) / all.width();
-            match part {
-                ..0.3 => touch = Some(Touch::Turn(-1)),
-                0.7.. => touch = Some(Touch::Turn(1)),
-                _ => {}
-            }
-        }
+        let clicked = page.interact_pointer_pos().filter(|_| page.clicked());
+        let mut pressed = None;
 
         let origin = Pos2::new(all.center().x - width / 2.0, all.top() + TOP);
+        let spot = |this: &Self, ui: &egui::Ui, at: Pos2| {
+            this.spot(ui, pages, at - origin.to_vec2(), points)
+        };
+        if page.drag_started_by(egui::PointerButton::Primary) {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.anchor = from.and_then(|at| spot(self, ui, at));
+        } else if !page.dragged() {
+            self.anchor = None;
+        }
+        if let (Some(anchor), Some(at)) = (self.anchor, page.interact_pointer_pos())
+            && let Some(to) = spot(self, ui, at)
+        {
+            let chosen = (anchor.min(to), anchor.max(to));
+            if anchor != to && marks.chosen != Some(chosen) {
+                touch = Some(Touch::Select(chosen.0, chosen.1));
+            }
+        }
         for piece in self.pieces(pages, 0) {
             let block = &self.blocks[piece.block];
             let p = &pages.text.paragraphs[piece.block];
@@ -329,6 +391,37 @@ impl Page {
             // Italics may lean out of the sides.
             let clip = Rect::from_x_y_ranges(all.x_range(), lines.y_range());
             let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+            let len = p.chars() as u32;
+            let behind = |from: Spot, to: Spot, colour: Color32| {
+                let part = part_of(piece.block as u32, len, from, to);
+                let rects = part.map_or(Vec::new(), |(a, b)| stretch(&galley, a, b - a));
+                let rects = rects.into_iter().map(|(r, _)| r.translate(at.to_vec2()));
+                let rects: Vec<_> = rects.filter(|r| r.intersects(clip)).collect();
+                for rect in &rects {
+                    painter.rect_filled(*rect, 0, colour);
+                }
+                rects
+            };
+            for (h, colour) in &marks.highlights {
+                let rects = behind(h.from, h.to, *colour);
+                if clicked.is_some_and(|at| rects.iter().any(|r| r.contains(at))) {
+                    pressed = Some(*h);
+                }
+                // A note is told by a small square at the end of its text.
+                if !h.note.is_empty()
+                    && h.to.paragraph as usize == piece.block
+                    && let Some(rect) = rects.last()
+                {
+                    let square =
+                        Rect::from_min_size(rect.right_bottom() - vec2(0.0, 5.0), Vec2::splat(5.0));
+                    painter.rect_filled(square, 0, ink.accent);
+                }
+            }
+            if let Some((from, to)) = marks.chosen
+                && let Some(last) = behind(from, to, ink.accent.gamma_multiply(0.3)).last()
+            {
+                self.low = last.bottom() > all.center().y;
+            }
             if let Some((spot, len)) = pages.found()
                 && spot.paragraph as usize == piece.block
             {
@@ -360,22 +453,33 @@ impl Page {
             }
         }
 
+        if let Some(at) = clicked {
+            let part = (at.x - all.left()) / all.width();
+            touch = match (marks.chosen, pressed) {
+                (Some(_), _) => Some(Touch::Unselect),
+                (None, Some(h)) => Some(Touch::Highlight(h.clone())),
+                _ if part < 0.3 => Some(Touch::Turn(-1)),
+                _ if part > 0.7 => Some(Touch::Turn(1)),
+                _ => None,
+            };
+        }
+
         // Last, so it wins over the side and over a footnote.
         let corner = Rect::from_min_size(all.right_top() - vec2(CORNER, 0.0), Vec2::splat(CORNER));
         let ribbon = ui.interact(corner, ui.scope_id().with("ribbon"), Sense::click());
-        let name = if marked {
+        let name = if marks.ribbon {
             "Remove bookmark"
         } else {
             "Add bookmark"
         };
         ribbon.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-        let icon = if marked {
+        let icon = if marks.ribbon {
             Icon::Bookmark
         } else {
             Icon::BookmarkOpen
         };
         let side = f32::from(icons::SIDE) * 1.5;
-        let faint = if marked || ribbon.hovered() || ribbon.has_focus() {
+        let faint = if marks.ribbon || ribbon.hovered() || ribbon.has_focus() {
             ink.accent
         } else {
             ink.text.gamma_multiply(0.5)
@@ -389,6 +493,15 @@ impl Page {
 
         if keys && touch.is_none() {
             touch = self.keys(ui, page.id, all).map(Touch::Turn);
+            let (select, leave) = ui.input(|i| {
+                let select = i.modifiers.command && i.key_pressed(egui::Key::A);
+                (select, i.key_pressed(egui::Key::Escape))
+            });
+            if select && let Some((from, to)) = Self::all_text(pages) {
+                touch = Some(Touch::Select(from, to));
+            } else if leave && marks.chosen.is_some() {
+                touch = Some(Touch::Unselect);
+            }
         }
         touch
     }

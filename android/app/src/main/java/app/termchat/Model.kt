@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.termchat.engine.BookView
 import app.termchat.engine.BookmarkView
+import app.termchat.engine.HighlightView
 import app.termchat.engine.CallState
 import app.termchat.engine.PictureDecoder
 import app.termchat.engine.Account
@@ -32,7 +33,7 @@ import kotlin.concurrent.thread
 val LOCK_CHOICES = listOf(1, 5, 15, 30)
 
 /** What another app shared: text, or one file read into memory (at most 25 MiB). */
-class Share(val text: String?, val name: String?, val bytes: ByteArray?, val place: Boolean = false)
+class Share(val text: String?, val name: String?, val bytes: ByteArray?, val place: Boolean = false, val book: Boolean = false)
 
 /** ADR-071: a resolved jump target. `row` is a validated hint; the key is stable. */
 data class JumpTarget(val key: MessageKey, val row: UInt? = null)
@@ -245,8 +246,10 @@ class Model(private val context: Context) : Listener {
         changed()
     }
 
-    fun openBook(id: String) {
+    /** [at]: a place in chapter [chapter] to go to at once; the way back is where the book was left. */
+    fun openBook(id: String, chapter: UInt = 0u, at: Spot? = null) {
         val a = account ?: return
+        val from = screen
         closeBook()
         slow({
             val open = a.openBook(id)
@@ -255,8 +258,8 @@ class Model(private val context: Context) : Listener {
             Reading(book, open, open.chapters(), open.pages(), Page(book.chapter, open.chapter(book.chapter), Spot(book.paragraph.toInt())))
         }) { r ->
             // Locked, or gone elsewhere meanwhile.
-            if (account !== a || screen != Screen.Books) r.getOrNull()?.open?.destroy()
-            else r.onSuccess { reading = it; screen = Screen.Book }.onFailure { notice = it.message ?: "$it" }
+            if (account !== a || screen != from) r.getOrNull()?.open?.destroy()
+            else r.onSuccess { reading = it; screen = Screen.Book; if (at != null) jump(it, chapter, at) }.onFailure { notice = it.message ?: "$it" }
         }
     }
 
@@ -309,6 +312,29 @@ class Model(private val context: Context) : Listener {
             if (reading !== r || r.asked != asked) return@slow
             page.onSuccess { r.page = it; savePlace() }.onFailure { notice = it.message ?: "$it" }
         }
+    }
+
+    /** ADR-104: marks the selected text; one with other ends takes the place of [Selection.old]. */
+    fun highlight(r: Reading, s: Selection, colour: UByte, note: String) {
+        val new = HighlightView(r.page.chapter, s.from.place(), s.to.place(), colour, note)
+        bookDo { a ->
+            a.setHighlight(r.open, new)
+            s.old?.takeIf { it.from != new.from || it.to != new.to }?.let { a.removeHighlight(r.open, it) }
+            r.selected = null
+        }
+    }
+
+    fun quote(r: Reading, s: Selection) = bookDo { a ->
+        share = Share(a.quoteBook(r.open, r.page.chapter, s.from.place(), s.to.place()), null, null, book = true)
+        r.selected = null
+    }
+
+    /** A quote is being looked for in our books: [QuoteSearch] shows it. */
+    var quoting by mutableStateOf(false)
+
+    fun findQuote(text: String) {
+        val a = account ?: return
+        runCatching { a.findQuote(text) }.onSuccess { quoting = true }.onFailure { notice = it.message ?: "$it" }
     }
 
     fun bookmarks(r: Reading): List<BookmarkView> =
@@ -737,6 +763,9 @@ class Model(private val context: Context) : Listener {
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
         bookAgain = null
+        quoting = false
+        // Text of a book; what another app shared waits for the unlock.
+        if (share?.book == true) share = null
         closeBook()
         nearbyEnd()
         callEnd()
@@ -794,6 +823,7 @@ class Model(private val context: Context) : Listener {
         // A pending share or one still importing must not outlive the account
         // (audit 2026-12-07, finding 8).
         share = null
+        quoting = false
         shareSeq++
         leaving = false
         wipeAnyway = null

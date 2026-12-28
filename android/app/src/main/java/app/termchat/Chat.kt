@@ -426,6 +426,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                         "edit" -> { compose = Compose(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setDraft(index, "") }
                         "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
+                        "find-quote" -> m.findQuote(msg.text)
                         "forward" -> forwarding = key
                         "ask-pack" -> a.missingEmojiPack(msg.text)?.split('/')?.let { (p, n) ->
                             runCatching { a.askEmojiPack(index, p, n) }
@@ -470,7 +471,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 }
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
                 val marked = jumping || picked.orEmpty().any { sameMessageKey(it, key) }
-                Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u, { a.voiceHeard(index, c.fingerprint, id) }) { a.playVoice(index, c.fingerprint, id) } } }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, task = if (c.notes) ({ n -> runCatching { a.switchTask(index, key, n.toUInt(), msg.text) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, quoted = { a.hasQuote(msg.text) }, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, voice = { msg.fileId?.let { id -> VoiceControls(m, id, msg.voicePackets ?: 0u, { a.voiceHeard(index, c.fingerprint, id) }) { a.playVoice(index, c.fingerprint, id) } } }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, task = if (c.notes) ({ n -> runCatching { a.switchTask(index, key, n.toUInt(), msg.text) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id.toLong()
@@ -906,7 +907,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, task: ((Int) -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, voice: (@Composable () -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, showOnce: (() -> Unit)? = null, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, task: ((Int) -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, voice: (@Composable () -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, quoted: () -> Boolean = { false }, showOnce: (() -> Unit)? = null, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -997,6 +998,8 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     if (pinned) item("Unpin", "unpin") else item("Pin", "pin")
                 }
                 if (msg.fileName == null) item("Copy", "copy")
+                // ADR-104: only with Books on.
+                if (msg.fileName == null && remember(msg.text) { quoted() }) item("Find in my books", "find-quote")
                 msg.saveBlocks.forEach { block ->
                     DropdownMenuItem({ Text(block.label, style = Tc.mono) }, {
                         menu = false

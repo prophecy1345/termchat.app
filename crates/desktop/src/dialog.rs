@@ -53,6 +53,10 @@ pub enum Dialog {
         old: termchat_engine::engine::BookId,
         new: termchat_engine::engine::BookId,
     },
+    /// ADR-104: text of a book as a quote: for which chat?
+    Quote(String),
+    /// ADR-104: looking for the words quoted in a message in our books.
+    FindQuote(termchat_engine::engine::QuoteSearch),
     RemoveBook {
         id: termchat_engine::engine::BookId,
         /// ADR-103: from all our devices.
@@ -4127,6 +4131,51 @@ impl Chat {
                     return false;
                 }
                 stay
+            }
+            Dialog::Quote(text) => {
+                ui.heading("Quote to");
+                ui.label("It goes into the message field; you send it.");
+                let mut to = None;
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for c in &self.engine.data.contacts[..self.engine.data.people()] {
+                            if ui.button(self.engine.name(c)).raised().clicked() {
+                                to = Some(Ok(c.key));
+                            }
+                        }
+                        for (g, group) in self.engine.data.groups.iter().enumerate() {
+                            let label = format!("# {}", termchat_engine::clean(group.name()));
+                            if ui.button(label).raised().clicked() {
+                                to = Some(Err(g));
+                            }
+                        }
+                    });
+                ui.add_space(10.0);
+                let stay = !actions(ui, |ui| ui.button("Cancel").raised().clicked());
+                match to {
+                    None => return stay,
+                    Some(Ok(key)) => self.select(key),
+                    Some(Err(g)) => self.select_group(g),
+                }
+                termchat_engine::engine::add_to_draft(&mut self.input, text);
+                false
+            }
+            Dialog::FindQuote(search) => {
+                ui.heading("Looking in your books…");
+                ui.label("Only on this device. The sender is not told.");
+                let stay = !actions(ui, |ui| ui.button("Stop").raised().clicked());
+                let say = match search.poll() {
+                    None => return stay,
+                    Some(Ok(Some((id, found)))) => match self.open_found(id, &found) {
+                        Ok(()) => return false,
+                        Err(e) => e,
+                    },
+                    Some(Ok(None)) => "These words are in none of the books on this device.".into(),
+                    Some(Err(e)) => e,
+                };
+                self.dialog = Some(Dialog::Notice(say));
+                false
             }
             Dialog::RemoveBook {
                 id,

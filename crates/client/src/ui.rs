@@ -115,6 +115,10 @@ p           go to a page by its number
 u           back to where you jumped from
 f           footnotes of the page, one after another
 b           bookmark the page, or take it off; m lists them
+v           select paragraphs: ↑ / ↓ choose, → / ← more or less;
+            1-4 highlight, n note, c copy, q quote into a chat
+h           highlights: n note, 1-4 colour, d remove
+B           on a picked message with a quote: find it in your books
 c           colours: theme, paper, sepia, night
 s           in the list: sync with your linked devices
 g           go to where you read on another device";
@@ -615,6 +619,23 @@ fn command_rows(t: &Palette) -> Vec<Line<'static>> {
 fn at_row<T: PartialEq>(rows: &[T], at: &Option<T>) -> usize {
     let row = |at| rows.iter().position(|r| r == at);
     at.as_ref().and_then(row).unwrap_or(usize::MAX)
+}
+
+/// The names of `Main::forward_rows`.
+fn chat_labels(m: &Main) -> Vec<(char, String)> {
+    let people = m.engine.data.people();
+    let mut rows: Vec<(char, String)> = (0..people)
+        .map(|i| {
+            let c = &m.engine.data.contacts[i];
+            let mut label = name(m, c);
+            if c.ai {
+                label.push_str(" — sent to the model provider");
+            }
+            ('·', label)
+        })
+        .collect();
+    rows.extend(m.engine.data.groups.iter().map(|g| ('#', clean(g.name()))));
+    rows
 }
 
 /// Menu rows "k  label", the highlighted one on the selection colour.
@@ -1675,6 +1696,8 @@ fn chat_pane(
         // ADR-102: only where B does something.
         let hint = if m.book_here(at) {
             format!(" B add to Books ·{hint}")
+        } else if m.quote_here(at) {
+            format!(" B find in my books ·{hint}")
         } else {
             hint
         };
@@ -3457,20 +3480,8 @@ fn popup_pane(
             window(f, t, h, "send file to AI", lines, &buttons, 64, false);
         }
         Popup::Forward { to, confirm_ai, .. } => {
-            let people = m.engine.data.people();
-            let mut rows: Vec<(char, String)> = (0..people)
-                .map(|i| {
-                    let c = &m.engine.data.contacts[i];
-                    let mut label = name(m, c);
-                    if c.ai {
-                        label.push_str(" — sent to the model provider");
-                    }
-                    ('·', label)
-                })
-                .collect();
-            rows.extend(m.engine.data.groups.iter().map(|g| ('#', clean(g.name()))));
             let at = at_row(&m.forward_rows(), to);
-            let mut lines = menu_rows(t, &rows, at, 52);
+            let mut lines = menu_rows(t, &chat_labels(m), at, 52);
             if *confirm_ai {
                 let where_to = m
                     .engine
@@ -4143,6 +4154,20 @@ no keys, no names. They get blocked in your groups either way.
         }
         Popup::Books(at) => books::list(f, t, h, m, *at),
         Popup::Book(r) => books::read(f, t, h, m, r),
+        Popup::FindQuote(_) => {
+            let lines = vec![Line::from("Only on this device. The sender is not told.")];
+            let buttons = [("esc stop", true, key(KeyCode::Esc))];
+            window(
+                f,
+                t,
+                h,
+                "looking in your books…",
+                lines,
+                &buttons,
+                56,
+                false,
+            );
+        }
         Popup::ReplaceBook(title, ..) => books::replace(f, t, h, m, title),
         Popup::RemoveBook(id, title, everywhere) => {
             books::remove(f, t, h, m, (id, title, *everywhere));

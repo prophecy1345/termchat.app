@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use termchat_engine::books::{Chapter, Kind, Paragraph};
 use termchat_engine::engine::{
-    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, Place,
+    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, HIGHLIGHT_NAMES,
+    Highlight, Place, quoted,
 };
 use termchat_engine::{Engine, pages, picture};
 use zeroize::Zeroizing;
@@ -63,6 +64,7 @@ pub struct BookLook {
     pub back: Option<u32>,
     pub text: Option<u32>,
     pub accent: Option<u32>,
+    pub highlights: Vec<HighlightColour>,
 }
 
 #[derive(uniffi::Record)]
@@ -136,6 +138,63 @@ pub fn cut_pages(blocks: Vec<PageBlock>, height: f32) -> Vec<PageStart> {
     (pages::cut(&blocks, height).into_iter())
         .map(|(block, line)| PageStart { block, line })
         .collect()
+}
+
+/// ADR-104: marked text of a chapter, characters `from..to`.
+#[derive(uniffi::Record)]
+pub struct HighlightView {
+    pub chapter: u32,
+    pub from: TextPlace,
+    pub to: TextPlace,
+    /// Of `BookLook.highlights`.
+    pub colour: u8,
+    /// Empty: none.
+    pub note: String,
+}
+
+/// A character of a paragraph.
+#[derive(uniffi::Record)]
+pub struct TextPlace {
+    pub paragraph: u32,
+    pub into: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct HighlightColour {
+    pub name: String,
+    pub back: u32,
+}
+
+/// Where the words of a quote are; `None`: in no book here.
+#[derive(uniffi::Record)]
+pub struct QuoteAnswer {
+    pub book: Option<String>,
+    pub place: CharPlace,
+    pub len: u32,
+}
+
+impl From<HighlightView> for Highlight {
+    fn from(h: HighlightView) -> Self {
+        Self::new(h.chapter, h.from.into(), h.to.into(), h.colour, &h.note)
+    }
+}
+
+impl From<TextPlace> for pages::Spot {
+    fn from(p: TextPlace) -> Self {
+        Self {
+            paragraph: p.paragraph,
+            into: p.into,
+        }
+    }
+}
+
+impl From<pages::Spot> for TextPlace {
+    fn from(s: pages::Spot) -> Self {
+        Self {
+            paragraph: s.paragraph,
+            into: s.into,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -273,6 +332,17 @@ impl OpenBook {
         let bytes = self.read(|r| r.picture(n)).ok()??;
         let (width, height) = picture::sides(&bytes)?;
         Some(Sides { width, height })
+    }
+
+    /// The text of chapter `n` from one character up to another.
+    pub fn text(&self, n: u32, from: TextPlace, to: TextPlace) -> Result<String> {
+        Ok(self.at(n)?.text(from.into(), to.into()))
+    }
+
+    /// The first words of each highlight.
+    pub fn excerpts(&self, all: Vec<HighlightView>) -> Vec<String> {
+        let all: Vec<Highlight> = all.into_iter().map(Into::into).collect();
+        self.read(|r| r.excerpts(all.iter()))
     }
 
     pub fn stop_search(&self) {
@@ -553,7 +623,93 @@ impl Account {
         Ok(())
     }
 
-    pub fn book_look(&self) -> BookLook {
+    pub fn highlights(&self, book: Arc<OpenBook>) -> Vec<HighlightView> {
+        let e = self.lock();
+        let info = e.books_here().iter().find(|b| b.id == book.id);
+        let all = info.into_iter().flat_map(BookInfo::highlights);
+        all.map(|h| HighlightView {
+            chapter: h.chapter,
+            from: h.from.into(),
+            to: h.to.into(),
+            colour: h.colour,
+            note: h.note.clone(),
+        })
+        .collect()
+    }
+
+    pub fn set_highlight(&self, book: Arc<OpenBook>, highlight: HighlightView) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().set_highlight(&book.id, highlight.into())?)
+    }
+
+    pub fn remove_highlight(&self, book: Arc<OpenBook>, highlight: HighlightView) -> Result<()> {
+        let _rt = runtime().enter();
+        let gone = highlight.into();
+        Ok(self.lock().remove_highlight(&book.id, &gone)?)
+    }
+
+    /// Text of the open book as a quote for the message field.
+    pub fn quote_book(
+        &self,
+        book: Arc<OpenBook>,
+        chapter: u32,
+        from: TextPlace,
+        to: TextPlace,
+    ) -> Result<String> {
+        let c = book.at(chapter)?;
+        let e = self.lock();
+        let info = e.books_here().iter().find(|b| b.id == book.id);
+        let info = info.ok_or_else(|| String::from("this book is gone"))?;
+        Ok(info.quote(&c.title, &c.text(from.into(), to.into()))?)
+    }
+
+    /// Whether to offer to look for this message's quote in our books.
+    pub fn has_quote(&self, text: String) -> bool {
+        self.lock().books_on && quoted(&text).is_some()
+    }
+
+    /// Looks for it, off this thread; `quote_answer` says how it went.
+    pub fn find_quote(&self, text: String) -> Result<()> {
+        let search = self.lock().find_quote(&text)?;
+        *self.quoting.lock().unwrap_or_else(PoisonError::into_inner) = Some(search);
+        Ok(())
+    }
+
+    /// `None`: still looking.
+    pub fn quote_answer(&self) -> Result<Option<QuoteAnswer>> {
+        let quoting = self.quoting.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(done) = quoting.as_ref().and_then(|q| q.poll()) else {
+            return Ok(None);
+        };
+        let found = done?;
+        Ok(Some(match found {
+            Some((id, f)) => QuoteAnswer {
+                book: Some(hex(&id)),
+                place: CharPlace {
+                    chapter: f.place.chapter,
+                    paragraph: f.place.paragraph,
+                    into: f.at,
+                },
+                len: f.len,
+            },
+            None => QuoteAnswer {
+                book: None,
+                place: CharPlace {
+                    chapter: 0,
+                    paragraph: 0,
+                    into: 0,
+                },
+                len: 0,
+            },
+        }))
+    }
+
+    pub fn stop_quote(&self) {
+        *self.quoting.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// `dark`: the app's theme is.
+    pub fn book_look(&self, dark: bool) -> BookLook {
         let e = self.lock();
         let colours = e.book_colours();
         BookLook {
@@ -562,6 +718,13 @@ impl Account {
             back: colours.pair().map(|(back, _)| back),
             text: colours.pair().map(|(_, text)| text),
             accent: colours.accent(),
+            highlights: (0..)
+                .zip(HIGHLIGHT_NAMES)
+                .map(|(n, name)| HighlightColour {
+                    name: name.into(),
+                    back: colours.highlight(n, dark),
+                })
+                .collect(),
         }
     }
 

@@ -259,7 +259,7 @@ async fn a_quote_is_plain_words_and_leads_back_to_its_place() {
     assert_eq!(passage, format!("fore\n{PASSAGE}"));
     let book = |e: &Engine, id| e.books_here().iter().find(|b| b.id == id).unwrap().clone();
     let quote = book(&e, other).quote("Two", &passage).unwrap();
-    assert!(quote.ends_with("\n— Other\\_one, Leo, Two\n"), "{quote}");
+    assert!(quote.ends_with("\n— Other\\_one, Leo, Two"), "{quote}");
     // It is shown as it stands in the book, with no Markdown of its own.
     let blocks = crate::markdown::parse(&quote).unwrap();
     let plain = |b: &Block| match b {
@@ -307,4 +307,15 @@ fn a_part_of_a_paragraph_is_cut_to_it() {
     assert_eq!(part(3, 9), Some((0, 9)));
     assert_eq!(part(4, 9), Some((0, 3)));
     assert_eq!(part(5, 9), None);
+}
+
+#[test]
+fn a_quote_does_not_wipe_what_is_being_written() {
+    let mut draft = String::new();
+    add_to_draft(&mut draft, "> one\n");
+    add_to_draft(&mut draft, "> two\n");
+    assert_eq!(draft, "> one\n> two\n");
+    let mut draft = String::from("look:");
+    add_to_draft(&mut draft, "> one\n");
+    assert_eq!(draft, "look:\n> one\n");
 }

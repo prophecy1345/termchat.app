@@ -1,7 +1,7 @@
 //! ADR-102: the windows of the Books section.
 
 use termchat_engine::books::{Kind, Paragraph};
-use termchat_engine::engine::{BookColours, BookId, Found};
+use termchat_engine::engine::{BookColours, BookId, BookInfo, Found, Highlight, part_of};
 use termchat_engine::pages::{Block, Pages};
 
 use ratatui::widgets;
@@ -198,8 +198,11 @@ fn wrap(text: &str, width: usize) -> Vec<u32> {
     starts
 }
 
-/// Characters `from..until` of a paragraph, with those of `lit` pointed out.
-fn row(p: &Paragraph, (from, until): (u32, u32), lit: (u32, u32), accent: Color) -> Line<'static> {
+/// Characters of a paragraph drawn in a style of their own.
+type Lit = ((u32, u32), Style);
+
+/// Characters `from..until` of a paragraph, with those of `lit` on top.
+fn row(p: &Paragraph, (from, until): (u32, u32), lit: &[Lit], accent: Color) -> Line<'static> {
     let Paragraph::Text { kind, spans } = p else {
         return Line::from("[picture]");
     };
@@ -209,12 +212,13 @@ fn row(p: &Paragraph, (from, until): (u32, u32), lit: (u32, u32), accent: Color)
         Kind::Text | Kind::Verse => Style::new(),
     };
     let mut line = vec![Span::raw(" ".repeat(indent(p)))];
-    let [start, end] = [lit.0, lit.1].map(|n| n.clamp(from, until));
-    for (from, until, lit) in [
-        (from, start, false),
-        (start, end, true),
-        (end, until, false),
-    ] {
+    let ends = lit.iter().flat_map(|((a, b), _)| [*a, *b]);
+    let mut cuts: Vec<_> = ends.map(|n| n.clamp(from, until)).collect();
+    cuts.extend([from, until]);
+    cuts.sort_unstable();
+    for (from, until) in cuts.windows(2).map(|c| (c[0], c[1])) {
+        let on = lit.iter().filter(|((a, b), _)| *a <= from && until <= *b);
+        let on = on.fold(Style::new(), |all, (_, style)| all.patch(*style));
         let mut at = 0;
         for s in spans {
             let first = at;
@@ -233,9 +237,7 @@ fn row(p: &Paragraph, (from, until): (u32, u32), lit: (u32, u32), accent: Color)
             if s.note.is_some() {
                 style = style.fg(accent).add_modifier(Modifier::UNDERLINED);
             }
-            if lit {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
+            style = style.patch(on);
             let text = s.text.chars().skip((a - first) as usize);
             let text: String = text.take((b - a) as usize).collect();
             line.push(Span::styled(text, style));
@@ -332,12 +334,29 @@ pub(super) fn read(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, r: &Readi
             let buttons = [go("↵ go"), esc("esc cancel")];
             window(f, t, h, "go to page", lines, &buttons, 50, false);
         }
+        Some(Over::Select(..)) => page(f, t, h, (m, r), accent),
+        Some(Over::Write(note, ..)) => {
+            page(f, t, &mut Hits::default(), (m, r), accent);
+            let w = usize::from(f.area().width.min(60).saturating_sub(4));
+            let lines = vec![field(t, note, Some(note.cursor_chars()), w)];
+            let buttons = [go("↵ save"), esc("esc cancel")];
+            window(f, t, h, "note", lines, &buttons, 60, false);
+        }
+        Some(Over::Quote(_, to)) => {
+            page(f, t, &mut Hits::default(), (m, r), accent);
+            let at = at_row(&m.forward_rows(), to);
+            let mut lines = menu_rows(t, &chat_labels(m), at, 52);
+            lines.push(Line::default());
+            lines.push(Line::from("It goes into the message field; you send it."));
+            let buttons = [go("↵ quote"), esc("esc cancel")];
+            window(f, t, h, "quote to", lines, &buttons, 56, false);
+        }
         Some(Over::Note(note)) => {
             page(f, t, &mut Hits::default(), (m, r), accent);
             let mut lines = Vec::new();
             for p in &note.text {
                 // Marks inside a note open nothing.
-                lines.push(row(p, (0, u32::MAX), (0, 0), t.text));
+                lines.push(row(p, (0, u32::MAX), &[], t.text));
                 lines.extend(p.spaced().then(Line::default));
             }
             if lines.last().is_some_and(|l| l.width() == 0) {
@@ -397,7 +416,36 @@ fn frame(
     }
 }
 
+/// Whether text of `t` stands on a dark ground.
+fn dark(t: &Palette) -> bool {
+    match t.panel_bg {
+        Color::Rgb(r, g, b) => u32::from(r) + u32::from(g) + u32::from(b) < 3 * 128,
+        _ => true,
+    }
+}
+
+/// What to do with the chosen paragraphs, the most needed first.
+fn select_buttons() -> Vec<Button<'static>> {
+    let press = |label, c| (label, false, key(KeyCode::Char(c)));
+    let mut buttons = vec![
+        ("esc cancel", false, key(KeyCode::Esc)),
+        ("↓ next", false, key(KeyCode::Down)),
+        ("→ more", false, key(KeyCode::Right)),
+        press("1 highlight", '1'),
+        press("n note", 'n'),
+        press("c copy", 'c'),
+        press("q quote", 'q'),
+    ];
+    let more = ["2 green", "3 blue", "4 pink"];
+    buttons.extend(more.into_iter().zip('2'..).map(|(l, c)| press(l, c)));
+    buttons
+}
+
 fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), accent: Color) {
+    let chosen = match r.over {
+        Some(Over::Select(from, to)) => Some((from, to)),
+        _ => None,
+    };
     let button = |label, c| (label, false, key(KeyCode::Char(c)));
     let mut buttons = vec![("esc close", false, key(KeyCode::Esc))];
     let back = r.pages.borrow().back_name();
@@ -411,6 +459,8 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
     buttons.extend([
         button("t contents", 't'),
         button("m bookmarks", 'm'),
+        button("v select", 'v'),
+        button("h highlights", 'h'),
         button("/ search", '/'),
         button("p page", 'p'),
         button("c colours", 'c'),
@@ -422,6 +472,7 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
             key(KeyCode::Char('g')),
         )
     });
+    let buttons = chosen.map_or(buttons, |_| select_buttons());
     let body = frame(f, t, h, &r.title, away.as_slice(), buttons);
     let area = h.window.unwrap_or(body);
     if body.is_empty() {
@@ -431,24 +482,46 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
 
     let pages = r.pages.borrow();
     let notes = pages.notes();
+    let colours = m.engine.book_colours();
+    let all = m.book(&r.id).into_iter().flat_map(BookInfo::highlights);
+    let highlights: Vec<&Highlight> = all.filter(|h| h.chapter == pages.chapter).collect();
     let mut lines = Vec::new();
     for (block, from, until) in pages.lines(0) {
         let Some(p) = pages.text.paragraphs.get(block) else {
             continue;
         };
-        let lit = match pages.found() {
-            Some((spot, len)) if spot.paragraph as usize == block => (spot.into, spot.into + len),
-            _ => (0, 0),
-        };
+        let reversed = Style::new().add_modifier(Modifier::REVERSED);
+        let len = p.chars() as u32;
+        let mut lit: Vec<Lit> = (highlights.iter())
+            .filter_map(|h| {
+                let part = part_of(block as u32, len, h.from, h.to)?;
+                let colour = colours.highlight(h.colour, dark(t));
+                let style = Style::new().bg(rgb(colour));
+                // A note is told by a line under its text.
+                Some(match h.note.is_empty() {
+                    true => (part, style),
+                    false => (part, style.add_modifier(Modifier::UNDERLINED)),
+                })
+            })
+            .collect();
+        if let Some((spot, len)) = pages.found()
+            && spot.paragraph as usize == block
+        {
+            lit.push(((spot.into, spot.into + len), reversed));
+        }
+        if chosen.is_some_and(|(from, to)| (from..=to).contains(&block)) {
+            lit.push(((0, len), reversed));
+        }
         for n in from..until {
             let chars = pages.chars(block, n);
             let y = body.y.saturating_add(lines.len() as u16);
-            for (at, x, w) in marks(p, chars, &notes) {
+            let marks = chosen.map_or_else(|| marks(p, chars, &notes), |_| Vec::new());
+            for (at, x, w) in marks {
                 let digit = char::from(b'1' + at);
                 let spot = Rect::new(body.x + x, y, w, 1).intersection(body);
                 h.keys.push((spot, key(KeyCode::Char(digit))));
             }
-            lines.push(row(p, chars, lit, accent));
+            lines.push(row(p, chars, &lit, accent));
         }
         lines.extend(p.spaced().then(Line::default));
     }
@@ -467,6 +540,9 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
             let at = Rect::new(area.right() - 2, area.y + y as u16, 2, 1);
             f.render_widget(Line::styled(part, style.fg(accent)), at);
         }
+    }
+    if chosen.is_some() {
+        return;
     }
     h.keys
         .push((corner.intersection(area), key(KeyCode::Char('b'))));
@@ -498,7 +574,7 @@ fn marks(p: &Paragraph, (from, until): (u32, u32), notes: &[u32]) -> Vec<(u8, u1
         at += s.text.chars().count() as u32;
         let known = s.note.and_then(|n| notes.iter().position(|m| *m == n));
         if let Some(n) = known.filter(|n| *n < 9 && (from..until).contains(&first)) {
-            let before = row(p, (from, first), (0, 0), Color::Reset).width();
+            let before = row(p, (from, first), &[], Color::Reset).width();
             marks.push((n as u8, before as u16, Span::raw(&s.text).width() as u16));
         }
     }
@@ -521,6 +597,11 @@ fn list_over(
     ];
     if list == List::Bookmarks {
         buttons.push(("d remove", false, key(KeyCode::Char('d'))));
+    }
+    if list == List::Highlights {
+        buttons.push(("d remove", false, key(KeyCode::Char('d'))));
+        buttons.push(("n note", false, key(KeyCode::Char('n'))));
+        buttons.push(("1-4 colour", false, key(KeyCode::Null)));
     }
     let body = frame(f, t, h, &r.title, &[], buttons);
     if body.is_empty() {
@@ -549,12 +630,27 @@ fn list_over(
         List::Bookmarks => (marks.iter().skip(from).take(room))
             .map(|b| text(format!("{}: {}", b.place.chapter + 1, b.words)))
             .collect(),
+        List::Highlights => (r.listed.iter().skip(from).take(room))
+            .map(|(h, words)| {
+                let colour = m.engine.book_colours().highlight(h.colour, dark(t));
+                let mut line = format!("{}: {words}", h.chapter + 1);
+                if let Some(note) = h.note.lines().next() {
+                    line += &format!(" — {note}");
+                }
+                let square = Span::styled("  ", Style::new().bg(rgb(colour)));
+                let line = fit(&line, width.saturating_sub(3));
+                vec![square, Span::raw(" "), Span::raw(line)]
+            })
+            .collect(),
         List::Search => (found.iter().skip(from).take(room))
             .map(|found| found_row(found, width, accent))
             .collect(),
     };
     if rows.is_empty() && list == List::Bookmarks {
         lines.push(Line::from("No bookmarks yet: b in the text adds one."));
+    }
+    if rows.is_empty() && list == List::Highlights {
+        lines.push(Line::from("No highlights yet: v in the text selects it."));
     }
     lines.extend(rows.into_iter().enumerate().map(|(i, spans)| {
         let row = if from + i == at {

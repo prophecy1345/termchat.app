@@ -390,6 +390,7 @@ enum Act {
     /// ADR-099: a received voice message.
     Voice(usize, Press),
     Forward(usize),
+    FindQuote(usize),
     Reply(usize),
     OpenThread(usize),
     /// ADR-064: pin this message, or take the conversation's pin off.
@@ -1446,6 +1447,7 @@ impl Chat {
                             rows: None,
                             voices: &self.voices,
                             can_pin,
+                            books: self.engine.books_on,
                             ssh: match at {
                                 Open::Chat(i) => Some((&self.engine, i)),
                                 Open::Group(_) => None,
@@ -1813,6 +1815,7 @@ impl Chat {
                     rows: Some(&rows),
                     voices: &self.voices,
                     can_pin: self.engine.can_pin_group(g),
+                    books: self.engine.books_on,
                     ssh: None,
                     feed: None,
                     pinned: self.engine.group_pin_view(g),
@@ -2018,6 +2021,13 @@ impl Chat {
                 self.dialog = msgs.get(n).map(|m| Dialog::Forward {
                     key: MsgKey::of(m),
                     confirm_ai: None,
+                });
+            }
+            Act::FindQuote(n) => {
+                let text = msgs.get(n).map(|m| m.text.clone()).unwrap_or_default();
+                self.dialog = Some(match self.engine.find_quote(&text) {
+                    Ok(search) => Dialog::FindQuote(search),
+                    Err(e) => Dialog::Notice(e),
                 });
             }
             Act::Remind(msg, when) => {
@@ -3513,6 +3523,8 @@ struct View<'a> {
     voices: &'a Voices,
     /// ADR-064: the menu offers Pin, and Unpin on the pinned message.
     can_pin: bool,
+    /// ADR-102: the section is on.
+    books: bool,
     /// ADR-082: a 1:1 chat or Notes, where an SSH key may be offered.
     ssh: Option<(&'a Engine, usize)>,
     /// ADR-074: the group feed on screen; `None` outside groups.
@@ -3898,6 +3910,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                     if m.forwardable().is_some() && ui.button("Forward").raised().clicked() {
                         act = Some(Act::Forward(n));
+                        ui.close();
+                    }
+                    if v.books
+                        && m.file.is_none()
+                        && termchat_engine::engine::quoted(&m.text).is_some()
+                        && ui.button("Find in my books").raised().clicked()
+                    {
+                        act = Some(Act::FindQuote(n));
                         ui.close();
                     }
                     if !m.mine

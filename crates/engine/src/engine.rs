@@ -933,6 +933,14 @@ pub fn clean_text(s: &str) -> String {
     s.split('\n').map(clean).collect::<Vec<_>>().join("\n")
 }
 
+/// Text from elsewhere goes after what is being written, on lines of its own.
+pub fn add_to_draft(draft: &mut String, text: &str) {
+    if !draft.is_empty() && !draft.ends_with('\n') {
+        draft.push('\n');
+    }
+    draft.push_str(text);
+}
+
 /// A received file's name, safe to create in a folder the user picked
 /// (ADR-017). The sender chose it, so it must not come out hidden (`.zshenv`
 /// in a home folder runs with the next shell) or, on Windows, as a device

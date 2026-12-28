@@ -1347,6 +1347,8 @@ pub struct Account {
     engine: Arc<Mutex<Box<Engine>>>,
     poll: JoinHandle<()>,
     adding: books::Adding,
+    /// ADR-104: the quote being looked for in our books.
+    quoting: std::sync::Mutex<Option<engine::QuoteSearch>>,
 }
 
 impl Drop for Account {
@@ -1509,6 +1511,7 @@ impl Account {
             engine,
             poll,
             adding,
+            quoting: Default::default(),
         })
     }
 
@@ -3513,8 +3516,17 @@ impl Account {
         let _ = self.with(index, |e, i| e.data.contacts[i].draft = text);
     }
 
-    pub fn set_group_draft(&self, group: u32, text: String) {
-        let _ = self.with_group(group, |e, g| e.data.groups[g].draft = text);
+    /// Text from elsewhere, after what is being written there.
+    pub fn add_draft(&self, index: u32, text: String) {
+        let _ = self.with(index, |e, i| {
+            engine::add_to_draft(&mut e.data.contacts[i].draft, &text)
+        });
+    }
+
+    pub fn add_group_draft(&self, group: u32, text: String) {
+        let _ = self.with_group(group, |e, g| {
+            engine::add_to_draft(&mut e.data.groups[g].draft, &text)
+        });
     }
 
     /// ADR-074: the draft of one channel; zero is the group's general draft.
@@ -5024,6 +5036,32 @@ mod tests {
         assert!(a.follow_book(open.clone(), 0, 0) && open.away().is_none());
         a.set_book_place(open.clone(), 0, 1).unwrap();
         a.switch_bookmark(open.clone(), 0, 1).unwrap();
+        // ADR-104: marked text, quoted and found again.
+        let place = |into| books::TextPlace { paragraph: 1, into };
+        let mark = || books::HighlightView {
+            chapter: 0,
+            from: place(0),
+            to: place(6),
+            colour: 2,
+            note: "why".into(),
+        };
+        a.set_highlight(open.clone(), mark()).unwrap();
+        let all = a.highlights(open.clone());
+        assert!(all.len() == 1 && all[0].colour == 2 && all[0].note == "why");
+        assert_eq!(open.excerpts(all), ["first1"]);
+        assert_eq!(open.text(0, place(0), place(5)).unwrap(), "first");
+        let quote = a.quote_book(open.clone(), 0, place(0), place(9)).unwrap();
+        assert!(a.has_quote(quote.clone()) && !a.has_quote("plain".into()));
+        a.find_quote(quote).unwrap();
+        let answer = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            a.quote_answer().unwrap()
+        });
+        let answer = answer.unwrap();
+        assert!(answer.book.is_some() && answer.place.paragraph == 1);
+        a.stop_quote();
+        a.remove_highlight(open.clone(), mark()).unwrap();
+        assert!(a.highlights(open.clone()).is_empty());
         a.resize_book(true).unwrap();
         a.next_book_colours().unwrap();
         drop((open, a));
@@ -5033,7 +5071,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(a.books_on() && a.books_size() > 0);
-        let look = a.book_look();
+        let look = a.book_look(true);
         assert_eq!((look.size, look.colours.as_str()), (20, "paper"));
         let book = a.books().unwrap().remove(0);
         assert_eq!((book.paragraph, book.bookmarks.len()), (1, 1));

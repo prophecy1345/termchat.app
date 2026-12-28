@@ -172,6 +172,8 @@ pub enum Popup {
     Book(Box<books::Reading>),
     /// ADR-104: a book that is here was added again: the old one, the new one.
     ReplaceBook(String, engine::BookId, engine::BookId),
+    /// ADR-104: looking for the words quoted in a message.
+    FindQuote(engine::QuoteSearch),
     /// ADR-103: `true`: from all our devices.
     RemoveBook(engine::BookId, String, bool),
     /// Books are being switched off and there are some: erase or keep?
@@ -689,6 +691,7 @@ impl App {
                 m.seen();
                 m.follow_book();
                 m.finish_book();
+                m.quote_found();
                 m.absorb();
                 if std::mem::take(&mut m.rang) {
                     chime(&mut self.last_sound, &self.settings, self.focused);
@@ -2470,6 +2473,7 @@ impl Main {
                     None => "the document is not whole here".into(),
                 };
             }
+            KeyCode::Char('B') if self.quote_here(at) => self.find_quote(at),
             // ADR-102.
             KeyCode::Char('B') if self.book_here(at) => {
                 let read = self.engine.document_read(i, at);
@@ -3782,6 +3786,9 @@ impl Main {
             },
             Popup::Books(at) => self.on_books_key(at, k),
             Popup::Book(r) => self.on_book_key(r, k),
+            Popup::FindQuote(search) => {
+                (k.code != KeyCode::Esc).then_some(Popup::FindQuote(search))
+            }
             Popup::ReplaceBook(title, old, new) => {
                 Some(self.on_replace_book_key((title, old, new), k.code))
             }

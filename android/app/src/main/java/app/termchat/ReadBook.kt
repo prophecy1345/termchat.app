@@ -1,11 +1,18 @@
 package app.termchat
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -29,7 +36,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +50,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -65,15 +75,18 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.termchat.engine.BookLook
 import app.termchat.engine.BookNote
 import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
 import app.termchat.engine.CharPlace
 import app.termchat.engine.FoundView
+import app.termchat.engine.HighlightView
 import app.termchat.engine.OpenBook
 import app.termchat.engine.PageBlock
 import app.termchat.engine.PageStart
 import app.termchat.engine.PlaceView
+import app.termchat.engine.TextPlace
 import app.termchat.engine.cutPages
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
@@ -86,6 +99,15 @@ import kotlinx.coroutines.withContext
 data class Spot(val paragraph: Int, val into: Int = 0, val found: Int = 0) {
     companion object { val END = Spot(Int.MAX_VALUE) }
 }
+
+/** Text chosen on the page, the highlight [old] or new. */
+class Selection(val from: Spot, val to: Spot, val old: HighlightView? = null)
+
+private operator fun Spot.compareTo(o: Spot) = compareValuesBy(this, o, Spot::paragraph, Spot::into)
+
+internal fun Spot.place() = TextPlace(paragraph.toUInt(), into.toUInt())
+
+private fun TextPlace.spot() = Spot(paragraph.toInt(), into.toInt())
 
 /** ADR-104: a chapter laid out for one size of the screen and of the text. */
 class Laid(
@@ -131,6 +153,47 @@ class Laid(
             y += bottom - top + b.after
         }
         return all
+    }
+
+    /** What part of [text] in paragraph [block] is within [from]..[to]. */
+    private fun part(block: Int, text: String, from: Spot, to: Spot): IntRange? {
+        val edge = { s: Spot -> if (s.paragraph < block) 0 else if (s.paragraph > block) text.length else text.at(s.into) }
+        return (edge(from) until edge(to)).takeIf { !it.isEmpty() }
+    }
+
+    fun path(p: Piece, from: Spot, to: Spot): Path? {
+        val text = blocks[p.block].text ?: return null
+        return part(p.block, text.layoutInput.text.text, from, to)?.let { text.getPathForRange(it.first, it.last + 1) }
+    }
+
+    /** The word nearest to [at]. */
+    fun word(pieces: List<Piece>, at: Offset): Pair<Spot, Spot>? {
+        val away = { p: Piece -> maxOf(p.y - at.y, at.y - (p.y + p.bottom - p.top), 0f) }
+        val p = pieces.filter { blocks[it.block].text != null }.minByOrNull(away) ?: return null
+        val text = blocks[p.block].text!!
+        val word = text.getWordBoundary(text.getOffsetForPosition(Offset(at.x - blocks[p.block].indent, (at.y - p.y + p.top).coerceIn(p.top, p.bottom - 1))))
+        val all = text.layoutInput.text.text
+        return Spot(p.block, all.codePointCount(0, word.start)) to Spot(p.block, all.codePointCount(0, word.end))
+    }
+
+    /** Below the first ([end]: the last) character of a selection, if it is on the page. */
+    fun handle(pieces: List<Piece>, spot: Spot, end: Boolean): Offset? {
+        for (p in pieces) {
+            val text = blocks[p.block].text.takeIf { p.block == spot.paragraph } ?: continue
+            val all = text.layoutInput.text.text
+            val n = all.at(spot.into) - if (end) 1 else 0
+            if (n !in all.indices) continue
+            val box = text.getBoundingBox(n)
+            if (box.center.y in p.top..p.bottom) return Offset((if (end) box.right else box.left) + blocks[p.block].indent, box.bottom + p.y - p.top)
+        }
+        return null
+    }
+
+    /** All the text of [page]. */
+    fun all(page: Int): Selection {
+        val last = blocks.lastIndex
+        val end = spots.getOrNull(page + 1) ?: Spot(last, blocks[last].text?.layoutInput?.text?.text?.let { it.codePointCount(0, it.length) } ?: 0)
+        return Selection(start(page).copy(found = 0), end)
     }
 
     /** What a screen reader says for [page]. */
@@ -224,11 +287,17 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
         private set
     var bars by mutableStateOf(true)
 
+    /** ADR-104: the text chosen; it goes with the page. */
+    var selected by mutableStateOf<Selection?>(null)
+
+    /** Its end is in the lower half of the page. */
+    var low by mutableStateOf(false)
+
     /** Counts the turns: the screen stays on for a while after each. */
     var turns by mutableIntStateOf(0)
         private set
 
-    fun turned() { turns++; bars = false; jumped = false }
+    fun turned() { turns++; bars = false; jumped = false; selected = null }
 
     fun leave() {
         turned()
@@ -238,7 +307,7 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
     }
 }
 
-private enum class Over { Contents, Bookmarks, Search }
+private enum class Over { Contents, Bookmarks, Highlights, Search }
 
 private const val SCREEN_ON = 10 * 60_000L
 
@@ -263,13 +332,16 @@ fun ReadBook(m: Model) {
         delay(SCREEN_ON)
         awake = false
     }
-    val look = remember(m.version) { a.bookLook() }
+    val dark = Tc.bg.luminance() < 0.5f
+    val look = remember(m.version, dark) { a.bookLook(dark) }
+    val highlights = remember(m.version, r) { a.highlights(r.open) }
+    val colours = look.highlights.map { Color(0xFF000000 or it.back.toLong()) }
     var over by remember(r) { mutableStateOf<Over?>(null) }
     var asked by remember(r) { mutableStateOf(false) }
     var note by remember(r) { mutableStateOf<BookNote?>(null) }
     val query = remember(r) { mutableStateOf("") }
     val found = remember(r) { mutableStateOf<List<FoundView>?>(null) }
-    BackHandler(enabled = over != null) { over = null }
+    BackHandler(enabled = over != null || r.selected != null) { if (over != null) over = null else r.selected = null }
     val rgb = { c: UInt?, else_: Color -> c?.let { Color(0xFF000000 or it.toLong()) } ?: else_ }
     val back = rgb(look.back, Tc.bg)
     val ink = rgb(look.text, Tc.text)
@@ -305,7 +377,7 @@ fun ReadBook(m: Model) {
         when (over) {
             null -> {
                 Column {
-                    BookPage(m, r, page, style, accent, Modifier.weight(1f)) { n ->
+                    BookPage(m, r, page, style, accent, highlights.filter { it.chapter == page.chapter }, colours, Modifier.weight(1f)) { n ->
                         runCatching { r.open.note(n) }.onSuccess { note = it }.onFailure { m.notice = it.message ?: "$it" }
                     }
                     Foot(m, r, page, style, accent)
@@ -320,7 +392,13 @@ fun ReadBook(m: Model) {
                         if (r.bars || marks.isNotEmpty()) PixelIcon(if (marks.isEmpty()) "bookmark_open" else "bookmark", if (r.bars) Tc.lime else accent, 18.dp)
                     }
                 }
-                if (r.bars) bar(corner) else Box(Modifier.align(Alignment.TopEnd)) { corner() }
+                val chosen = r.selected
+                when {
+                    // Away from the end of the text it is about.
+                    chosen != null -> SelectionBar(m, r, chosen, look, colours, Modifier.align(if (r.low) Alignment.TopCenter else Alignment.BottomCenter))
+                    r.bars -> bar(corner)
+                    else -> Box(Modifier.align(Alignment.TopEnd)) { corner() }
+                }
             }
             Over.Contents -> Column {
                 bar {}
@@ -331,6 +409,10 @@ fun ReadBook(m: Model) {
                 MarkList(m.bookmarks(r).map { BookPlace(it.chapter, it.paragraph, "${it.chapter + 1u}: ${it.words}") }, 0, ink, go) { at ->
                     m.bookDo { a.switchBookmark(r.open, at.chapter, at.paragraph) }
                 }
+            }
+            Over.Highlights -> Column {
+                bar {}
+                HighlightList(m, r, highlights, colours, ink, go)
             }
             Over.Search -> Column {
                 bar {}
@@ -363,6 +445,7 @@ private fun BookMenu(m: Model, r: Reading, colours: String, open: (Over) -> Unit
             r.back.lastOrNull()?.let { item(backTo(it)) { m.jumpBack(r) } }
             item("Contents") { open(Over.Contents) }
             item("Bookmarks") { open(Over.Bookmarks) }
+            item("Highlights") { open(Over.Highlights) }
             item("Search") { open(Over.Search) }
             item("Go to page", ask)
             KeepOpen("Larger text") { m.bookDo { a.resizeBook(true) } }
@@ -407,7 +490,7 @@ private fun Foot(m: Model, r: Reading, page: Page, style: TextStyle, accent: Col
 private val SIDE = 20.dp
 
 @Composable
-private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent: Color, modifier: Modifier, note: (UInt) -> Unit) {
+private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent: Color, highlights: List<HighlightView>, colours: List<Color>, modifier: Modifier, note: (UInt) -> Unit) {
     val density = LocalDensity.current
     // Without its cache one may be used off the main thread.
     val measurer = rememberTextMeasurer(cacheSize = 0)
@@ -422,18 +505,27 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
     val laid = page.laid
     val pieces = remember(laid, page.now) { laid?.pieces(page.now).orEmpty() }
     val notes = remember(pieces) { laid?.notes(pieces).orEmpty() }
+    val at = { spot: Spot -> highlights.lastOrNull { it.from.spot() <= spot && spot < it.to.spot() } }
+    val choose = { h: HighlightView -> r.bars = false; r.selected = Selection(h.from.spot(), h.to.spot(), h) }
+    // The page may turn under the finger that selects.
+    val now by rememberUpdatedState(Shown(page, laid, pieces, at))
+    val selected = r.selected
+    val first = selected?.let { laid?.handle(pieces, it.from, false) }
+    val last = selected?.let { laid?.handle(pieces, it.to, true) }
+    SideEffect { (last ?: first)?.let { r.low = it.y > size.height / 2 } }
     Box(
         modifier.fillMaxWidth()
-            .pointerInput(page, notes) {
+            .pointerInput(page, notes, highlights) {
                 detectTapGestures { at ->
                     val inside = at - Offset(SIDE.toPx(), TOP.toPx())
                     val near = notes.map { (n, box) -> n to box.inflate(12.dp.toPx()) }.filter { inside in it.second }
                         .minByOrNull { (it.second.center - inside).getDistanceSquared() }
                     when {
+                        r.selected != null -> r.selected = null
                         near != null -> note(near.first)
                         at.x < size.width * 0.3f -> m.turn(r, -1)
                         at.x > size.width * 0.7f -> m.turn(r, 1)
-                        else -> r.bars = !r.bars
+                        else -> laid?.word(pieces, inside)?.let { at(it.first) }?.let(choose) ?: run { r.bars = !r.bars }
                     }
                 }
             }
@@ -444,12 +536,14 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                     onDragEnd = { if (moved < -40.dp.toPx()) m.turn(r, 1) else if (moved > 40.dp.toPx()) m.turn(r, -1) },
                 ) { _, by -> moved += by }
             }
+            .selecting(r) { now }
             .semantics {
                 if (laid != null) text = AnnotatedString(laid.words(page.now))
                 customActions = listOf(
                     CustomAccessibilityAction("Next page") { m.turn(r, 1); true },
                     CustomAccessibilityAction("Previous page") { m.turn(r, -1); true },
                     CustomAccessibilityAction(if (r.bars) "Hide the bar" else "Show the bar") { r.bars = !r.bars; true },
+                    CustomAccessibilityAction("Select this page") { r.bars = false; r.selected = laid?.all(page.now); true },
                 ) + notes.mapIndexed { n, (number, _) -> CustomAccessibilityAction("Footnote ${n + 1}") { note(number); true } }
             }
             .padding(start = SIDE, end = SIDE, top = TOP)
@@ -463,6 +557,11 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                 translate(b.indent, p.y - p.top) {
                     // Italics may lean out of the sides.
                     clipRect(-b.indent - SIDE.toPx(), p.top, size.width + SIDE.toPx(), p.bottom) {
+                        for (h in highlights) {
+                            val path = laid.path(p, h.from.spot(), h.to.spot()) ?: continue
+                            drawPath(path, colours[h.colour.toInt() % colours.size])
+                        }
+                        selected?.let { s -> laid.path(p, s.from, s.to)?.let { drawPath(it, accent.copy(alpha = 0.3f)) } }
                         page.found?.takeIf { it.paragraph == p.block }?.let { f ->
                             val all = text.layoutInput.text.text
                             drawPath(text.getPathForRange(all.at(f.into), all.at(f.into + f.found)), accent.copy(alpha = 0.3f))
@@ -471,6 +570,11 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                     }
                 }
             }
+            // A note is told by a small square at the end of its text.
+            for (h in highlights) if (h.note.isNotEmpty()) laid.handle(pieces, h.to.spot(), true)?.let {
+                drawRect(accent, it - Offset(0f, 5.dp.toPx()), Size(5.dp.toPx(), 5.dp.toPx()))
+            }
+            for (handle in listOfNotNull(first, last)) drawCircle(accent, 7.dp.toPx(), handle + Offset(0f, 7.dp.toPx()))
         }
         for (p in pieces) {
             val b = laid.blocks[p.block]
@@ -484,6 +588,160 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
 }
 
 private val TOP = 28.dp
+
+/** What is on screen while a finger selects. */
+private class Shown(val page: Page, val laid: Laid?, val pieces: List<Laid.Piece>, val at: (Spot) -> HighlightView?)
+
+/** A long press takes a word, or the highlight there; dragged on, or by its ends, the text up to the finger. */
+private fun Modifier.selecting(r: Reading, now: () -> Shown) = pointerInput(r) {
+    val inside = { at: Offset -> at - Offset(SIDE.toPx(), TOP.toPx()) }
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val near = { spot: Spot, end: Boolean ->
+            now().let { it.laid?.handle(it.pieces, spot, end) }?.let { (it + Offset(0f, 7.dp.toPx()) - inside(down.position)).getDistance() } ?: Float.MAX_VALUE
+        }
+        val held = r.selected
+        val old = held?.old
+        val (start, end) = held?.let { near(it.from, false) to near(it.to, true) } ?: (Float.MAX_VALUE to Float.MAX_VALUE)
+        // The end that stays.
+        val anchor = if (held != null && minOf(start, end) < 28.dp.toPx()) {
+            down.consume()
+            if (start < end) held.to to held.to else held.from to held.from
+        } else {
+            val press = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            val word = now().let { it.laid?.word(it.pieces, inside(press.position)) }?.takeIf { it.first < it.second } ?: return@awaitEachGesture
+            r.bars = false
+            val there = now().at(word.first)
+            r.selected = if (there != null) Selection(there.from.spot(), there.to.spot(), there) else Selection(word.first, word.second)
+            if (there != null) {
+                // Its ends are moved by their handles.
+                do { val event = awaitPointerEvent(); event.changes.forEach { it.consume() } } while (event.changes.any { it.pressed })
+                return@awaitEachGesture
+            }
+            word
+        }
+        var at = down.position
+        var edge = 0L
+        while (true) {
+            val event = withTimeoutOrNull(100) { awaitPointerEvent() }
+            if (event != null) {
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                change.consume()
+                if (!change.pressed) break
+                at = change.position
+            }
+            // Held at the edge, the page turns and the selection goes on.
+            val by = if (at.y > size.height - 32.dp.toPx()) 1 else if (at.y < 24.dp.toPx()) -1 else 0
+            val time = SystemClock.elapsedRealtime()
+            if (by == 0) edge = 0 else if (edge == 0L) edge = time else if (time - edge > 700) { now().page.turn(by); edge = time }
+            if (event == null) continue
+            val word = now().let { it.laid?.word(it.pieces, inside(at)) } ?: continue
+            val from = if (word.first < anchor.first) word.first else anchor.first
+            val to = if (word.second > anchor.second) word.second else anchor.second
+            if (from < to) r.selected = Selection(from, to, old)
+        }
+    }
+}
+
+/** What to do with the selected text. */
+@Composable
+private fun SelectionBar(m: Model, r: Reading, s: Selection, look: BookLook, colours: List<Color>, modifier: Modifier) {
+    val context = LocalContext.current
+    var writing by remember(s) { mutableStateOf(false) }
+    val note = s.old?.note.orEmpty()
+    Column(modifier.fillMaxWidth().background(Tc.surface).pointerInput(Unit) { detectTapGestures {} }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (note.isNotEmpty()) Text(note, style = Tc.mono, modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            look.highlights.forEachIndexed { n, colour ->
+                val chosen = s.old?.colour?.toInt() == n
+                Box(
+                    Modifier.size(44.dp).clickable(onClickLabel = "Highlight") { m.highlight(r, s, n.toUByte(), note) }
+                        .semantics { contentDescription = colour.name; this.selected = chosen }
+                        .padding(6.dp).background(colours[n], corner)
+                        .border(if (chosen) 3.dp else 1.dp, if (chosen) Tc.text else Tc.line, corner),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconTap("close", "Close") { r.selected = null }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Flat("Copy") {
+                m.bookDo {
+                    // A book is no secret: the ordinary clipboard, and it is not cleared.
+                    val text = r.open.text(r.page.chapter, s.from.place(), s.to.place())
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("termchat.app", text))
+                    r.selected = null
+                }
+            }
+            Flat(if (note.isEmpty()) "Note" else "Edit note") { writing = true }
+            Flat("Quote") { m.quote(r, s) }
+            s.old?.let { old -> Flat("Remove", color = Tc.danger) { m.bookDo { it.removeHighlight(r.open, old); r.selected = null } } }
+        }
+    }
+    if (writing) {
+        var text by remember { mutableStateOf(note) }
+        AlertDialog(
+            onDismissRequest = { writing = false },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Note", style = Tc.name) },
+            text = { Field(text, { t -> if (t.codePointCount(0, t.length) <= 2000) text = t }, "up to 2,000 characters", Modifier.fillMaxWidth(), singleLine = false) },
+            confirmButton = { Flat("Save") { writing = false; m.highlight(r, s, s.old?.colour ?: 0u, text.trim()) } },
+            dismissButton = { Flat("Cancel", color = Tc.dim) { writing = false } },
+        )
+    }
+}
+
+@Composable
+private fun HighlightList(m: Model, r: Reading, all: List<HighlightView>, colours: List<Color>, ink: Color, go: (UInt, Spot) -> Unit) {
+    if (all.isEmpty()) Text("No highlights yet: a long press on the text selects it.", style = Tc.mono.copy(color = ink), modifier = Modifier.padding(16.dp))
+    // Their chapters are read for the first words.
+    val words by produceState(emptyList<String>(), all) {
+        value = withContext(Dispatchers.IO) { runCatching { r.open.excerpts(all) }.getOrDefault(emptyList()) }
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        itemsIndexed(all) { n, h ->
+            Row(
+                Modifier.fillMaxWidth().clickable { go(h.chapter, h.from.spot()) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(16.dp).background(colours[h.colour.toInt() % colours.size], corner).border(1.dp, ink, corner))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("${h.chapter + 1u}: ${words.getOrElse(n) { "" }}", style = Tc.mono.copy(color = ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (h.note.isNotEmpty()) Text(h.note, style = Tc.small.copy(color = ink), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                IconTap("close", "Remove highlight", ink) { m.bookDo { it.removeHighlight(r.open, h) } }
+            }
+        }
+    }
+}
+
+/** ADR-104: a quote from a message, looked for in the books on this phone. */
+@Composable
+internal fun QuoteSearch(m: Model) {
+    val a = m.account ?: return
+    val stop = { m.quoting = false; a.stopQuote() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(150)
+            val answer = runCatching { a.quoteAnswer() }.onFailure { m.notice = it.message ?: "$it"; stop() }.getOrNull() ?: continue
+            stop()
+            val book = answer.book
+            val at = answer.place
+            if (book == null) m.notice = "These words are in none of the books on this device."
+            else m.openBook(book, at.chapter, Spot(at.paragraph.toInt(), at.into.toInt(), answer.len.toInt()))
+            return@LaunchedEffect
+        }
+    }
+    AlertDialog(
+        onDismissRequest = stop,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Looking in your books…", style = Tc.name) },
+        text = { Text("Only on this device. The sender is not told.", style = Tc.mono) },
+        confirmButton = { Flat("Stop", color = Tc.dim, onClick = stop) },
+    )
+}
 
 /** Off the main thread; [go] throws when the answer is not needed any more. */
 private fun layOut(page: Page, open: OpenBook, measurer: TextMeasurer, density: Density, room: IntSize, style: TextStyle, accent: Color, go: () -> Unit): Laid = with(density) {
