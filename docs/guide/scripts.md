@@ -52,7 +52,7 @@ printf '%s\n' "$DB_PASSWORD" | termchat send alice --expires 5m
 
 The timer limits how long the text stays in both chats. It does not stop a screenshot, a notification on screen or a copy. Group messages follow the group's timer, so `--expires` works only for a contact.
 
-`send` and `send-file` wait for the relay to accept the message within `--timeout`. They return `0` on delivery to the relay, `1` for a password or state error, `2` for invalid arguments, `3` for a missing or ambiguous contact, `4` if the message is still queued, and `5` if it cannot be sent.
+`send` and `send-file` wait for the relay to accept the message within `--timeout`. They return `0` on delivery to the relay, `1` for a password or state error, `2` for invalid arguments, `3` for a missing or ambiguous contact, `4` if the message is still queued, and `5` if it cannot be sent. If it could not read in time what waits from that contact, it sends nothing and says so, also with `4`: then send again.
 
 ## Public signatures
 
@@ -718,7 +718,7 @@ In the repository settings, store the private key `termchat-ci` as the secret `T
 ```
 
 - sshd runs only the forced command, whatever the client asks for. The text arrives on stdin, and the recipient is fixed on the server.
-- The step fails with the `send` exit code, for example `4` when the message is still queued.
+- The step fails with the `send` exit code, for example `4` when the relay was not reached in time.
 - `restrict` turns off port, agent and X11 forwarding and the terminal. A leaked key can only send texts to `alice` as `ci-example`. Replace its line in `authorized_keys` to revoke it.
 - Values from `github` go through `env`, never straight into `run`: a branch name or commit message is text anyone with push access can choose.
 

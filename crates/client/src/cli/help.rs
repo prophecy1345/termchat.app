@@ -97,7 +97,8 @@ Examples:
   printf '%s\\n' \"$DB_PASSWORD\" | termchat send alice --expires 5m
 
 Exit codes: 0 sent, 1 password or state, 2 arguments, 3 no such contact
-or more than one, 4 still queued, 5 cannot send to that contact.",
+or more than one, 4 not in time: the error says whether it goes later or
+nothing was sent, 5 cannot send to that contact.",
     },
     Cmd {
         name: "send-file",
