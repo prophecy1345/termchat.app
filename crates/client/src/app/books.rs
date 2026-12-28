@@ -443,14 +443,11 @@ impl Main {
     /// The Books setting was switched off: `erase` or keep them.
     pub fn books_off(&mut self, erase: bool, s: &mut Settings) {
         self.adding = None;
-        // Kept books work without it; our other devices stop writing.
-        let _ = self.engine.set_books_sync(false);
-        if erase && let Err(e) = self.engine.erase_books() {
+        if let Err(e) = self.engine.books_off(erase) {
             self.status = e;
             return;
         }
         s.books = false;
-        self.engine.books_on = false;
         if let Err(e) = s.save(&settings::path(&self.path)) {
             self.status = format!("cannot save settings: {e}");
         }

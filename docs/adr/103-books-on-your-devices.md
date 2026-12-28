@@ -30,7 +30,7 @@ So a shelf of 256 MiB does not go over mobile data without a word, and nothing f
 ### 3. The place
 
 - **The later one wins**, not the further one: going back to an earlier chapter is a move too.
-- Each change has a version: the larger of the clock in milliseconds and the last version seen plus one, then the device key when two are equal. All devices end with the same place, also after changes made apart and with a wrong clock.
+- Each change has a version: the larger of the clock in milliseconds and the last version seen plus one, then the device key when two are equal. All devices end with the same place, also after changes made apart and with a wrong clock. A version more than ten years ahead is refused, or a broken device could leave no later one for the others.
 - It goes out when the book closes, the app locks or leaves the screen, and 10 seconds after the reader stops moving; at most once in 30 seconds while reading, only the last place.
 - A closed book opens at the newest place. **An open book never jumps:** a line says "You read on another device" with **Go there**.
 
@@ -64,7 +64,8 @@ Body::BookStop  { transfer }
 
 - Every state message can come twice or late: the version decides, so there is no order to keep.
 - A device that was just linked or just turned the switch on sends `again`, and the others send their whole list. It asks once a day as well: so what was lost on the way or while it was away longer than the relay keeps messages (14 days) comes too.
-- What changes while the relay is out of reach is not queued: that device is marked, and gets the whole list once the relay is back, also after a lock or a restart.
+- What changes while the relay is out of reach is not queued: that device is marked, and gets the whole list once the relay is back, also after a lock or a restart. That goes for a place and bookmarks in a book removed from this device meanwhile, too, and for the switch itself, on or off. The relay that counts is the one the other device reads from.
+- State is taken only from a device that said it syncs. A device that was removed stops syncing by itself; its own books stay.
 - The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
 - The device that gets the book drives: parts that are here are on its disk, and it asks from the first missing one after a restart, after 30 seconds without a part, then after twice as long each time, up to an hour. The device that has the book keeps nothing about it on the disk. When several have it, the one heard last is asked.
 - By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. Measured 2026-12-28 through relay.termchat.app, both devices on one computer, without Tor: 3.1 MiB in 11 s, 12.4 MiB in 30 s; by that speed 80 MiB is a little over 3 minutes.

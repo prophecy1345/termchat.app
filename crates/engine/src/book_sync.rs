@@ -46,6 +46,15 @@ fn millis() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// No later than this may a version from another device be: a broken one
+/// must not leave us without a later one for good. Counted from when this was
+/// written, should the clock here be behind.
+fn latest() -> u64 {
+    const WRITTEN: u64 = 1_798_416_000_000;
+    const TEN_YEARS: u64 = 315_576_000_000;
+    millis().max(WRITTEN).saturating_add(TEN_YEARS)
+}
+
 /// A version later than `seen`, whatever the clocks say.
 fn later(seen: BookVersion, device: Ed25519Key) -> BookVersion {
     BookVersion {
@@ -125,6 +134,27 @@ impl BookInfo {
             (self.place, self.version) = (place, version);
         }
         newer
+    }
+
+    /// What device `me` changed last in a book that is only elsewhere: the
+    /// others may not have heard of it.
+    fn ours(&self, me: Ed25519Key) -> (Option<BookPlace>, Vec<BookMark>) {
+        let place = (self.version.device == me).then(|| wire(self.place, self.version));
+        let mut marks = self.marks();
+        marks.retain(|m| m.place.version.device == me);
+        (place, marks)
+    }
+
+    /// All bookmarks, those taken away too.
+    fn marks(&self) -> Vec<BookMark> {
+        let live = (self.bookmarks.iter()).map(|m| (m.place, m.version, Some(m.words.clone())));
+        let gone = self.unmarked.iter().map(|(p, v)| (*p, *v, None));
+        let all = live.chain(gone).map(|(place, version, words)| BookMark {
+            id: self.id,
+            place: wire(place, version),
+            words,
+        });
+        all.collect()
     }
 
     /// The last version of the bookmark at `place`, there or taken away.
@@ -265,7 +295,8 @@ impl Index {
         }
         match e.state {
             BookState::Gone => {
-                if self.remove_everywhere(e.id, e.at) {
+                // Not later than now: ours must not be the oldest and go first.
+                if self.remove_everywhere(e.id, e.at.min(millis())) {
                     erase.push(e.id);
                 }
                 true
@@ -273,8 +304,10 @@ impl Index {
             BookState::NotHere => {
                 let news = (self.known(&e.id)).is_some_and(|b| b.held(from, e.at, false));
                 self.elsewhere.retain(BookInfo::is_elsewhere);
-                let stops = self.getting.take_if(|g| g.id == e.id && g.from == from);
-                news || stops.is_some()
+                if news {
+                    self.getting.take_if(|g| g.id == e.id && g.from == from);
+                }
+                news
             }
             BookState::Here {
                 title,
@@ -403,7 +436,7 @@ impl Engine {
     /// Whether there is a device to sync with: no switch without one.
     pub fn has_linked_device(&self) -> bool {
         let mut all = self.data.contacts.iter();
-        all.any(|c| c.own && !c.left && self.lists(&c.key))
+        !self.removed() && all.any(|c| c.own && !c.left && self.lists(&c.key))
     }
 
     pub fn set_books_sync(&mut self, on: bool) -> Result<(), String> {
@@ -427,7 +460,43 @@ impl Engine {
             Ok(())
         })?;
         self.settle_book();
-        for key in peers {
+        let waiting = &mut self.data.books_off;
+        waiting.retain(|k| !peers.contains(k));
+        waiting.extend(peers);
+        self.persist();
+        self.tell_books_off();
+        Ok(())
+    }
+
+    /// Books goes off, `erase`: and all of them go from this device. An
+    /// error: it is still on.
+    pub fn books_off(&mut self, erase: bool) -> Result<(), String> {
+        if erase {
+            self.erase_books()?;
+        } else if self.shelf().is_ok() {
+            // With a damaged list nothing syncs anyway.
+            self.set_books_sync(false)?;
+        }
+        self.books_on = false;
+        Ok(())
+    }
+
+    /// Our other devices hear that this one syncs no more, each once its
+    /// relay can be reached; Books may be off by then.
+    fn tell_books_off(&mut self) {
+        // On again before they heard: they are asked for their books instead.
+        if self.gone || self.data.books_off.is_empty() || self.shelf().is_ok_and(|index| index.sync)
+        {
+            return;
+        }
+        let mut waiting = std::mem::take(&mut self.data.books_off);
+        waiting.retain(|k| self.lists(k));
+        let up: Vec<_> = (waiting.iter().filter(|k| !self.book_away(k)))
+            .copied()
+            .collect();
+        self.data.books_off = waiting;
+        for key in up {
+            self.data.books_off.retain(|k| *k != key);
             self.book_send(
                 key,
                 Body::BookSync {
@@ -436,7 +505,6 @@ impl Engine {
                 },
             );
         }
-        Ok(())
     }
 
     /// Books on our other devices only.
@@ -492,12 +560,15 @@ impl Engine {
     pub fn share_places(&mut self) {
         self.book_move = None;
         let owed = |b: &BookInfo| b.owed;
-        if !self.books_here().iter().any(owed) {
+        let mut all = self.books_here().iter().chain(self.books_elsewhere());
+        if !all.any(owed) {
             return;
         }
         let places = self.change_shelf(|index| {
-            let owed = index.books.iter_mut().filter(|b| b.owed);
-            Ok(owed
+            // One removed here a moment ago is elsewhere already.
+            let all = index.books.iter_mut().chain(&mut index.elsewhere);
+            Ok(all
+                .filter(|b| b.owed)
                 .map(|b| {
                     b.owed = false;
                     (b.id, wire(b.place, b.version))
@@ -542,11 +613,19 @@ impl Engine {
         }
     }
 
+    /// What goes to `key` would wait in memory: the relay it reads from is
+    /// out of reach, which need not be ours.
+    fn book_away(&self, key: &Ed25519Key) -> bool {
+        let to = self.index(key).and_then(|i| self.out_addr(i));
+        !to.and_then(|a| self.live(key, &a.relay_url))
+            .is_some_and(|l| l.connected)
+    }
+
     /// What waits for a relay is only in memory, and a lock drops it: so a
     /// device out of reach is marked instead, and gets everything later.
     fn share(&mut self, body: &Body) {
         let (up, away): (Vec<_>, Vec<_>) =
-            (self.book_peers().into_iter()).partition(|k| !self.chat_connecting(k));
+            (self.book_peers().into_iter()).partition(|k| !self.book_away(k));
         for key in up {
             self.book_send(key, body.clone());
         }
@@ -563,7 +642,7 @@ impl Engine {
     /// Sends all to the devices that were out of reach.
     fn catch_up(&mut self) {
         let peers = self.shelf.iter().flat_map(|index| &index.peers);
-        let behind = peers.filter(|p| p.behind && !self.chat_connecting(&p.key));
+        let behind = peers.filter(|p| p.behind && !self.book_away(&p.key));
         let behind: Vec<_> = behind.map(|p| p.key).collect();
         for key in behind {
             let marked = self.merge_shelf(|index| {
@@ -572,9 +651,21 @@ impl Engine {
                 peer.is_some_and(|p| std::mem::take(&mut p.behind))
             });
             if marked.is_ok() {
+                self.answer_books(key);
                 self.share_all(key);
             }
         }
+    }
+
+    /// We sync, too.
+    fn answer_books(&mut self, key: Ed25519Key) {
+        self.book_send(
+            key,
+            Body::BookSync {
+                on: true,
+                again: false,
+            },
+        );
     }
 
     fn share_books(&mut self, books: Vec<BookEntry>) {
@@ -599,19 +690,19 @@ impl Engine {
         });
         let here = index.books.iter().map(BookInfo::entry);
         let entries = left.chain(here).chain(gone);
-        let marks = index.books.iter().flat_map(|b| {
-            let live = (b.bookmarks.iter()).map(|m| (m.place, m.version, Some(m.words.clone())));
-            let gone = b.unmarked.iter().map(|(p, v)| (*p, *v, None));
-            live.chain(gone).map(|(place, version, words)| BookMark {
-                id: b.id,
-                place: wire(place, version),
-                words,
-            })
-        });
+        let mut marks: Vec<_> = index.books.iter().flat_map(BookInfo::marks).collect();
+        // Changed here, then removed from this device only.
+        let mut places = Vec::new();
+        for b in &index.elsewhere {
+            let (place, ours) = b.ours(self.me());
+            places.extend(place.map(|place| Body::BookPlace { id: b.id, place }));
+            marks.extend(ours);
+        }
         let size = |m: &BookMark| m.words.as_ref().map_or(0, String::len) + 80;
-        let marks = packed(marks.collect(), MAX_MARKS_SENT, size);
+        let marks = packed(marks, MAX_MARKS_SENT, size);
         // The books first: a mark of a book not heard of is dropped.
         let bodies: Vec<_> = lists(entries.collect())
+            .chain(places)
             .chain(marks.into_iter().map(|marks| Body::BookMarks { marks }))
             .collect();
         for body in bodies {
@@ -620,10 +711,25 @@ impl Engine {
     }
 
     /// From a device of ours, which the caller has checked.
-    pub(in crate::engine) fn book_in(&mut self, from: Ed25519Key, body: Body) {
+    pub(in crate::engine) fn book_in(&mut self, from: Ed25519Key, mut body: Body) {
         if !self.books_on || !self.shelf().is_ok_and(|index| index.sync) {
             return;
         }
+        let latest = latest();
+        let sane = |v: &BookVersion| v.at <= latest;
+        match &mut body {
+            Body::BookList { books } => books.retain(|e| {
+                let place = match &e.state {
+                    BookState::Here { place, .. } => sane(&place.version),
+                    _ => true,
+                };
+                e.at <= latest && place
+            }),
+            Body::BookMarks { marks } => marks.retain(|m| sane(&m.place.version)),
+            Body::BookPlace { place, .. } if !sane(&place.version) => return,
+            _ => {}
+        }
+        let away = self.book_away(&from);
         if !matches!(
             body,
             Body::BookSync { .. }
@@ -636,6 +742,12 @@ impl Engine {
         let mut erase = Vec::new();
         let mut reply = (false, false);
         let done = self.merge_shelf(|index| match body {
+            // Late, from a device that said it syncs no more.
+            Body::BookList { .. } | Body::BookPlace { .. } | Body::BookMarks { .. }
+                if !index.syncs(&from) =>
+            {
+                false
+            }
             Body::BookSync { on: false, .. } => {
                 index.drop_device(&from);
                 true
@@ -643,17 +755,20 @@ impl Engine {
             Body::BookSync { on: true, again } => {
                 let peer = index.peers.iter_mut().find(|p| p.key == from);
                 let knew = peer.as_ref().is_some_and(|p| p.on);
+                let all = again || !knew;
+                // Out of reach, it gets the answer and all later.
+                let behind = all && away;
                 match peer {
-                    Some(p) => p.on = true,
+                    Some(p) => (p.on, p.behind) = (true, p.behind || behind),
                     None => index.peers.push(Peer {
                         key: from,
                         on: true,
                         asked: 0,
-                        behind: false,
+                        behind,
                     }),
                 }
-                reply = (again, again || !knew);
-                !knew
+                reply = (again && !away, all && !away);
+                !knew || behind
             }
             Body::BookList { books } => {
                 let mut news = false;
@@ -684,13 +799,7 @@ impl Engine {
         }
         let (answer, all) = reply;
         if answer {
-            self.book_send(
-                from,
-                Body::BookSync {
-                    on: true,
-                    again: false,
-                },
-            );
+            self.answer_books(from);
         }
         if all {
             self.share_all(from);
@@ -709,10 +818,21 @@ impl Engine {
 
     /// Asks devices that were not asked for a day, and sends places.
     pub(in crate::engine) fn book_tick(&mut self) {
+        self.tell_books_off();
         if !self.books_on || self.gone || !self.data.contacts.iter().any(|c| c.own) {
             return;
         }
         if !self.shelf().is_ok_and(|index| index.sync) {
+            return;
+        }
+        if self.removed() {
+            // Nothing comes any more, and what is here stays. Unsaved, the
+            // next tick tries again, without a word each time.
+            let _ = self.merge_shelf(|index| {
+                index.leave();
+                true
+            });
+            self.settle_book();
             return;
         }
         let now = now();
@@ -725,7 +845,9 @@ impl Engine {
         let fresh = |k: &Ed25519Key| {
             (peers.iter()).any(|p| p.key == *k && now.abs_diff(p.asked) < ASK_AGAIN)
         };
-        let ask: Vec<_> = ours.into_iter().filter(|k| !fresh(k)).collect();
+        let ask: Vec<_> = (ours.into_iter())
+            .filter(|k| !fresh(k) && !self.book_away(k))
+            .collect();
         if !ask.is_empty() || !left.is_empty() {
             let saved = self.merge_shelf(|index| {
                 left.iter().for_each(|k| index.drop_device(k));
@@ -745,6 +867,7 @@ impl Engine {
             // Unsaved, it would be asked again on every tick.
             if saved.is_ok() {
                 for key in ask {
+                    self.data.books_off.retain(|k| *k != key);
                     self.book_send(
                         key,
                         Body::BookSync {

@@ -252,14 +252,11 @@ impl Account {
 
     /// `erase`: the books go too.
     pub fn set_books(&self, on: bool, erase: bool) -> Result<()> {
+        let _rt = runtime().enter();
         let mut e = self.lock();
         if !on {
             self.stop_book();
-            // Kept books work without it; our other devices stop writing.
-            let _ = e.set_books_sync(false);
-        }
-        if erase {
-            e.erase_books()?;
+            e.books_off(erase)?;
         }
         Ok(e.set_books(on)?)
     }

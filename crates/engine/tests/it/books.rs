@@ -1,6 +1,7 @@
 //! ADR-103, through a real relay: the list of books, places and bookmarks
 //! follow on our own devices, and only there.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,6 +35,17 @@ fn at(paragraph: u32) -> Place {
 
 fn elsewhere<'a>(e: &'a Engine, id: &BookId) -> Option<&'a BookInfo> {
     e.books_elsewhere().iter().find(|b| b.id == *id)
+}
+
+fn unlock(dir: &Path, name: &str) -> Box<Engine> {
+    match Engine::unlock(&dir.join(name), PASSWORD.as_bytes()).unwrap() {
+        Unlocked::Open(mut x) => {
+            x.books_on = true;
+            x.books().unwrap();
+            x
+        }
+        _ => panic!("no state"),
+    }
 }
 
 fn sync(e: &mut Engine) {
@@ -172,15 +184,7 @@ async fn what_changed_offline_goes_after_a_restart() {
     let [id, gone] = ["War", "Peace"].map(|title| add(&mut e[0], title));
     pump(&mut e, |e| e[1].books_elsewhere().len() == 2).await;
     settle(&mut e, 500).await;
-    let unlock = || {
-        let state = dir.join("phone");
-        let Unlocked::Open(mut x) = Engine::unlock(&state, PASSWORD.as_bytes()).unwrap() else {
-            panic!("no state");
-        };
-        x.books_on = true;
-        x.books().unwrap();
-        x
-    };
+    let unlock = || unlock(&dir, "phone");
     drop(e.remove(0));
     up.store(false, Ordering::Relaxed);
     let mut offline = unlock();
@@ -254,5 +258,101 @@ async fn a_book_comes_to_another_device_over_restarts() {
     e[0].remove_book(&id).unwrap();
     pump(&mut e, |e| e[1].getting_book().is_none()).await;
     assert!(e[1].books_here().is_empty() && e[1].books_elsewhere().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audit 2026-12-28: what changed here goes to the others, though the book was
+/// then removed from this device, and though the relay out of reach is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_not_lost_with_the_book_or_their_relay() {
+    let dir = std::env::temp_dir().join(format!("termchat-book-theirs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = start_roomy_relay().await;
+    let (theirs, up) = cuttable(&start_roomy_relay().await).await;
+    let mut e = vec![
+        engine(&dir, "phone", &home),
+        engine(&dir, "laptop", &theirs),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let id = add(&mut e[0], "War");
+    pump(&mut e, |e| elsewhere(&e[1], &id).is_some()).await;
+    e[1].get_book(&id).unwrap();
+    pump(&mut e, |e| e[0].books_here()[0].is_elsewhere()).await;
+    settle(&mut e, 500).await;
+
+    for (n, removed) in [(9, false), (15, true)] {
+        // Only the relay the laptop reads from is away.
+        drop(e.pop());
+        drop(e.pop());
+        up.store(false, Ordering::Relaxed);
+        let mut alone = vec![unlock(&dir, "phone")];
+        settle(&mut alone, 1500).await;
+        alone[0].set_place(&id, at(n)).unwrap();
+        assert!(alone[0].switch_bookmark(&id, at(n), "here").unwrap());
+        if removed {
+            alone[0].remove_book(&id).unwrap();
+        } else {
+            alone[0].share_places();
+        }
+        drop(alone);
+        up.store(true, Ordering::Relaxed);
+        e = vec![unlock(&dir, "phone"), unlock(&dir, "laptop")];
+        pump(&mut e, |e| {
+            let b = &e[1].books_here()[0];
+            b.place == at(n) && b.bookmarks.iter().any(|m| m.place == at(n))
+        })
+        .await;
+        settle(&mut e, 500).await;
+    }
+    pump(&mut e, |e| !e[1].books_here()[0].is_elsewhere()).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audit 2026-12-28: the switch, too, may be moved without a network, and a
+/// device that was removed offers nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_moved_offline_is_heard_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("termchat-book-switch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, up) = cuttable(&start_roomy_relay().await).await;
+    let mut e = vec![engine(&dir, "phone", &url), engine(&dir, "laptop", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    e.iter_mut().for_each(|e| e.books_on = true);
+    let id = add(&mut e[0], "War");
+    settle(&mut e, 500).await;
+    let offline = |e: &mut Vec<Box<Engine>>, change: &dyn Fn(&mut Engine)| {
+        e.clear();
+        up.store(false, Ordering::Relaxed);
+        for name in ["phone", "laptop"] {
+            let mut x = unlock(&dir, name);
+            if name == "phone" || !x.books_sync() {
+                change(&mut x);
+            }
+            x.tick();
+        }
+        up.store(true, Ordering::Relaxed);
+        e.extend(["phone", "laptop"].map(|name| unlock(&dir, name)));
+    };
+
+    offline(&mut e, &|x| x.set_books_sync(true).unwrap());
+    pump(&mut e, |e| elsewhere(&e[1], &id).is_some()).await;
+    // Off with the whole section: it is told all the same.
+    offline(&mut e, &|x| x.books_off(false).unwrap());
+    e[0].books_on = false;
+    pump(&mut e, |e| e[1].books_elsewhere().is_empty()).await;
+
+    e[0].books_on = true;
+    sync(&mut e[0]);
+    pump(&mut e, |e| elsewhere(&e[1], &id).is_some()).await;
+    let laptop = e[1].me();
+    e[0].remove_device(&laptop).unwrap();
+    pump(&mut e, |e| e[1].removed() && !e[1].books_sync()).await;
+    assert!(!e[1].has_linked_device() && e[1].books_elsewhere().is_empty());
+    assert!(e[1].get_book(&id).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

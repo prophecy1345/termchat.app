@@ -3380,9 +3380,10 @@ impl Chat {
                             if books {
                                 (s.books, self.engine.books_on) = (true, true);
                             } else if empty {
-                                // With none to erase, this cannot fail.
-                                let _ = self.books_off(false);
-                                s.books = false;
+                                match self.books_off(false) {
+                                    Ok(()) => s.books = false,
+                                    Err(e) => next = Some(Dialog::Notice(e)),
+                                }
                             } else {
                                 next = Some(Dialog::BooksOff);
                             }

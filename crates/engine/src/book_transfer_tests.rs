@@ -172,6 +172,13 @@ fn only_pictures_as_we_make_them_are_kept() {
     }
 }
 
+fn on() -> Body {
+    Body::BookSync {
+        on: true,
+        again: false,
+    }
+}
+
 fn offline(name: &str) -> (Box<Engine>, PathBuf) {
     let (mut e, dir) = crate::engine::tests::offline(name);
     e.books_on = true;
@@ -186,6 +193,7 @@ fn offline(name: &str) -> (Box<Engine>, PathBuf) {
             place: BookPlace::default(),
         },
     }];
+    e.book_in(FROM, on());
     e.book_in(FROM, Body::BookList { books });
     assert_eq!(e.books_elsewhere().len(), 1);
     (e, dir)
@@ -425,11 +433,13 @@ async fn a_transfer_ends_with_the_book_or_the_sync() {
         },
     );
     ended(&e);
+    e.book_in(FROM, on());
     say(&mut e, ID, 8, here());
     begin(&mut e);
     e.set_books_sync(false).unwrap();
     ended(&e);
     e.set_books_sync(true).unwrap();
+    e.book_in(FROM, on());
     say(&mut e, ID, 9, here());
     begin(&mut e);
     say(&mut e, ID, 10, BookState::Gone);

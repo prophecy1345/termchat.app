@@ -454,13 +454,7 @@ impl Chat {
     pub(crate) fn books_off(&mut self, erase: bool) -> Result<(), String> {
         self.close_books();
         self.adding = None;
-        // Kept books work without it; our other devices stop writing.
-        let _ = self.engine.set_books_sync(false);
-        if erase {
-            self.engine.erase_books()?;
-        }
-        self.engine.books_on = false;
-        Ok(())
+        self.engine.books_off(erase)
     }
 
     /// The section's row in the list, over the contacts. True: clicked.

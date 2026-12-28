@@ -607,6 +607,7 @@ impl Engine {
                 None => info,
             };
             index.books.push(listed);
+            index.left.retain(|(left, _)| *left != id);
             Ok(came)
         })?;
         book.made.0 = None;

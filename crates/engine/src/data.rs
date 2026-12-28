@@ -257,6 +257,9 @@ pub struct Data {
     /// ADR-102: only in a backup, whose records these are, in this order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) books: Vec<crate::engine::BookInfo>,
+    /// ADR-103: our devices yet to hear that books sync here no more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) books_off: Vec<termchat_core::proto::Ed25519Key>,
     /// ADR-030 amendment 1: per relay, when a link to it was last up.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub synced_at: BTreeMap<String, u64>,
@@ -2672,6 +2675,7 @@ impl Data {
         self.undeleted.clear();
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
+        self.books_off.clear();
         self.away = None;
         self.read_envelopes.clear();
         for ai in &mut self.ai_contacts {

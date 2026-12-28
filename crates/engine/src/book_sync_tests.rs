@@ -71,6 +71,10 @@ fn add(e: &mut Engine) -> BookId {
     e.add_book(written).unwrap()
 }
 
+fn says(on: bool) -> Body {
+    Body::BookSync { on, again: false }
+}
+
 /// What must be the same on every device.
 fn state(b: &BookInfo) -> (Place, BookVersion, Vec<Bookmark>, Vec<(Place, BookVersion)>) {
     let mut gone = b.unmarked.clone();
@@ -282,7 +286,13 @@ async fn a_switch_that_is_off_takes_nothing() {
     e.books_on = false;
     e.book_in(from, gone());
     e.books_on = true;
-    assert_eq!(e.books_here().len(), 1);
+    // Nor from a device that has not said that it syncs, or not any more.
+    e.book_in(from, gone());
+    e.book_in(from, says(true));
+    e.book_in(from, says(false));
+    e.book_in(from, other());
+    assert_eq!((e.books_here().len(), e.books_elsewhere().len()), (1, 0));
+    e.book_in(from, says(true));
     e.book_in(from, other());
     assert_eq!(e.books_elsewhere().len(), 1);
     // The place changed while nobody was there to hear: it is still owed.
@@ -296,6 +306,7 @@ async fn a_switch_that_is_off_takes_nothing() {
     std::fs::write(index.join("x"), "").unwrap();
     e.book_in(from, gone());
     assert!(e.set_books_sync(false).is_err());
+    assert!(e.books_off(false).is_err() && e.books_on, "it still syncs");
     assert_eq!((e.books_here().len(), e.books_elsewhere().len()), (1, 1));
     assert!(book_file_exists(&e, &id));
     std::fs::remove_dir_all(&index).unwrap();
@@ -317,11 +328,12 @@ async fn a_place_outside_the_book_opens_at_the_start() {
     let (mut e, dir) = offline("book-sync-place");
     let id = add(&mut e);
     e.set_books_sync(true).unwrap();
+    e.book_in([2; 32], says(true));
     let far = Place {
         chapter: u32::MAX,
         paragraph: u32::MAX,
     };
-    let place = wire(far, version(u64::MAX, 2));
+    let place = wire(far, version(latest(), 2));
     e.book_in([2; 32], Body::BookPlace { id, place });
     assert_eq!(e.books_here()[0].place, far);
     let mut reader = e.open_book(&id).unwrap();
@@ -361,4 +373,68 @@ async fn a_contact_has_no_say_in_our_books() {
         (1, 0)
     );
     assert!(e[1].shelf.as_ref().unwrap().peers.is_empty());
+}
+
+/// Audit 2026-12-28: a broken device of ours must not end the sync for good.
+#[tokio::test]
+async fn a_version_from_the_far_future_is_refused() {
+    let (mut e, dir) = offline("book-sync-future");
+    let id = add(&mut e);
+    e.set_books_sync(true).unwrap();
+    let from = [2; 32];
+    e.book_in(from, says(true));
+    let far = version(latest() + 60_000, 2);
+    let place = wire(at(9), far);
+    e.book_in(from, Body::BookPlace { id, place });
+    let mut there = mark(0, 3, Some("x"), far);
+    there.id = id;
+    e.book_in(from, Body::BookMarks { marks: vec![there] });
+    let books = vec![here(9, 1, place), here(8, far.at, BookPlace::default())];
+    e.book_in(from, Body::BookList { books });
+    let b = &e.books_here()[0];
+    assert!(b.place == at(0) && b.bookmarks.is_empty() && e.books_elsewhere().is_empty());
+
+    // Removals dated ahead do not push out a later one of ours.
+    for n in 0..MAX_GONE as u64 {
+        let mut gone = said(0, latest(), BookState::Gone);
+        gone.id[..8].copy_from_slice(&n.to_le_bytes());
+        e.book_in(from, Body::BookList { books: vec![gone] });
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    e.remove_book_everywhere(&id).unwrap();
+    let mut last = said(0, latest(), BookState::Gone);
+    last.id = [255; 16];
+    e.book_in(from, Body::BookList { books: vec![last] });
+    assert!(e.shelf.as_ref().unwrap().is_gone(&id));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Audit 2026-12-28: a book had again is not stopped by the word of the time
+/// before, which goes out with every full list.
+#[tokio::test]
+async fn an_old_not_here_does_not_stop_a_book_on_its_way() {
+    let (mut e, dir) = offline("book-sync-again");
+    let from = [2; 32];
+    e.set_books_sync(true).unwrap();
+    e.book_in(from, says(true));
+    let list = |books| Body::BookList { books };
+    e.book_in(from, list(vec![here(1, 10, BookPlace::default())]));
+    e.get_book(&[1; 16]).unwrap();
+    e.book_in(from, list(vec![said(1, 5, BookState::NotHere)]));
+    assert!(e.getting_book().is_some());
+    e.book_in(from, list(vec![said(1, 11, BookState::NotHere)]));
+    assert!(e.getting_book().is_none());
+
+    let id = add(&mut e);
+    let index = e.shelf.as_mut().unwrap();
+    index.left.push((id, 1));
+    let mut book = index.books.remove(0);
+    book.held(from, 1, true);
+    index.elsewhere.push(book.clone());
+    let path = data::books_dir(&e.path).join(file_name(&id));
+    std::fs::copy(&path, path.with_extension("new")).unwrap();
+    let made = NewFile(Some(path.with_extension("new")));
+    e.add_book(WrittenBook { info: book, made }).unwrap();
+    assert!(e.shelf.as_ref().unwrap().left.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
