@@ -120,6 +120,8 @@ v           select paragraphs: ↑ / ↓ choose, → / ← more or less;
 h           highlights: n note, 1-4 colour, d remove
 B           on a picked message with a quote: find it in your books
 c           colours: theme, paper, sepia, night
+w           margins: small, normal, large
+o           in the list: order by recent, title, author
 s           in the list: sync with your linked devices
 g           go to where you read on another device";
 

@@ -151,6 +151,7 @@ impl Pal {
                 .push(hack);
         }
         markdown::add_bold_font(&mut fonts);
+        markdown::add_serif_font(&mut fonts);
         ctx.set_fonts(fonts);
     }
 

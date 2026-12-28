@@ -130,12 +130,6 @@ impl Main {
         self.engine.books_here().iter().find(|b| b.id == *id)
     }
 
-    /// The list: books that are here, then those only on our other devices.
-    pub fn books_listed(&self) -> impl Iterator<Item = &BookInfo> {
-        let here = self.engine.books_here().iter();
-        here.chain(self.engine.books_elsewhere())
-    }
-
     /// The bookmarks of the page that is open.
     pub fn marks_here(&self, r: &Reading) -> Vec<Place> {
         let pages = r.pages.borrow();
@@ -265,6 +259,7 @@ impl Main {
 
     fn open_book(&mut self, id: BookId) -> Result<Popup, String> {
         let reader = self.engine.open_book(&id)?;
+        self.engine.book_opened(&id);
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
         Ok(Popup::Book(Box::new(Reading {
@@ -285,11 +280,11 @@ impl Main {
 
     pub fn on_books_key(&mut self, at: usize, k: KeyEvent) -> Option<Popup> {
         let here = self.engine.books_here().len();
-        let last = self.books_listed().count().saturating_sub(1);
+        let books = self.engine.books_listed();
+        let last = books.len().saturating_sub(1);
         // The list may have got shorter on another device.
         let at = at.min(last);
-        let chosen = self.books_listed().nth(at);
-        let chosen = chosen.map(|b| (b.id, b.title.clone()));
+        let chosen = books.get(at).map(|b| (b.id, b.title.clone()));
         match (k.code, chosen) {
             (KeyCode::Esc, _) => None,
             (KeyCode::Up, _) => Some(Popup::Books(at.saturating_sub(1))),
@@ -310,6 +305,13 @@ impl Main {
                 let on = !self.engine.books_sync();
                 Some(match self.engine.set_books_sync(on) {
                     Ok(()) => Popup::Books(at),
+                    Err(e) => Popup::Notice(e),
+                })
+            }
+            (KeyCode::Char('o'), _) => {
+                let next = self.engine.book_order().next();
+                Some(match self.engine.set_book_order(next) {
+                    Ok(()) => Popup::Books(0),
                     Err(e) => Popup::Notice(e),
                 })
             }
@@ -478,6 +480,12 @@ impl Main {
                 let next = self.engine.book_colours().next();
                 self.engine.set_book_colours(next)?;
                 self.status = format!("colours: {}", next.name());
+            }
+            KeyCode::Char('w') => {
+                let mut style = self.engine.book_style();
+                style.margins = style.margins.next();
+                self.engine.set_book_style(style)?;
+                self.status = format!("margins: {}", style.margins.name());
             }
             _ => {}
         }

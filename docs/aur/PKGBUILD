@@ -39,5 +39,5 @@ package() {
   install -Dm644 "$gui/termchat.png" \
     "${pkgdir}/usr/share/icons/hicolor/512x512/apps/termchat.png"
   install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" \
-    "$gui/LICENSE" "$gui/LICENSE.Hack.txt" "$gui/LICENSE.lyrebird" "$gui/LICENSE-GPL3.lyrebird.txt"
+    "$gui/LICENSE" "$gui/LICENSE.Hack.txt" "$gui/OFL.PTSerif.txt" "$gui/LICENSE.lyrebird" "$gui/LICENSE-GPL3.lyrebird.txt"
 }

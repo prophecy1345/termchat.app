@@ -406,6 +406,7 @@ async fn a_backup_brings_the_books_back() {
     assert!(x.data.books.is_empty(), "the list is in one place only");
     let info = x.books().unwrap()[0].clone();
     assert_eq!((info.id, info.place, info.bookmarks.len()), (a, place, 1));
+    assert!(e.books().unwrap()[0].opened > 0 && info.opened == 0);
     let mut r = x.open_book(&a).unwrap();
     assert_eq!(r.chapter(8).unwrap(), book(9).chapters[8]);
     assert_eq!(**r.picture(0).unwrap().as_ref().unwrap(), picture);
@@ -992,4 +993,43 @@ async fn a_book_added_again_replaces_the_old_copy() {
     assert_eq!(files(&e).len(), 2, "the list and one book");
     assert!(e.open_book(&new).unwrap().note(0).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR-104: the look of a page and the order of the list are kept.
+#[tokio::test]
+async fn the_list_has_the_order_asked_for() {
+    let (mut e, state) = offline("shelf-order");
+    let mut named = |title: &str, author: &str| {
+        let mut b = book(1);
+        (b.title, b.author) = (title.into(), author.into());
+        add(&mut e, &b, &[])
+    };
+    let beta = named("beta", "");
+    let alpha = named("Alpha", "Zoe");
+    let gamma = named("\u{413}амма", "Ann");
+    let order = |e: &Engine| -> Vec<_> { e.books_listed().iter().map(|b| b.id).collect() };
+    assert_eq!(order(&e), [gamma, alpha, beta], "added last, first");
+    // A clock set back does not matter.
+    let ahead = sync::millis() + 1_000_000;
+    e.shelf.as_mut().unwrap().books[1].opened = ahead;
+    e.book_opened(&beta);
+    assert_eq!(order(&e), [beta, alpha, gamma]);
+    e.set_book_order(BookOrder::Title).unwrap();
+    assert_eq!(order(&e), [alpha, beta, gamma]);
+    e.set_book_order(BookOrder::Author).unwrap();
+    assert_eq!(order(&e), [gamma, alpha, beta], "without an author, last");
+    let style = BookStyle {
+        spacing: BookStep::Large,
+        justified: true,
+        font: BookFont::Serif,
+        ..BookStyle::default()
+    };
+    e.set_book_style(style).unwrap();
+    again(&mut e);
+    assert_eq!(e.books().unwrap().len(), 3);
+    assert_eq!((e.book_style(), e.book_order()), (style, BookOrder::Author));
+    assert_eq!(order(&e), [gamma, alpha, beta]);
+    e.set_book_order(BookOrder::Recent).unwrap();
+    assert_eq!(order(&e), [beta, alpha, gamma]);
+    let _ = std::fs::remove_dir_all(state.parent().unwrap());
 }

@@ -216,6 +216,19 @@ class Model(private val context: Context) : Listener {
     var reading by mutableStateOf<Reading?>(null)
         private set
 
+    /** ADR-104: the volume keys turn the pages of a book; off by default. */
+    var volumeTurns by mutableStateOf(prefs.getBoolean("volume_turns", false))
+        private set
+
+    fun volumeTurns(on: Boolean) {
+        volumeTurns = on
+        prefs.edit().putBoolean("volume_turns", on).apply()
+    }
+
+    /** What the volume keys turn now: only the page itself, and never while they are needed for sound. */
+    fun volumePage(): Reading? =
+        reading?.takeIf { volumeTurns && screen == Screen.Book && !it.covered && call == null && !voices.busy }
+
     /** The engine keeps the switch: a backup with books turns it on. */
     fun booksOn(on: Boolean, erase: Boolean = false) = bookSlow { it.setBooks(on, erase) }
 
@@ -851,6 +864,7 @@ class Model(private val context: Context) : Listener {
         callsOn = false
         voiceOn = false
         noVoiceOn = false
+        volumeTurns = false
         aiContactsOn = false
         aiForm = false
         picking = null

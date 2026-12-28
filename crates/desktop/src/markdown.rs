@@ -30,6 +30,27 @@ pub fn add_bold_font(fonts: &mut egui::FontDefinitions) {
     fonts.families.insert(bold_family(), family);
 }
 
+/// ADR-104: a serif for books, its regular and its bold.
+pub(crate) fn serif_family(bold: bool) -> egui::FontFamily {
+    egui::FontFamily::Name(if bold { "serif-bold" } else { "serif" }.into())
+}
+
+pub fn add_serif_font(fonts: &mut egui::FontDefinitions) {
+    // PT Serif, unmodified. See OFL.PTSerif.txt.
+    let regular: &[u8] = include_bytes!("../assets/PTSerif-Regular.ttf");
+    let bold: &[u8] = include_bytes!("../assets/PTSerif-Bold.ttf");
+    for (is_bold, data) in [(false, regular), (true, bold)] {
+        let family = serif_family(is_bold);
+        let name = family.to_string();
+        let data = egui::FontData::from_static(data);
+        fonts.font_data.insert(name.clone(), Arc::new(data));
+        // What it lacks comes from the others.
+        let mut all = vec![name];
+        all.extend_from_slice(&fonts.families[&egui::FontFamily::Proportional]);
+        fonts.families.insert(family, all);
+    }
+}
+
 /// The format buttons, then the emoji button: (format picked, emoji button).
 /// `more`: what else goes in the row.
 pub fn toolbar(

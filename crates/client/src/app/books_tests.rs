@@ -580,6 +580,49 @@ async fn a_book_added_again_asks_to_replace_the_old_copy() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// ADR-104: the margins are the window's width; the list has an order.
+#[tokio::test(flavor = "multi_thread")]
+async fn margins_and_the_order_of_the_list_are_chosen() {
+    let (dir, mut app) = deck("books-look");
+    switch(&mut app);
+    for name in ["Long Way", "Apples"] {
+        let path = dir.join("a.fb2");
+        std::fs::write(&path, fb2().replace("Long Way", name)).unwrap();
+        add_from_disk(&mut app, &path);
+    }
+    let first = |app: &mut App| {
+        let shot = draw(app, BIG).all();
+        let at = |name| shot.find(name).unwrap();
+        at("Apples") < at("Long Way")
+    };
+    main(&mut app).popup = Some(Popup::Books(0));
+    assert!(first(&mut app), "added last");
+    // Opened, the other one comes first.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let width = |app: &mut App| {
+        let shot = draw(app, (120, 24)).all();
+        shot.lines().map(|l| l.matches('─').count()).max().unwrap()
+    };
+    let normal = width(&mut app);
+    char(&mut app, 'w');
+    let large = width(&mut app);
+    assert_eq!(reading(&mut app).size.get().0, 56);
+    char(&mut app, 'w');
+    assert!(large < normal && normal < width(&mut app));
+    press(&mut app, KeyCode::Esc);
+    main(&mut app).popup = Some(Popup::Books(1));
+    assert!(!first(&mut app));
+    char(&mut app, 'o');
+    assert!(first(&mut app));
+    assert!(draw(&app, BIG).all().contains("o order: title"));
+    assert!(matches!(main(&mut app).popup, Some(Popup::Books(0))));
+    for size in SIZES {
+        draw(&app, size);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// ADR-104: paragraphs chosen by keys, marked, noted, quoted and found.
 #[tokio::test(flavor = "multi_thread")]
 async fn paragraphs_are_highlighted_quoted_and_found_again() {
@@ -812,7 +855,7 @@ async fn a_book_from_another_device_is_got_read_and_removed() {
     assert!(draw(&app, BIG).all().contains("Sync with my devices: off"));
     char(&mut app, 's');
     run_both(&mut app, &mut there, "the list", |app, _| {
-        main(app).books_listed().count() == 1
+        main(app).engine.books_listed().len() == 1
     })
     .await;
     let shot = draw(&app, BIG).all();
@@ -889,7 +932,7 @@ async fn a_book_from_another_device_is_got_read_and_removed() {
 
     // And from here: off this device first, then everywhere.
     let id = add_to(&mut there);
-    let listed = |app: &mut App, _: &mut Engine| main(app).books_listed().count() == 1;
+    let listed = |app: &mut App, _: &mut Engine| main(app).engine.books_listed().len() == 1;
     run_both(&mut app, &mut there, "the second book", listed).await;
     press(&mut app, KeyCode::Enter);
     run_both(&mut app, &mut there, "it is here", |app, _| {
@@ -903,10 +946,10 @@ async fn a_book_from_another_device_is_got_read_and_removed() {
     char(&mut app, 'd');
     assert!(draw(&app, BIG).all().contains("ALL your devices"));
     press(&mut app, KeyCode::Esc);
-    assert_eq!(main(&mut app).books_listed().count(), 1);
+    assert_eq!(main(&mut app).engine.books_listed().len(), 1);
     char(&mut app, 'd');
     char(&mut app, 'y');
-    assert_eq!(main(&mut app).books_listed().count(), 0);
+    assert_eq!(main(&mut app).engine.books_listed().len(), 0);
     run_both(&mut app, &mut there, "gone there", |_, e| {
         !e.books_here().iter().any(|b| b.id == id)
     })

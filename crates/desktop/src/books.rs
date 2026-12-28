@@ -6,15 +6,15 @@ use termchat_engine::Engine;
 use termchat_engine::books::Paragraph;
 use termchat_engine::data;
 use termchat_engine::engine::{
-    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, Follow, Found, HIGHLIGHT_NAMES,
-    Highlight, MAX_HIGHLIGHT, Place,
+    AddingBook, BOOK_SIZES, BookColours, BookFont, BookId, BookInfo, BookOrder, BookStep,
+    BookStyle, Follow, Found, HIGHLIGHT_NAMES, Highlight, MAX_HIGHLIGHT, Place,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::pages::{Pages, Search, Spot};
 use termchat_engine::picture::reencode;
 use zeroize::Zeroizing;
 
-use crate::book_page::{self, Ink, Marks, Page, Touch};
+use crate::book_page::{self, Face, Ink, Marks, Page, Touch};
 use crate::chat::{Chat, Pal};
 use crate::dialog::Dialog;
 use crate::sprites;
@@ -106,6 +106,7 @@ enum Press {
     Failed(String),
     Size(u8),
     Colours(BookColours),
+    Style(BookStyle),
     Select(Spot, Spot),
     Choose(Highlight),
     Unselect,
@@ -279,6 +280,7 @@ impl Chat {
 
     fn open_book(&mut self, id: BookId) -> Result<Reading, String> {
         let reader = self.engine.open_book(&id)?;
+        self.engine.book_opened(&id);
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
         Ok(Reading {
@@ -351,14 +353,30 @@ impl Chat {
         let mut remove = None;
         let mut get = None;
         let mut stop = false;
+        let order = self.engine.book_order();
+        let mut new = order;
+        if self.engine.books_listed().len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(small("Order"));
+                for o in BookOrder::ALL {
+                    ui.selectable_value(&mut new, o, o.name());
+                }
+            });
+        }
+        if new != order
+            && let Err(e) = self.engine.set_book_order(new)
+        {
+            self.status = e;
+        }
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                let elsewhere = self.engine.books_elsewhere();
-                if self.engine.books_here().is_empty() && elsewhere.is_empty() {
+                let books = self.engine.books_listed();
+                let (here, elsewhere) = books.split_at(self.engine.books_here().len());
+                if books.is_empty() {
                     ui.label(RichText::new("No books yet.").color(p.dim));
                 }
-                for b in self.engine.books_here() {
+                for &b in here {
                     ui.horizontal(|ui| {
                         ui.set_height(30.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -375,7 +393,7 @@ impl Chat {
                         });
                     });
                 }
-                for b in elsewhere {
+                for &b in elsewhere {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.link(RichText::new("Remove").color(p.dim)).clicked() {
@@ -427,6 +445,8 @@ impl Chat {
 
     fn read_book(&self, ui: &mut egui::Ui, p: &Pal, r: &mut Reading) -> Option<Press> {
         let (size, colours) = (self.engine.book_size(), self.engine.book_colours());
+        let style = self.engine.book_style();
+        let face = Face { size, style };
         let marks = self.book(&r.id).map_or(&[][..], |b| &b.bookmarks);
         let mut press = None;
         egui::Frame::new()
@@ -479,15 +499,18 @@ impl Chat {
                             press = Some(Press::Size(to));
                         }
                     }
-                    egui::ComboBox::from_id_salt("book-colours")
-                        .selected_text(colours.name())
-                        .show_ui(ui, |ui| {
-                            for c in BookColours::ALL {
-                                if ui.selectable_label(c == colours, c.name()).clicked() {
-                                    press = Some(Press::Colours(c));
-                                }
-                            }
-                        });
+                    let menu = egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    let mut new = (style, colours);
+                    egui::containers::menu::MenuButton::new("Page look")
+                        .config(menu)
+                        .ui(ui, |ui| page_look(ui, &mut new));
+                    if new.0 != style {
+                        press = Some(Press::Style(new.0));
+                    }
+                    if new.1 != colours {
+                        press = Some(Press::Colours(new.1));
+                    }
                 });
             });
         let rgb = |c: u32| {
@@ -517,7 +540,7 @@ impl Chat {
                     List::Highlights => highlight_list(ui, r, &colour),
                     _ => book_marks(ui, r, list, marks),
                 });
-            return asked.inner.or(press).or(over_page(ui.ctx(), p, r, size));
+            return asked.inner.or(press).or(over_page(ui.ctx(), p, r, face));
         }
         let keys = self.dialog.is_none() && r.note.is_none() && r.ask.is_none();
         let chapter = r.pages.chapter;
@@ -532,7 +555,7 @@ impl Chat {
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 8)))
             .show_separator_line(false);
         foot.show(ui, |ui| page_numbers(ui, r, text));
-        let touch = r.page.show(ui, &mut r.pages, ink, size, &marks, keys);
+        let touch = r.page.show(ui, &mut r.pages, ink, face, &marks, keys);
         let touch = touch.map(|t| match t {
             Touch::Turn(by) => Press::Turn(by),
             Touch::Note(n) => Press::Note(n),
@@ -542,7 +565,7 @@ impl Chat {
             Touch::Unselect => Press::Unselect,
         });
         let press = press.or_else(|| selection_bar(ui, p, r, &colour, keys));
-        press.or(touch).or(over_page(ui.ctx(), p, r, size))
+        press.or(touch).or(over_page(ui.ctx(), p, r, face))
     }
 
     /// False: the book closes.
@@ -586,6 +609,7 @@ impl Chat {
             Press::Failed(e) => Err(e),
             Press::Size(size) => self.engine.set_book_size(size),
             Press::Colours(colours) => self.engine.set_book_colours(colours),
+            Press::Style(style) => self.engine.set_book_style(style),
             Press::Select(from, to) => {
                 let mark = Highlight::new(r.pages.chapter, from, to, 0, "");
                 r.chosen = Some(Chosen {
@@ -814,6 +838,33 @@ fn highlight_list(ui: &mut egui::Ui, r: &Reading, colour: &dyn Fn(u8) -> Color32
     press
 }
 
+fn page_look(ui: &mut egui::Ui, (style, colours): &mut (BookStyle, BookColours)) {
+    egui::Grid::new("page-look").show(ui, |ui| {
+        ui.label("Font");
+        for font in BookFont::ALL {
+            ui.selectable_value(&mut style.font, font, font.name());
+        }
+        ui.end_row();
+        for (name, step) in [
+            ("Line spacing", &mut style.spacing),
+            ("Margins", &mut style.margins),
+        ] {
+            ui.label(name);
+            for to in BookStep::ALL {
+                ui.selectable_value(step, to, to.name());
+            }
+            ui.end_row();
+        }
+    });
+    ui.checkbox(&mut style.justified, "Justified");
+    ui.horizontal(|ui| {
+        ui.label("Colours");
+        for c in BookColours::ALL {
+            ui.selectable_value(colours, c, c.name());
+        }
+    });
+}
+
 /// Where one is: in the chapter, and in the book as on every device.
 fn page_numbers(ui: &mut egui::Ui, r: &Reading, colour: Color32) {
     let small = |text: String| RichText::new(text).small().color(colour);
@@ -827,7 +878,7 @@ fn page_numbers(ui: &mut egui::Ui, r: &Reading, colour: Color32) {
 }
 
 /// A footnote or the question for a page, over the page.
-fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, size: u8) -> Option<Press> {
+fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, face: Face) -> Option<Press> {
     let mut press = None;
     if let Some((place, text)) = &r.note {
         let modal = egui::Modal::new(egui::Id::unique("footnote")).show(ctx, |ui| {
@@ -837,13 +888,13 @@ fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, size: u8) -> Option<
                 text: p.text,
                 accent: p.text,
             };
-            let points = f32::from(size);
+            let points = face.points();
             egui::ScrollArea::vertical()
                 .max_height(ctx.content_rect().height() * 0.6)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for p in text {
-                        let galley = book_page::galley(ui, p, ui.available_width(), points, ink);
+                        let galley = book_page::galley(ui, p, ui.available_width(), face, ink);
                         ui.horizontal(|ui| {
                             ui.add_space(book_page::indent(p, points));
                             ui.add(egui::Label::new(galley).selectable(false));
@@ -1284,6 +1335,16 @@ mod tests {
         w.shown();
         assert_eq!(w.chat.engine.book_size(), 20);
         assert!(w.reading().pages.has(place));
+        // ADR-104: so do another font and spacing; the menu stays for more.
+        w.click("Page look");
+        w.click("serif");
+        w.click("Justified");
+        w.shown();
+        let style = w.chat.engine.book_style();
+        assert!(style.justified && style.font == BookFont::Serif);
+        assert!(w.reading().pages.has(place));
+        w.click("Page look");
+        w.shown();
         w.ribbon("chapter 2 line");
         assert!(bookmarks(&w).is_empty());
         let place = w.reading().place();

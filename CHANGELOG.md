@@ -3,6 +3,28 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.101.0
+
+- **Books are read by pages** (ADR-104): turn them with a swipe or a press on the
+  side on Android, a press, the arrows or the wheel on the desktop, the arrows
+  in the terminal, where chapters move to `[` and `]`. A press in the top right
+  corner sets a bookmark, shown there as a ribbon. The page number of the book
+  is the same on all your devices.
+- **Footnotes** stand out and open over the page. A book added earlier gets them
+  when you add it again: the app offers to replace the copy you have and moves
+  your place, bookmarks and highlights to the new one.
+- **Search in the book**, **Go to page**, and a way back after a jump.
+- **Highlights** in four colours, with a note if you want one. They go to your
+  own devices with the bookmarks, when the sync is on.
+- **Quote** puts selected text into the message field of a chat you choose; you
+  send it. **Find in my books** opens the place of a quote you received, if the
+  book is on this device.
+- **The look of a page:** font, line spacing, margins, justified text;
+  hyphenation on Android. The list of books is ordered by recent, title or
+  author. On Android the volume keys can turn pages, once you turn that on.
+- **Android:** text shared from another app is added to the message you were
+  writing instead of replacing it.
+
 ## 0.100.1
 
 - **`termchat watch monitor`** reads what waits on the relay before it reports

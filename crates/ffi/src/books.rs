@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use termchat_engine::books::{Chapter, Kind, Paragraph};
 use termchat_engine::engine::{
-    AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, HIGHLIGHT_NAMES,
-    Highlight, Place, quoted,
+    AddingBook, BOOK_SIZES, BookColours, BookFont, BookId, BookInfo, BookReader, Follow,
+    HIGHLIGHT_NAMES, Highlight, Place, quoted,
 };
 use termchat_engine::{Engine, pages, picture};
 use zeroize::Zeroizing;
@@ -64,7 +64,31 @@ pub struct BookLook {
     pub back: Option<u32>,
     pub text: Option<u32>,
     pub accent: Option<u32>,
+    /// ADR-104: the height of a line, in sizes of its text.
+    pub line: f32,
+    pub spacing: String,
+    /// 0 to 2.
+    pub margins: u8,
+    pub margins_name: String,
+    pub justified: bool,
+    pub font: BookFace,
     pub highlights: Vec<HighlightColour>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum BookFace {
+    Sans,
+    Serif,
+    Mono,
+}
+
+/// What of a page's look goes to its next step.
+#[derive(uniffi::Enum)]
+pub enum BookLookStep {
+    Spacing,
+    Margins,
+    Justified,
+    Font,
 }
 
 #[derive(uniffi::Record)]
@@ -334,6 +358,11 @@ impl OpenBook {
         Some(Sides { width, height })
     }
 
+    /// The language the book names, or empty.
+    pub fn lang(&self) -> String {
+        self.read(|r| r.lang().into())
+    }
+
     /// The text of chapter `n` from one character up to another.
     pub fn text(&self, n: u32, from: TextPlace, to: TextPlace) -> Result<String> {
         Ok(self.at(n)?.text(from.into(), to.into()))
@@ -468,12 +497,16 @@ impl Account {
     }
 
     pub fn books(&self) -> Result<Vec<BookView>> {
-        Ok(self.lock().books()?.iter().map(view).collect())
+        let mut e = self.lock();
+        let here = e.books()?.len();
+        Ok(e.books_listed().into_iter().take(here).map(view).collect())
     }
 
     /// ADR-103: those only on our other devices, once `books` was read.
     pub fn books_elsewhere(&self) -> Vec<BookView> {
-        self.lock().books_elsewhere().iter().map(view).collect()
+        let e = self.lock();
+        let here = e.books_here().len();
+        e.books_listed().into_iter().skip(here).map(view).collect()
     }
 
     /// Whether books sync; `None`: there is no device to sync with.
@@ -548,6 +581,7 @@ impl Account {
         let id = book_id(&id)?;
         let mut e = self.lock();
         let reader = Mutex::new(e.open_book(&id)?);
+        e.book_opened(&id);
         // After opening: that mends a place outside the book.
         let info = e.books_here().iter().find(|b| b.id == id);
         let place = info.map(|b| b.place).unwrap_or_default();
@@ -712,7 +746,18 @@ impl Account {
     pub fn book_look(&self, dark: bool) -> BookLook {
         let e = self.lock();
         let colours = e.book_colours();
+        let style = e.book_style();
         BookLook {
+            line: style.line(),
+            spacing: style.spacing.name().into(),
+            margins: style.margins.pick([0, 1, 2]),
+            margins_name: style.margins.name().into(),
+            justified: style.justified,
+            font: match style.font {
+                BookFont::Sans => BookFace::Sans,
+                BookFont::Serif => BookFace::Serif,
+                BookFont::Mono => BookFace::Mono,
+            },
             size: e.book_size(),
             colours: colours.name().into(),
             back: colours.pair().map(|(back, _)| back),
@@ -737,6 +782,29 @@ impl Account {
             true => Ok(e.set_book_size(size)?),
             false => Ok(()),
         }
+    }
+
+    pub fn change_book_look(&self, what: BookLookStep) -> Result<()> {
+        let mut e = self.lock();
+        let mut style = e.book_style();
+        match what {
+            BookLookStep::Spacing => style.spacing = style.spacing.next(),
+            BookLookStep::Margins => style.margins = style.margins.next(),
+            BookLookStep::Justified => style.justified = !style.justified,
+            BookLookStep::Font => style.font = style.font.next(),
+        }
+        Ok(e.set_book_style(style)?)
+    }
+
+    /// The order of the list: "recent", "title" or "author".
+    pub fn book_order(&self) -> String {
+        self.lock().book_order().name().into()
+    }
+
+    pub fn next_book_order(&self) -> Result<()> {
+        let mut e = self.lock();
+        let next = e.book_order().next();
+        Ok(e.set_book_order(next)?)
     }
 
     pub fn next_book_colours(&self) -> Result<()> {

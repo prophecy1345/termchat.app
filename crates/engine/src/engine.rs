@@ -105,8 +105,9 @@ pub use shelf::notes::{
     HIGHLIGHT_NAMES, Highlight, MAX_HIGHLIGHT, MAX_QUOTE, QuoteSearch, part_of, quoted,
 };
 pub use shelf::{
-    AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
-    BookWriter, Bookmark, Follow, Found, MAX_FOUND, Place, WrittenBackup, WrittenBook,
+    AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookFont, BookId, BookInfo,
+    BookOrder, BookReader, BookStep, BookStyle, BookWriter, Bookmark, Follow, Found, MAX_FOUND,
+    Place, WrittenBackup, WrittenBook,
 };
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};

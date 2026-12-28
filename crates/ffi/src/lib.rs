@@ -5064,6 +5064,9 @@ mod tests {
         assert!(a.highlights(open.clone()).is_empty());
         a.resize_book(true).unwrap();
         a.next_book_colours().unwrap();
+        a.change_book_look(books::BookLookStep::Justified).unwrap();
+        a.change_book_look(books::BookLookStep::Margins).unwrap();
+        a.next_book_order().unwrap();
         drop((open, a));
 
         // The engine keeps the switch: nothing is set again after an unlock.
@@ -5073,6 +5076,7 @@ mod tests {
         assert!(a.books_on() && a.books_size() > 0);
         let look = a.book_look(true);
         assert_eq!((look.size, look.colours.as_str()), (20, "paper"));
+        assert!(look.justified && look.margins == 2 && a.book_order() == "title");
         let book = a.books().unwrap().remove(0);
         assert_eq!((book.paragraph, book.bookmarks.len()), (1, 1));
         assert_eq!(book.bookmarks[0].words, "first1 words");

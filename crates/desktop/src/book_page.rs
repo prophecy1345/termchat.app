@@ -7,23 +7,20 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::text::{CharIndex, LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Event, FontId, Galley, MouseWheelUnit, Pos2, Rect, Role,
-    Sense, Vec2, WidgetInfo, vec2,
+    self, Align, Color32, CursorIcon, Event, FontFamily, FontId, Galley, MouseWheelUnit, Pos2,
+    Rect, Role, Sense, Vec2, WidgetInfo, vec2,
 };
 use termchat_engine::books::{Kind, Paragraph};
-use termchat_engine::engine::{Found, Highlight, part_of};
+use termchat_engine::engine::{BookFont, BookStyle, Found, Highlight, part_of};
 use termchat_engine::icons::{self, Icon};
 use termchat_engine::pages::{self, Pages, Spot};
 use termchat_engine::picture::{MAX_PIXELS, Picture, decode, sides};
 
-use crate::sprites;
+use crate::{markdown, sprites};
 
-/// The widest a line of a book gets.
-const COLUMN: f32 = 700.0;
 /// Pictures decoded at once.
 const DECODING: usize = 2;
-/// Beside the text, and over it: the ribbon hangs there.
-const SIDE: f32 = 20.0;
+/// Over the text: the ribbon hangs there.
 const TOP: f32 = 30.0;
 /// The corner that sets a bookmark.
 const CORNER: f32 = 56.0;
@@ -35,6 +32,26 @@ const NOTCH: f32 = 50.0;
 pub struct Ink {
     pub text: Color32,
     pub accent: Color32,
+}
+
+/// How the text looks.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Face {
+    pub size: u8,
+    pub style: BookStyle,
+}
+
+impl Face {
+    pub fn points(self) -> f32 {
+        f32::from(self.size)
+    }
+
+    /// The widest a line gets, and the least there is beside it.
+    fn margins(self) -> (f32, f32) {
+        self.style
+            .margins
+            .pick([(900.0, 10.0), (700.0, 20.0), (520.0, 60.0)])
+    }
 }
 
 /// What a press on the page asks for.
@@ -85,7 +102,7 @@ struct Piece {
 #[derive(Default)]
 pub struct Page {
     /// The chapter, room and text size it was laid out for.
-    of: Option<(u32, Vec2, u8)>,
+    of: Option<(u32, Vec2, Face)>,
     blocks: Vec<Block>,
     /// Width and height of the picture in each paragraph that has one.
     sides: HashMap<usize, Vec2>,
@@ -168,8 +185,8 @@ impl Page {
         self.pictures.values().any(shown)
     }
 
-    fn lay_out(&mut self, ui: &egui::Ui, pages: &mut Pages, room: Vec2, size: u8) {
-        let of = Some((pages.chapter, room, size));
+    fn lay_out(&mut self, ui: &egui::Ui, pages: &mut Pages, room: Vec2, face: Face) {
+        let of = Some((pages.chapter, room, face));
         if self.of == of && pages.is_laid() {
             return;
         }
@@ -177,15 +194,16 @@ impl Page {
             self.measure_pictures(pages);
         }
         self.of = of;
-        let points = f32::from(size);
+        let points = face.points();
         let paragraphs = &pages.text.paragraphs;
         let blocks = (paragraphs.iter().enumerate()).map(|(n, p)| {
             if let Paragraph::Picture(_) = p {
                 // A small one is not blown up; a tall one is made to fit.
-                let own = (self.sides.get(&n)).map_or(vec2(room.x, points * 1.45), |own| {
-                    let by = (room.x / own.x.max(1.0)).min(room.y / own.y.max(1.0));
-                    *own * by.min(1.0)
-                });
+                let own =
+                    (self.sides.get(&n)).map_or(vec2(room.x, points * face.style.line()), |own| {
+                        let by = (room.x / own.x.max(1.0)).min(room.y / own.y.max(1.0));
+                        *own * by.min(1.0)
+                    });
                 let block = Block {
                     tops: vec![0.0, own.y],
                     width: own.x,
@@ -198,7 +216,7 @@ impl Page {
                 text: Color32::WHITE,
                 accent: Color32::WHITE,
             };
-            let galley = galley(ui, p, room.x, points, ink);
+            let galley = galley(ui, p, room.x, face, ink);
             let mut at = 0;
             let chars = galley.rows.iter().map(|r| {
                 let from = at;
@@ -275,7 +293,7 @@ impl Page {
     }
 
     /// The character nearest to `at`, a position on the page.
-    fn spot(&self, ui: &egui::Ui, pages: &Pages, at: Pos2, size: f32) -> Option<Spot> {
+    fn spot(&self, ui: &egui::Ui, pages: &Pages, at: Pos2, face: Face) -> Option<Spot> {
         let away = |p: &Piece| (p.y - at.y).max(at.y - (p.y + p.bottom - p.top)).max(0.0);
         let text = |p: &Piece| matches!(pages.text.paragraphs[p.block], Paragraph::Text { .. });
         let pieces = self.pieces(pages, 0).into_iter().filter(text);
@@ -291,7 +309,7 @@ impl Page {
         };
         // Not into the lines of the pages beside.
         let y = (at.y - piece.y + piece.top).clamp(piece.top, (piece.bottom - 1.0).max(piece.top));
-        let cursor = galley(ui, p, width, size, ink).cursor_from_pos(vec2(at.x - block.left, y));
+        let cursor = galley(ui, p, width, face, ink).cursor_from_pos(vec2(at.x - block.left, y));
         Some(Spot {
             paragraph: piece.block as u32,
             into: (cursor.index.0 as u32).min(p.chars() as u32),
@@ -331,16 +349,17 @@ impl Page {
         ui: &mut egui::Ui,
         pages: &mut Pages,
         ink: Ink,
-        size: u8,
+        face: Face,
         marks: &Marks,
         keys: bool,
     ) -> Option<Touch> {
         let all = ui.available_rect_before_wrap();
-        let width = (all.width() - 2.0 * SIDE).clamp(1.0, COLUMN);
+        let (widest, side) = face.margins();
+        let width = (all.width() - 2.0 * side).clamp(1.0, widest);
         let room = vec2(width, (all.height() - TOP).max(1.0));
-        self.lay_out(ui, pages, room, size);
+        self.lay_out(ui, pages, room, face);
         self.load_pictures(ui.ctx(), pages);
-        let points = f32::from(size);
+        let points = face.points();
         let mut touch = None;
 
         let page = ui.interact(all, ui.scope_id().with("page"), Sense::click_and_drag());
@@ -350,7 +369,7 @@ impl Page {
 
         let origin = Pos2::new(all.center().x - width / 2.0, all.top() + TOP);
         let spot = |this: &Self, ui: &egui::Ui, at: Pos2| {
-            this.spot(ui, pages, at - origin.to_vec2(), points)
+            this.spot(ui, pages, at - origin.to_vec2(), face)
         };
         if page.drag_started_by(egui::PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin());
@@ -386,7 +405,7 @@ impl Page {
                 }
                 continue;
             }
-            let galley = galley(ui, p, width, points, ink);
+            let galley = galley(ui, p, width, face, ink);
             let at = min - vec2(0.0, piece.top);
             // Italics may lean out of the sides.
             let clip = Rect::from_x_y_ranges(all.x_range(), lines.y_range());
@@ -552,7 +571,12 @@ pub fn indent(p: &Paragraph, size: f32) -> f32 {
     }
 }
 
-pub fn galley(ui: &egui::Ui, p: &Paragraph, width: f32, size: f32, ink: Ink) -> Arc<Galley> {
+pub fn galley(ui: &egui::Ui, p: &Paragraph, width: f32, face: Face, ink: Ink) -> Arc<Galley> {
+    let size = face.points();
+    let heading = matches!(p, Paragraph::Text { kind, .. } if *kind == Kind::Heading);
+    let verse = matches!(p, Paragraph::Text { kind, .. } if *kind == Kind::Verse);
+    // The letters of a heading are larger.
+    let line = face.style.line() * if heading { 1.2 } else { 1.0 };
     let mut job = LayoutJob::default();
     job.wrap.max_width = (width - indent(p, size)).max(size);
     let mut add = |text: &str, font, italics, note: bool| {
@@ -561,14 +585,23 @@ pub fn galley(ui: &egui::Ui, p: &Paragraph, width: f32, size: f32, ink: Ink) -> 
             color: if note { ink.accent } else { ink.text },
             italics,
             // The mark of a footnote stands at the top of a lower line.
-            line_height: Some(size * if note { 1.0 } else { 1.45 }),
+            line_height: Some(size * if note { 1.0 } else { line }),
             valign: if note { Align::TOP } else { Align::BOTTOM },
             ..TextFormat::default()
         };
         job.append(text, 0.0, format);
     };
-    let plain = FontId::proportional(size);
-    let bold = |by: f32| FontId::new(size * by, crate::markdown::bold_family());
+    let (family, bold, by) = match face.style.font {
+        BookFont::Sans => (FontFamily::Proportional, markdown::bold_family(), 0.95),
+        BookFont::Serif => (
+            markdown::serif_family(false),
+            markdown::serif_family(true),
+            1.0,
+        ),
+        BookFont::Mono => (FontFamily::Monospace, markdown::bold_family(), 1.0),
+    };
+    let plain = FontId::new(size, family.clone());
+    let bold = |by: f32| FontId::new(size * by, bold.clone());
     match p {
         Paragraph::Picture(_) => add("[picture]", plain, false, false),
         Paragraph::Text { spans, .. } if spans.is_empty() => add(" ", plain, false, false),
@@ -576,8 +609,8 @@ pub fn galley(ui: &egui::Ui, p: &Paragraph, width: f32, size: f32, ink: Ink) -> 
             for s in spans {
                 let font = match (s.note, kind, s.bold) {
                     (Some(_), ..) => bold(0.72),
-                    (_, Kind::Heading, _) => FontId::proportional(size * 1.3),
-                    (_, _, true) => bold(0.95),
+                    (_, Kind::Heading, _) => FontId::new(size * 1.3, family.clone()),
+                    (_, _, true) => bold(by),
                     _ => plain.clone(),
                 };
                 let italics = s.italic || *kind == Kind::Quote;
@@ -585,7 +618,56 @@ pub fn galley(ui: &egui::Ui, p: &Paragraph, width: f32, size: f32, ink: Ink) -> 
             }
         }
     }
-    ui.fonts_mut(|f| f.layout_job(job))
+    let ragged = ui.fonts_mut(|f| f.layout_job(job.clone()));
+    if !face.style.justified || heading || verse {
+        return ragged;
+    }
+    widen_spaces(&mut job, &ragged);
+    let even = ui.fonts_mut(|f| f.layout_job(job));
+    // A word that moved to another line would leave a hole.
+    let same = even.rows.len() == ragged.rows.len();
+    if same { even } else { ragged }
+}
+
+/// Justifies all lines but the last by their spaces: egui's own way spreads
+/// the letters.
+fn widen_spaces(job: &mut LayoutJob, ragged: &Galley) {
+    let (mut wider, mut space) = (Vec::new(), 0.0f32);
+    let mut chars = job.text.char_indices().map(|(at, _)| at);
+    let rows = ragged.rows.split_last().map_or(&[][..], |(_, rows)| rows);
+    for row in rows {
+        let ats: Vec<_> = chars.by_ref().take(row.glyphs.len()).collect();
+        let ink = row.glyphs.iter().rposition(|g| !g.chr.is_whitespace());
+        let Some(last) = ink else { continue };
+        let words =
+            (1..=last).filter(|n| row.glyphs[n - 1].chr == ' ' && row.glyphs[*n].chr != ' ');
+        let words: Vec<_> = words.collect();
+        // A point is left for rounding.
+        let room = job.wrap.max_width - row.glyphs[last].max_x() - 1.0;
+        let by = room.max(0.0) / words.len().max(1) as f32;
+        let after = row.glyphs[last..]
+            .last()
+            .map_or(0.0, egui::epaint::text::Glyph::max_x);
+        space = space.max(after - row.glyphs[last].max_x());
+        wider.extend(words.into_iter().map(|n| (ats[n], by)));
+    }
+    let mut wider = wider.into_iter().peekable();
+    let mut sections = Vec::new();
+    for mut section in std::mem::take(&mut job.sections) {
+        while let Some((at, by)) = wider.next_if(|(at, _)| *at < section.byte_range.end.0) {
+            let mut before = section.clone();
+            before.byte_range.end.0 = at;
+            section.byte_range.start.0 = at;
+            if before.byte_range.start < before.byte_range.end {
+                sections.push(before);
+            }
+            section.leading_space = by;
+        }
+        sections.push(section);
+    }
+    job.sections = sections;
+    // The space that ends a line needs room, too, or egui breaks it earlier.
+    job.wrap.max_width += space;
 }
 
 /// The footnotes marked in a paragraph: from which character, how many, which.
@@ -643,6 +725,58 @@ pub fn found_line(f: &Found, ink: Ink) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn justified_lines_end_together() {
+        use termchat_engine::books::Span;
+        let ctx = egui::Context::default();
+        crate::chat::Pal::fonts(&ctx);
+        let span = |text: &str, bold| Span {
+            text: text.into(),
+            bold,
+            italic: false,
+            note: None,
+        };
+        let spans = vec![
+            span(
+                &"\u{441}\u{43b}\u{43e}\u{432}\u{430} and words of any length ".repeat(9),
+                false,
+            ),
+            span("bold in the middle ", true),
+            span(&"then on ".repeat(20), false),
+        ];
+        let kind = Kind::Text;
+        let p = Paragraph::Text { kind, spans };
+        let ink = Ink {
+            text: Color32::WHITE,
+            accent: Color32::WHITE,
+        };
+        let mut style = BookStyle::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for font in BookFont::ALL {
+                style.font = font;
+                style.justified = false;
+                let ragged = galley(ui, &p, 400.0, Face { size: 18, style }, ink);
+                style.justified = true;
+                let even = galley(ui, &p, 400.0, Face { size: 18, style }, ink);
+                assert_eq!(even.text(), ragged.text());
+                let (last, rows) = even.rows.split_last().unwrap();
+                let end = |r: &egui::epaint::text::PlacedRow| {
+                    let ink = r.glyphs.iter().rfind(|g| g.chr != ' ').unwrap();
+                    ink.max_x()
+                };
+                for (row, old) in rows.iter().zip(&ragged.rows) {
+                    assert!((396.0..=400.0).contains(&end(row)), "{}", end(row));
+                    assert_eq!(row.glyphs.len(), old.glyphs.len(), "the same lines");
+                    // Letters of a word stay together.
+                    let first = |r: &egui::epaint::text::PlacedRow| r.glyphs[1].pos.x;
+                    assert!((first(row) - first(old)).abs() <= 1.0);
+                }
+                assert!(end(last) <= 400.0);
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn a_wheel_turns_by_notches_and_a_touchpad_by_moves() {

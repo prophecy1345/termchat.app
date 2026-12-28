@@ -449,6 +449,16 @@ that shows when someone was active, for as long as Prometheus keeps it.
   a book is taken only if you asked for it, its text is cleaned and all limits
   are checked again, and a picture must be a PNG or JPEG within them. A removed
   device keeps the books it has and gets nothing more. Contacts learn nothing.
+- **Reading a book (ADR-104).** A footnote is kept as the number of a note in the
+  same book, checked when the book is added, received and opened: it cannot
+  lead out of the book, open a file or make a request. Highlights and notes are
+  kept and sent like bookmarks, without the marked text; whoever holds one of
+  your devices unlocked reads your notes. **Copy** uses the ordinary clipboard,
+  which other apps can read. A **Quote** you send tells that contact the title,
+  the author and the chapter. **Find in my books** looks only on this device,
+  and the sender hears nothing of it. On Android the screen stays on for up to
+  10 minutes after the last turn, so someone near can read it for longer; the
+  lock timer is not changed by that.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

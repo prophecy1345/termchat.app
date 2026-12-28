@@ -11,7 +11,7 @@ use crate::app::books::{List, Over, Reading};
 
 pub(super) fn list(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, at: usize) {
     let here = m.engine.books_here().len();
-    let books: Vec<_> = m.books_listed().collect();
+    let books = m.engine.books_listed();
     // The list may have got shorter on another device.
     let at = at.min(books.len().saturating_sub(1));
     let getting = m.engine.getting_book();
@@ -77,6 +77,10 @@ pub(super) fn list(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, at: usize
         let enter = if at >= here { "↵ get" } else { "↵ read" };
         buttons.insert(0, (enter, true, key(KeyCode::Enter)));
         buttons.push(("d remove", false, key(KeyCode::Char('d'))));
+    }
+    let order = format!("o order: {}", m.engine.book_order().name());
+    if books.len() > 1 {
+        buttons.push((&order, false, key(KeyCode::Char('o'))));
     }
     if m.adding.is_some() {
         buttons.push(("x stop adding", false, key(KeyCode::Char('x'))));
@@ -377,16 +381,18 @@ pub(super) fn read(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, r: &Readi
 }
 
 /// The window of the reader: rows for text, over as many buttons as leave the
-/// room to it. Their keys work without them.
+/// room to it. Their keys work without them. The margins are what the terminal
+/// has beside the window.
 fn frame(
     f: &mut Frame,
     t: &Palette,
     h: &mut Hits,
-    title: &str,
+    (m, title): (&Main, &str),
     away: &[Button],
     mut buttons: Vec<Button>,
 ) -> Rect {
-    let w = f.area().width.min(80);
+    let widest = m.engine.book_style().margins.pick([100, 80, 60]);
+    let w = f.area().width.min(widest);
     let high = usize::from(f.area().height);
     let rows = |buttons: &[Button]| {
         let groups: [(&str, &[Button]); 2] = [("", away), ("", buttons)];
@@ -464,6 +470,7 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
         button("/ search", '/'),
         button("p page", 'p'),
         button("c colours", 'c'),
+        button("w margins", 'w'),
     ]);
     let away = r.follow.away.map(|_| {
         (
@@ -473,7 +480,7 @@ fn page(f: &mut Frame, t: &Palette, h: &mut Hits, (m, r): (&Main, &Reading), acc
         )
     });
     let buttons = chosen.map_or(buttons, |_| select_buttons());
-    let body = frame(f, t, h, &r.title, away.as_slice(), buttons);
+    let body = frame(f, t, h, (m, &r.title), away.as_slice(), buttons);
     let area = h.window.unwrap_or(body);
     if body.is_empty() {
         return;
@@ -603,7 +610,7 @@ fn list_over(
         buttons.push(("n note", false, key(KeyCode::Char('n'))));
         buttons.push(("1-4 colour", false, key(KeyCode::Null)));
     }
-    let body = frame(f, t, h, &r.title, &[], buttons);
+    let body = frame(f, t, h, (m, &r.title), &[], buttons);
     if body.is_empty() {
         return;
     }

@@ -53,8 +53,10 @@ try {
     $lyrebird = Join-Path $src 'lyrebird.exe'
     if (Test-Path $lyrebird) { Copy-Item $lyrebird $dest -Force }
     if ($env:TERMCHAT_GUI) {
-        $hackLicense = Join-Path $src 'LICENSE.Hack.txt'
-        if (Test-Path $hackLicense) { Copy-Item $hackLicense $dest -Force }
+        foreach ($file in 'LICENSE.Hack.txt', 'OFL.PTSerif.txt') {
+            $license = Join-Path $src $file
+            if (Test-Path $license) { Copy-Item $license $dest -Force }
+        }
         $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\termchat.app.lnk'
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
         $link.TargetPath = Join-Path $dest 'termchat-gui.exe'

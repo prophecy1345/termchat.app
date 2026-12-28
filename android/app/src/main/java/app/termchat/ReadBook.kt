@@ -63,8 +63,12 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -72,10 +76,13 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.termchat.engine.BookFace
 import app.termchat.engine.BookLook
+import app.termchat.engine.BookLookStep
 import app.termchat.engine.BookNote
 import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
@@ -89,6 +96,7 @@ import app.termchat.engine.PlaceView
 import app.termchat.engine.TextPlace
 import app.termchat.engine.cutPages
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -163,7 +171,7 @@ class Laid(
 
     fun path(p: Piece, from: Spot, to: Spot): Path? {
         val text = blocks[p.block].text ?: return null
-        return part(p.block, text.layoutInput.text.text, from, to)?.let { text.getPathForRange(it.first, it.last + 1) }
+        return part(p.block, text.layoutInput.text.text, from, to)?.let { text.stretch(it.first, it.last + 1) }
     }
 
     /** The word nearest to [at]. */
@@ -171,7 +179,7 @@ class Laid(
         val away = { p: Piece -> maxOf(p.y - at.y, at.y - (p.y + p.bottom - p.top), 0f) }
         val p = pieces.filter { blocks[it.block].text != null }.minByOrNull(away) ?: return null
         val text = blocks[p.block].text!!
-        val word = text.getWordBoundary(text.getOffsetForPosition(Offset(at.x - blocks[p.block].indent, (at.y - p.y + p.top).coerceIn(p.top, p.bottom - 1))))
+        val word = text.getWordBoundary(text.nearest(Offset(at.x - blocks[p.block].indent, (at.y - p.y + p.top).coerceIn(p.top, p.bottom - 1))))
         val all = text.layoutInput.text.text
         return Spot(p.block, all.codePointCount(0, word.start)) to Spot(p.block, all.codePointCount(0, word.end))
     }
@@ -183,7 +191,7 @@ class Laid(
             val all = text.layoutInput.text.text
             val n = all.at(spot.into) - if (end) 1 else 0
             if (n !in all.indices) continue
-            val box = text.getBoundingBox(n)
+            val box = text.box(n)
             if (box.center.y in p.top..p.bottom) return Offset((if (end) box.right else box.left) + blocks[p.block].indent, box.bottom + p.y - p.top)
         }
         return null
@@ -214,10 +222,56 @@ class Laid(
             val from = at
             at += s.text.length
             val note = s.note ?: return@mapNotNull null
-            val box = text.getBoundingBox(from).let { a -> val b = text.getBoundingBox(at - 1); if (b.top == a.top) a.copy(right = b.right) else a }
+            val box = text.box(from).let { a -> val b = text.box(at - 1); if (b.top == a.top) a.copy(right = b.right) else a }
             if (box.center.y in piece.top..piece.bottom) note to box.translate(blocks[piece.block].indent, piece.y - piece.top) else null
         }
     }
+}
+
+/**
+ * How much wider each space of a justified line is drawn than the layout says: it counts the space the
+ * line ends with. 0 where it is right.
+ * shortcut: a line from right to left keeps the layout's answer, until a book in such a language is reported.
+ */
+private fun TextLayoutResult.widened(line: Int): Float {
+    val from = getLineStart(line)
+    if (layoutInput.style.textAlign != TextAlign.Justify || line == lineCount - 1 || getParagraphDirection(from) == ResolvedTextDirection.Rtl) return 0f
+    val end = getLineEnd(line, visibleEnd = true)
+    val spaces = spaces(from, end)
+    return if (spaces == 0) 0f else (size.width - getBoundingBox(end - 1).right) / spaces
+}
+
+private fun TextLayoutResult.spaces(from: Int, to: Int) = (from until to).count { layoutInput.text[it] == ' ' }
+
+/** Where the character at [n] is drawn. */
+private fun TextLayoutResult.box(n: Int): Rect {
+    val line = getLineForOffset(n)
+    return getBoundingBox(n).translate(widened(line) * spaces(getLineStart(line), n), 0f)
+}
+
+/** The characters from [from] up to [to], as drawn. */
+private fun TextLayoutResult.stretch(from: Int, to: Int): Path {
+    if (layoutInput.style.textAlign != TextAlign.Justify) return getPathForRange(from, to)
+    val path = Path()
+    for (line in getLineForOffset(from)..getLineForOffset(to - 1)) {
+        if (widened(line) == 0f) {
+            path.addPath(getPathForRange(maxOf(from, getLineStart(line)), minOf(to, getLineEnd(line))))
+            continue
+        }
+        val end = getLineEnd(line, visibleEnd = true)
+        val (first, last) = maxOf(from, getLineStart(line)) to minOf(to, end)
+        if (first >= last) continue
+        val right = if (last < end) box(last).left else box(last - 1).right
+        path.addRect(Rect(box(first).left, getLineTop(line), right, getLineBottom(line)))
+    }
+    return path
+}
+
+/** The character drawn nearest to [at]. */
+private fun TextLayoutResult.nearest(at: Offset): Int {
+    val line = getLineForVerticalPosition(at.y)
+    if (widened(line) == 0f) return getOffsetForPosition(at)
+    return (getLineStart(line) until getLineEnd(line, visibleEnd = true)).minBy { abs(box(it).center.x - at.x) }
 }
 
 /** Where character [n] is. */
@@ -293,6 +347,9 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
     /** Its end is in the lower half of the page. */
     var low by mutableStateOf(false)
 
+    /** A list is over the page. */
+    var covered = false
+
     /** Counts the turns: the screen stays on for a while after each. */
     var turns by mutableIntStateOf(0)
         private set
@@ -337,6 +394,7 @@ fun ReadBook(m: Model) {
     val highlights = remember(m.version, r) { a.highlights(r.open) }
     val colours = look.highlights.map { Color(0xFF000000 or it.back.toLong()) }
     var over by remember(r) { mutableStateOf<Over?>(null) }
+    SideEffect { r.covered = over != null }
     var asked by remember(r) { mutableStateOf(false) }
     var note by remember(r) { mutableStateOf<BookNote?>(null) }
     val query = remember(r) { mutableStateOf("") }
@@ -366,18 +424,19 @@ fun ReadBook(m: Model) {
                     Text(r.book.title, style = Tc.mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     page.laid?.let { Text(left(it.pages - 1 - page.now), style = Tc.small) }
                 }
-                BookMenu(m, r, look.colours, { over = it }) { asked = true }
+                BookMenu(m, r, look, { over = it }) { asked = true }
                 corner()
             }
             Line()
         }
     }
     Box(Modifier.fillMaxSize().background(back).then(if (awake) Modifier.keepScreenOn() else Modifier)) {
-        val style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = look.size.toInt().sp, lineHeight = (look.size.toInt() * 1.45f).sp, color = ink)
+        val lang = remember(r) { r.open.lang() }
+        val style = look.text(ink, lang)
         when (over) {
             null -> {
                 Column {
-                    BookPage(m, r, page, style, accent, highlights.filter { it.chapter == page.chapter }, colours, Modifier.weight(1f)) { n ->
+                    BookPage(m, r, page, style, SIDES[look.margins.toInt()], accent, highlights.filter { it.chapter == page.chapter }, colours, Modifier.weight(1f)) { n ->
                         runCatching { r.open.note(n) }.onSuccess { note = it }.onFailure { m.notice = it.message ?: "$it" }
                     }
                     Foot(m, r, page, style, accent)
@@ -420,7 +479,7 @@ fun ReadBook(m: Model) {
             }
         }
     }
-    note?.let { n -> NoteWindow(n, look.size.toInt(), { note = null }) { note = null; go(n.chapter, Spot(n.paragraph.toInt())) } }
+    note?.let { n -> NoteWindow(n, look.text(Tc.text, remember(r) { r.open.lang() }), { note = null }) { note = null; go(n.chapter, Spot(n.paragraph.toInt())) } }
     if (asked) GoToPage(r, { asked = false }) { asked = false; m.jumpToPage(r, it) }
 }
 
@@ -433,7 +492,7 @@ private fun left(pages: Int) = when (pages) {
 }
 
 @Composable
-private fun BookMenu(m: Model, r: Reading, colours: String, open: (Over) -> Unit, ask: () -> Unit) {
+private fun BookMenu(m: Model, r: Reading, look: BookLook, open: (Over) -> Unit, ask: () -> Unit) {
     val a = m.account ?: return
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -450,10 +509,33 @@ private fun BookMenu(m: Model, r: Reading, colours: String, open: (Over) -> Unit
             item("Go to page", ask)
             KeepOpen("Larger text") { m.bookDo { a.resizeBook(true) } }
             KeepOpen("Smaller text") { m.bookDo { a.resizeBook(false) } }
-            KeepOpen("Colours: $colours") { m.bookDo { a.nextBookColours() } }
+            KeepOpen("Colours: ${look.colours}") { m.bookDo { a.nextBookColours() } }
+            val step = { what: BookLookStep -> m.bookDo { a.changeBookLook(what) } }
+            KeepOpen("Font: ${look.font.name.lowercase()}") { step(BookLookStep.FONT) }
+            KeepOpen("Line spacing: ${look.spacing}") { step(BookLookStep.SPACING) }
+            KeepOpen("Margins: ${look.marginsName}") { step(BookLookStep.MARGINS) }
+            KeepOpen("Justified: ${if (look.justified) "on" else "off"}") { step(BookLookStep.JUSTIFIED) }
+            KeepOpen("Volume keys turn pages: ${if (m.volumeTurns) "on" else "off"}") { m.volumeTurns(!m.volumeTurns) }
         }
     }
 }
+
+/** ADR-104: how the text of a page looks; hyphens as [lang], the language of the book, has them. */
+private fun BookLook.text(ink: Color, lang: String) = TextStyle(
+    fontFamily = when (font) {
+        BookFace.SANS -> FontFamily.SansSerif
+        BookFace.SERIF -> FontFamily.Serif
+        BookFace.MONO -> FontFamily.Monospace
+    },
+    fontSize = size.toInt().sp,
+    lineHeight = (size.toInt() * line).sp,
+    color = ink,
+    textAlign = if (justified) TextAlign.Justify else TextAlign.Start,
+    hyphens = if (lang.isEmpty()) Hyphens.None else Hyphens.Auto,
+    localeList = lang.ifEmpty { null }?.let(::LocaleList),
+    // The quick way hyphenates only a word wider than the line.
+    lineBreak = if (lang.isEmpty()) LineBreak.Simple else LineBreak.Paragraph,
+)
 
 private fun backTo(left: Reading.Left) = if (left.number == null) "Back" else "Back to p. ${left.number}"
 
@@ -464,7 +546,7 @@ private fun Foot(m: Model, r: Reading, page: Page, style: TextStyle, accent: Col
     val tap = @Composable { label: String, go: () -> Unit ->
         Text(label, style = small.copy(color = accent), modifier = Modifier.clickable(enabled = !m.busy, onClick = go).padding(vertical = 10.dp))
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = SIDE), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         val before = r.back.lastOrNull()
         val laid = page.laid
         when {
@@ -487,10 +569,9 @@ private fun Foot(m: Model, r: Reading, page: Page, style: TextStyle, accent: Col
     }
 }
 
-private val SIDE = 20.dp
 
 @Composable
-private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent: Color, highlights: List<HighlightView>, colours: List<Color>, modifier: Modifier, note: (UInt) -> Unit) {
+private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, side: Dp, accent: Color, highlights: List<HighlightView>, colours: List<Color>, modifier: Modifier, note: (UInt) -> Unit) {
     val density = LocalDensity.current
     // Without its cache one may be used off the main thread.
     val measurer = rememberTextMeasurer(cacheSize = 0)
@@ -515,9 +596,9 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
     SideEffect { (last ?: first)?.let { r.low = it.y > size.height / 2 } }
     Box(
         modifier.fillMaxWidth()
-            .pointerInput(page, notes, highlights) {
+            .pointerInput(page, notes, highlights, side) {
                 detectTapGestures { at ->
-                    val inside = at - Offset(SIDE.toPx(), TOP.toPx())
+                    val inside = at - Offset(side.toPx(), TOP.toPx())
                     val near = notes.map { (n, box) -> n to box.inflate(12.dp.toPx()) }.filter { inside in it.second }
                         .minByOrNull { (it.second.center - inside).getDistanceSquared() }
                     when {
@@ -536,7 +617,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                     onDragEnd = { if (moved < -40.dp.toPx()) m.turn(r, 1) else if (moved > 40.dp.toPx()) m.turn(r, -1) },
                 ) { _, by -> moved += by }
             }
-            .selecting(r) { now }
+            .selecting(r, side) { now }
             .semantics {
                 if (laid != null) text = AnnotatedString(laid.words(page.now))
                 customActions = listOf(
@@ -546,7 +627,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                     CustomAccessibilityAction("Select this page") { r.bars = false; r.selected = laid?.all(page.now); true },
                 ) + notes.mapIndexed { n, (number, _) -> CustomAccessibilityAction("Footnote ${n + 1}") { note(number); true } }
             }
-            .padding(start = SIDE, end = SIDE, top = TOP)
+            .padding(start = side, end = side, top = TOP)
             .onSizeChanged { size = it },
     ) {
         if (laid == null) return@Box
@@ -556,7 +637,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                 val text = b.text ?: continue
                 translate(b.indent, p.y - p.top) {
                     // Italics may lean out of the sides.
-                    clipRect(-b.indent - SIDE.toPx(), p.top, size.width + SIDE.toPx(), p.bottom) {
+                    clipRect(-b.indent - side.toPx(), p.top, size.width + side.toPx(), p.bottom) {
                         for (h in highlights) {
                             val path = laid.path(p, h.from.spot(), h.to.spot()) ?: continue
                             drawPath(path, colours[h.colour.toInt() % colours.size])
@@ -564,7 +645,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
                         selected?.let { s -> laid.path(p, s.from, s.to)?.let { drawPath(it, accent.copy(alpha = 0.3f)) } }
                         page.found?.takeIf { it.paragraph == p.block }?.let { f ->
                             val all = text.layoutInput.text.text
-                            drawPath(text.getPathForRange(all.at(f.into), all.at(f.into + f.found)), accent.copy(alpha = 0.3f))
+                            drawPath(text.stretch(all.at(f.into), all.at(f.into + f.found)), accent.copy(alpha = 0.3f))
                         }
                         drawText(text)
                     }
@@ -589,12 +670,15 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent:
 
 private val TOP = 28.dp
 
+/** The margins, by [BookLook.margins]. */
+private val SIDES = listOf(8.dp, 20.dp, 40.dp)
+
 /** What is on screen while a finger selects. */
 private class Shown(val page: Page, val laid: Laid?, val pieces: List<Laid.Piece>, val at: (Spot) -> HighlightView?)
 
 /** A long press takes a word, or the highlight there; dragged on, or by its ends, the text up to the finger. */
-private fun Modifier.selecting(r: Reading, now: () -> Shown) = pointerInput(r) {
-    val inside = { at: Offset -> at - Offset(SIDE.toPx(), TOP.toPx()) }
+private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointerInput(r, side) {
+    val inside = { at: Offset -> at - Offset(side.toPx(), TOP.toPx()) }
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val near = { spot: Spot, end: Boolean ->
@@ -752,7 +836,7 @@ private fun layOut(page: Page, open: OpenBook, measurer: TextMeasurer, density: 
         when (p) {
             is BookParagraph.Text -> {
                 val indent = if (p.quote || p.verse) 24.dp.toPx() else 0f
-                val own = if (p.heading) headed(style) else style
+                val own = if (p.heading) headed(style) else if (p.verse) style.copy(textAlign = TextAlign.Start) else style
                 val text = measurer.measure(words(p, accent), own, constraints = Constraints(maxWidth = (wide - indent).roundToInt().coerceAtLeast(1)))
                 Laid.Block(text, Size(wide - indent, text.getLineBottom(text.lineCount - 1)), indent, if (p.spaced) 12.dp.toPx() else 0f)
             }
@@ -783,7 +867,7 @@ private fun layOut(page: Page, open: OpenBook, measurer: TextMeasurer, density: 
     Laid(page.paragraphs, blocks, starts, places, numbers)
 }
 
-private fun headed(style: TextStyle) = style.copy(fontWeight = FontWeight.Bold, fontSize = style.fontSize * 1.3f, lineHeight = style.fontSize * 1.8f)
+private fun headed(style: TextStyle) = style.copy(fontWeight = FontWeight.Bold, fontSize = style.fontSize * 1.3f, lineHeight = style.lineHeight * 1.24f, textAlign = TextAlign.Start, hyphens = Hyphens.None)
 
 private fun words(p: BookParagraph.Text, accent: Color) = buildAnnotatedString {
     for (s in p.spans) {
@@ -800,8 +884,7 @@ private fun words(p: BookParagraph.Text, accent: Color) = buildAnnotatedString {
 }
 
 @Composable
-private fun NoteWindow(note: BookNote, size: Int, close: () -> Unit, go: () -> Unit) {
-    val style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = (size * 1.45f).sp, color = Tc.text)
+private fun NoteWindow(note: BookNote, style: TextStyle, close: () -> Unit, go: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         containerColor = Tc.surface,

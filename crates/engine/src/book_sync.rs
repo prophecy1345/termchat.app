@@ -41,7 +41,7 @@ pub(super) struct Peer {
     behind: bool,
 }
 
-fn millis() -> u64 {
+pub(super) fn millis() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

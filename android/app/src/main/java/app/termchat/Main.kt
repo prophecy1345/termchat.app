@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -57,6 +58,22 @@ class Main : ComponentActivity() {
         model = (application as TermchatApp).model
         takeShare(intent)
         setContent { TermchatTheme { NoLearning { Surface(Modifier.fillMaxSize()) { Root(model) } } } }
+    }
+
+    /** ADR-104: up is a page back, down a page on. A held key turns one page. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val by = when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> -1
+            KeyEvent.KEYCODE_VOLUME_DOWN -> 1
+            else -> return super.dispatchKeyEvent(event)
+        }
+        val r = model.volumePage() ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            model.touch()
+            // The lock may have been due.
+            if (model.reading === r) model.turn(r, by)
+        }
+        return true
     }
 
     override fun onNewIntent(intent: Intent) {

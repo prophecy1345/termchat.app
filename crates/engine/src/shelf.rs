@@ -91,6 +91,9 @@ pub struct BookInfo {
     /// Our other devices: when each last said whether it has the book.
     #[serde(default)]
     on: Vec<(Ed25519Key, u64, bool)>,
+    /// ADR-104: when it was last opened here, in milliseconds. Not sent.
+    #[serde(default)]
+    opened: u64,
 }
 
 impl BookInfo {
@@ -108,6 +111,7 @@ impl BookInfo {
             unmarked: Vec::new(),
             highlights: Vec::new(),
             on: Vec::new(),
+            opened: 0,
         }
     }
 
@@ -116,8 +120,10 @@ impl BookInfo {
         u64::from(self.records) * PART as u64
     }
 
-    /// For a backup: other devices are linked anew after a restore.
+    /// For a backup: other devices are linked anew after a restore, and when
+    /// a book was opened stays on this one.
     pub(super) fn alone(mut self) -> Self {
+        self.opened = 0;
         self.on.clear();
         self.owed = false;
         self
@@ -174,6 +180,122 @@ impl BookColours {
     }
 }
 
+/// ADR-104: three steps, for the space between lines and the margins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookStep {
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl BookStep {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Normal, Self::Large];
+
+    pub fn name(self) -> &'static str {
+        self.pick(["small", "normal", "large"])
+    }
+
+    pub fn pick<T>(self, [small, normal, large]: [T; 3]) -> T {
+        match self {
+            Self::Small => small,
+            Self::Normal => normal,
+            Self::Large => large,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        self.pick([Self::Normal, Self::Large, Self::Small])
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookFont {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl BookFont {
+    pub const ALL: [Self; 3] = [Self::Sans, Self::Serif, Self::Mono];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sans => "sans",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Sans => Self::Serif,
+            Self::Serif => Self::Mono,
+            Self::Mono => Self::Sans,
+        }
+    }
+}
+
+/// ADR-104: how a page looks besides its size and colours; this device's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookStyle {
+    pub spacing: BookStep,
+    pub margins: BookStep,
+    pub justified: bool,
+    pub font: BookFont,
+}
+
+impl BookStyle {
+    /// The height of a line, in sizes of its text.
+    pub fn line(self) -> f32 {
+        self.spacing.pick([1.25, 1.45, 1.75])
+    }
+}
+
+/// ADR-104: the order of the list of books.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookOrder {
+    /// Opened last first.
+    #[default]
+    Recent,
+    Title,
+    Author,
+}
+
+impl BookOrder {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::Title, Self::Author];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::Title => "title",
+            Self::Author => "author",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Recent => Self::Title,
+            Self::Title => Self::Author,
+            Self::Author => Self::Recent,
+        }
+    }
+
+    fn sort(self, books: &mut [&BookInfo]) {
+        let low = |s: &str| s.to_lowercase();
+        match self {
+            Self::Recent => books.sort_by_key(|b| std::cmp::Reverse(b.opened)),
+            Self::Title => books.sort_by_cached_key(|b| (low(&b.title), low(&b.author))),
+            // Those without one come last.
+            Self::Author => {
+                books.sort_by_cached_key(|b| (b.author.is_empty(), low(&b.author), low(&b.title)))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Index {
     books: Vec<BookInfo>,
@@ -182,6 +304,10 @@ pub(super) struct Index {
     /// 0: not chosen.
     #[serde(default)]
     size: u8,
+    #[serde(default)]
+    style: BookStyle,
+    #[serde(default)]
+    order: BookOrder,
     /// ADR-103: books sync with our other devices, those that do so too.
     #[serde(default)]
     sync: bool,
@@ -203,6 +329,14 @@ pub(super) struct Index {
     /// The book on its way here from another device.
     #[serde(default)]
     getting: Option<transfer::Getting>,
+}
+
+impl Index {
+    /// Later than every other, whatever the clock did.
+    fn opened_now(&self) -> u64 {
+        let last = self.books.iter().map(|b| b.opened).max().unwrap_or(0);
+        sync::millis().max(last.saturating_add(1))
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -782,6 +916,50 @@ impl Engine {
         })
     }
 
+    pub fn book_style(&self) -> BookStyle {
+        (self.shelf.as_ref()).map_or_else(Default::default, |index| index.style)
+    }
+
+    pub fn set_book_style(&mut self, style: BookStyle) -> Result<(), String> {
+        self.change_shelf(|index| {
+            index.style = style;
+            Ok(())
+        })
+    }
+
+    pub fn book_order(&self) -> BookOrder {
+        (self.shelf.as_ref()).map_or_else(Default::default, |index| index.order)
+    }
+
+    pub fn set_book_order(&mut self, order: BookOrder) -> Result<(), String> {
+        self.change_shelf(|index| {
+            index.order = order;
+            Ok(())
+        })
+    }
+
+    /// In the order chosen: the books that are here, then those only on our
+    /// other devices.
+    pub fn books_listed(&self) -> Vec<&BookInfo> {
+        let order = self.book_order();
+        let mut all: Vec<_> = self.books_here().iter().collect();
+        order.sort(&mut all);
+        let mut elsewhere: Vec<_> = self.books_elsewhere().iter().collect();
+        order.sort(&mut elsewhere);
+        all.extend(elsewhere);
+        all
+    }
+
+    /// The person opened it: first in the list. If that cannot be saved, the
+    /// book is read all the same.
+    pub fn book_opened(&mut self, id: &BookId) {
+        let _ = self.change_shelf(|index| {
+            let now = index.opened_now();
+            find(index, id)?.opened = now;
+            Ok(())
+        });
+    }
+
     /// About how much the books add to a backup, in bytes.
     pub fn books_size(&mut self) -> Result<u64, String> {
         let records = |b: &BookInfo| u64::from(b.records) * RECORD as u64;
@@ -833,6 +1011,7 @@ impl Engine {
             room(index, info.records)?;
             // From another device: its place and bookmarks are here already.
             let known = index.elsewhere.iter().position(|b| b.id == id);
+            let opened = index.opened_now();
             let listed = match known.map(|n| index.elsewhere.remove(n)) {
                 Some(known) => BookInfo {
                     records: info.records,
@@ -841,7 +1020,7 @@ impl Engine {
                 },
                 None => info,
             };
-            index.books.push(listed);
+            index.books.push(BookInfo { opened, ..listed });
             index.left.retain(|(left, _)| *left != id);
             Ok(came)
         })?;

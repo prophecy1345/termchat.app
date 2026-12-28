@@ -90,6 +90,8 @@ fun Books(m: Model) {
             "Sync with my devices: ${if (sync) "on" else "off"}",
             "The list, places and bookmarks go by themselves, a book when you get it.",
         ) { m.bookSlow { it.setBooksSync(!sync) } }
+        val order = remember(m.version) { a.bookOrder() }
+        if (list.getOrDefault(emptyList()).size + elsewhere.size > 1) MenuRow("Order: $order", "") { m.bookDo { it.nextBookOrder() } }
         LazyColumn {
             itemsIndexed(list.getOrDefault(emptyList()), key = { _, b -> b.id }) { _, b ->
                 Row(
