@@ -35,7 +35,9 @@ below are strict on purpose.
    an explicit tap, decoded only by the engine's Rust decoder with its limits.
    Text may carry Markdown from the ADR-048 subset, parsed only by the engine.
    A book is parsed only on an explicit press, only by the engine, with limits,
-   into plain text with paragraphs; its links, styles and scripts are dropped.
+   into plain text with paragraphs; links out of it, styles and scripts are
+   dropped, and of links inside it only footnotes are kept, as the number of a
+   note in the same book (ADR-104).
    Its pictures are decoded during that same adding by the engine's Rust decoder,
    with limits; only re-encoded ones are stored and shown.
    No HTML, images by URL, previews, thumbnails, opening of files or
