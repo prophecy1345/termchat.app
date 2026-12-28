@@ -377,6 +377,7 @@ impl Engine {
             body,
             Body::File { .. }
                 | Body::FilePart { .. }
+                | Body::BookPart { .. }
                 | Body::CallOffer { .. }
                 | Body::CallAnswer { .. }
                 | Body::CallEnd { .. }

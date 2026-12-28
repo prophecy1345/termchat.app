@@ -3,11 +3,11 @@
 
 use std::sync::atomic::AtomicBool;
 
-use crate::common::{befriend, engine, pump, settle, start_roomy_relay};
+use crate::common::{PASSWORD, befriend, engine, pump, settle, start_roomy_relay};
 use crate::restore::link;
-use termchat_engine::Engine;
 use termchat_engine::books;
 use termchat_engine::engine::{BookId, BookInfo, Place};
+use termchat_engine::{Engine, Unlocked};
 
 fn add(e: &mut Engine, title: &str) -> BookId {
     let text = format!(
@@ -112,5 +112,78 @@ async fn books_places_and_bookmarks_follow_on_our_devices() {
 
     // Bob syncs his own, and never heard of ours.
     assert!(e[2].books().unwrap().is_empty() && e[2].books_elsewhere().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A book of 60 chapters, about 7 MiB: more than the window of parts.
+fn add_big(e: &mut Engine) -> BookId {
+    let words = "some words that make a paragraph of a book, and more ".repeat(20);
+    let line = format!("<p>{words}</p>");
+    let chapters: String = (0..60)
+        .map(|n| {
+            let body = line.repeat(115);
+            format!("<section><title><p>Part {n}</p></title>{body}</section>")
+        })
+        .collect();
+    let text = format!("<?xml version=\"1.0\"?><FictionBook><body>{chapters}</body></FictionBook>");
+    let parsed = books::read(text.as_bytes(), &AtomicBool::new(false)).unwrap();
+    let written = e.begin_book().unwrap().finish(&parsed.book).unwrap();
+    e.add_book(written).unwrap()
+}
+
+/// ADR-103, stage 2: the book itself comes when asked for, over restarts of
+/// both sides, and is the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_comes_to_another_device_over_restarts() {
+    let url = start_roomy_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-book-get-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e: Vec<_> = ["phone", "laptop"]
+        .map(|name| engine(&dir, name, &url))
+        .into();
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let id = add_big(&mut e[0]);
+    e[0].set_place(&id, at(5)).unwrap();
+    pump(&mut e, |e| elsewhere(&e[1], &id).is_some()).await;
+
+    e[1].get_book(&id).unwrap();
+    let percent = |e: &Engine| e.getting_book().map_or(100, |(_, p)| p);
+    pump(&mut e, |e| percent(&e[1]) >= 10).await;
+    for (n, name) in [(1, "laptop"), (0, "phone")] {
+        e.remove(n);
+        let state = dir.join(name);
+        let mut x = match Engine::unlock(&state, PASSWORD.as_bytes()).unwrap() {
+            Unlocked::Open(x) => x,
+            _ => panic!("no state"),
+        };
+        x.books_on = true;
+        x.books().unwrap();
+        e.insert(n, x);
+        let had = percent(&e[1]);
+        assert!(had < 90, "too late for a restart: {had}");
+        pump(&mut e, |e| percent(&e[1]) > had + 5).await;
+    }
+    pump(&mut e, |e| e[1].books_here().len() == 1).await;
+    assert!(e[1].getting_book().is_none() && e[1].books_elsewhere().is_empty());
+    assert_eq!(e[1].books_here()[0].place, at(5));
+    let mut a = e[0].open_book(&id).unwrap();
+    let mut b = e[1].open_book(&id).unwrap();
+    for n in 0..60 {
+        assert_eq!(a.chapter(n).unwrap(), b.chapter(n).unwrap());
+    }
+    // Now both have it: gone here, it can be had again.
+    pump(&mut e, |e| e[0].books_here().len() == 1).await;
+    settle(&mut e, 300).await;
+    e[1].remove_book(&id).unwrap();
+    assert!(elsewhere(&e[1], &id).is_some());
+    e[1].get_book(&id).unwrap();
+    pump(&mut e, |e| percent(&e[1]) >= 5).await;
+    // Removed there meanwhile: nothing more comes.
+    e[0].remove_book(&id).unwrap();
+    pump(&mut e, |e| e[1].getting_book().is_none()).await;
+    assert!(e[1].books_here().is_empty() && e[1].books_elsewhere().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

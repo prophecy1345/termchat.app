@@ -28,7 +28,7 @@ const SLOW_EVERY: Duration = Duration::from_millis(1500);
 const FAST_RELAY: (u32, u32, u32) = (0, 30, 0);
 /// ADR-047: from this relay on, parts and the chunks of small documents
 /// share a budget of ten a second; the client keeps below it.
-const FASTER_RELAY: (u32, u32, u32) = (0, 34, 0);
+pub(super) const FASTER_RELAY: (u32, u32, u32) = (0, 34, 0);
 pub(super) const FASTER_BURST: f64 = 30.0;
 pub(super) const FASTER_EVERY: f64 = 0.12;
 /// An offer nobody answered is dropped on both sides.
@@ -160,6 +160,31 @@ fn read_record(
     file.read_exact(&mut record)
         .map_err(|e| format!("the document's copy is damaged: {e}"))?;
     open_record(key, &aad(id, index), &record).map_err(|_| "the document's copy is damaged".into())
+}
+
+/// Record `index` of a file that waits for its other parts, `full` bytes each.
+pub(super) fn put_record(path: &Path, index: u16, record: &[u8], full: usize) -> io::Result<()> {
+    // Security audit 2026-12-08, S9: never written through a symlink. The
+    // first part makes the file anew (O_EXCL does not follow one); later
+    // ones refuse a symlink put there since.
+    let mut file = match index {
+        0 => {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            data::create_private(path, true)?
+        }
+        _ if std::fs::symlink_metadata(path)?.file_type().is_symlink() => {
+            return Err(io::Error::other("the spool file is a symlink"));
+        }
+        _ => std::fs::OpenOptions::new().write(true).open(path)?,
+    };
+    let at = (usize::from(index) * full) as u64;
+    file.set_len(at)?;
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(record)?;
+    file.sync_data()
 }
 
 /// Adds what `budget` earned since it was last counted, up to `burst`.
@@ -747,28 +772,7 @@ impl Engine {
     fn write_part(&self, spool: &str, id: u32, index: u16, data: &[u8]) -> io::Result<()> {
         let record = seal_record(&self.key, &aad(id, index), data)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let path = self.spool_path(spool);
-        // Security audit 2026-12-08, S9: never written through a symlink. The
-        // first part makes the file anew (O_EXCL does not follow one); later
-        // ones refuse a symlink put there since.
-        let mut file = match index {
-            0 => {
-                match std::fs::remove_file(&path) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                    _ => {}
-                }
-                data::create_private(&path, true)?
-            }
-            _ if std::fs::symlink_metadata(&path)?.file_type().is_symlink() => {
-                return Err(io::Error::other("the spool file is a symlink"));
-            }
-            _ => std::fs::OpenOptions::new().write(true).open(&path)?,
-        };
-        let at = (usize::from(index) * RECORD) as u64;
-        file.set_len(at)?;
-        file.seek(SeekFrom::Start(at))?;
-        file.write_all(&record)?;
-        file.sync_data()
+        put_record(&self.spool_path(spool), index, &record, RECORD)
     }
 
     /// ADR-043: asks contact `i` for offered document `m`.

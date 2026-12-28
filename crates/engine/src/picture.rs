@@ -159,7 +159,41 @@ pub fn reencode(bytes: &[u8]) -> Result<AiImage, String> {
     encode_ai(img.into_rgba8(), true)
 }
 
-/// The same from pixels the Android isolated decoder made: premultiplied
+/// ADR-103: whether `reencode` could have made it, by its first bytes: these
+/// come from another device of ours, and nothing is decoded here.
+pub(crate) fn is_kept(bytes: &[u8]) -> bool {
+    let sides = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => png_sides(bytes),
+        [0xff, 0xd8, ..] => jpeg_sides(bytes),
+        _ => None,
+    };
+    bytes.len() <= AI_OUTPUT
+        && sides.is_some_and(|(a, b)| (1..=AI_SIDE).contains(&a) && (1..=AI_SIDE).contains(&b))
+}
+
+fn png_sides(bytes: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(u32::from_be_bytes(*bytes.get(at..)?.first_chunk()?));
+    (bytes.get(12..16)? == b"IHDR").then_some((side(16)?, side(20)?))
+}
+
+/// From the frame header, past the segments before it.
+fn jpeg_sides(bytes: &[u8]) -> Option<(u32, u32)> {
+    let two = |at: usize| Some(u16::from_be_bytes(*bytes.get(at..)?.first_chunk()?));
+    let mut at = 2;
+    loop {
+        let [0xff, marker] = *bytes.get(at..)?.first_chunk()? else {
+            return None;
+        };
+        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            return Some((two(at + 7)?.into(), two(at + 5)?.into()));
+        }
+        // Its length counts itself: at least these two bytes, so this ends.
+        let len = two(at + 2)?;
+        at += 2 + usize::from(len.max(2));
+    }
+}
+
+/// As `reencode`, from pixels the Android isolated decoder made: premultiplied
 /// RGBA, at most `MAX_SHOWN` a side. Its answer is not trusted: the size is
 /// checked here, and the pixels are only shrunk and encoded, never decoded.
 /// `book`: for the shelf, not for an AI contact.

@@ -5,10 +5,11 @@ use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
 use termchat_engine::books::{
-    read, Paragraph, MAX_CHAPTER, MAX_CHAPTERS, MAX_PARAGRAPH, MAX_PICTURES, MAX_PIECES,
+    read, Book, Chapter, Paragraph, Parsed, MAX_CHAPTER, MAX_CHAPTERS, MAX_PARAGRAPH, MAX_PICTURES, MAX_PIECES,
     MAX_TEXT, MAX_TITLE,
 };
 use termchat_engine::clean;
+use termchat_engine::engine::check_received;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 /// The parts of an EPUB, cut at zero bytes: a ZIP's checksums would stop
@@ -24,14 +25,41 @@ fn epub(data: &[u8]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+/// ADR-103: a book another device of ours sent: chapters as JSON, cut at zero
+/// bytes, with contents that name them; `RAW`: the contents, too, are the data.
+fn sent(data: &[u8]) -> Option<Vec<Chapter>> {
+    if let Some(raw) = data.strip_prefix(b"RAW") {
+        let list = u32::try_from(raw.len()).ok()?;
+        return check_received(raw, list).ok();
+    }
+    let mut at = 0;
+    let pieces = data.split(|b| *b == 0).map(|part| {
+        let piece = format!("[\"\",[{at},{}]]", part.len());
+        at += part.len() + 1;
+        piece
+    });
+    let pieces = pieces.collect::<Vec<_>>().join(",");
+    let list = format!("{{\"chapters\":[{pieces}],\"pictures\":[[0,9],null]}}");
+    let whole = [data, list.as_bytes()].concat();
+    check_received(&whole, list.len() as u32).ok()
+}
+
 // ADR-102: any file at all; out comes an error or a book within the limits.
 fuzz_target!(|data: &[u8]| {
     let made = data.strip_prefix(b"EPUB").map(epub);
     let data = made.as_deref().unwrap_or(data);
-    let parsed = match read(data, &AtomicBool::new(false)) {
-        Ok(p) => p,
-        Err(_) => return,
+    let parsed = match data.strip_prefix(b"SENT") {
+        Some(data) => sent(data).map(|chapters| Parsed {
+            book: Book {
+                chapters,
+                ..Book::default()
+            },
+            // As many as `sent` names; `RAW` may name any number.
+            pictures: vec![None; if data.starts_with(b"RAW") { MAX_PICTURES } else { 2 }],
+        }),
+        None => read(data, &AtomicBool::new(false)).ok(),
     };
+    let Some(parsed) = parsed else { return };
     let book = parsed.book;
     assert!(!book.chapters.is_empty() && book.chapters.len() <= MAX_CHAPTERS);
     assert!(parsed.pictures.len() <= MAX_PICTURES);

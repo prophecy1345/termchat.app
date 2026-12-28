@@ -55,15 +55,17 @@ Body::BookSync  { on: bool, again: bool }  // this device's switch; `again`: sen
 Body::BookList  { books: Vec<BookEntry> }  // here with its place, not here, or removed everywhere
 Body::BookPlace { id, place }              // chapter, paragraph, version
 Body::BookMarks { marks: Vec<BookMark> }   // of any books; in parts that fit the 16 KiB bucket
-Body::BookWant  { id, transfer: u32 }
-Body::BookPart  { transfer: u32, index: u16, data }
-Body::BookAck   { transfer: u32, next: u16 }
-Body::BookStop  { transfer: u32 }
+Body::BookWant  { id, transfer, next: u16 } // send it from part `next` on; transfer: 16 random bytes
+Body::BookStart { transfer, size: u32, list: u32 } // the answer: bytes in all, the last `list` are the contents
+Body::BookPart  { transfer, index: u16, data }
+Body::BookAck   { transfer, next: u16 }
+Body::BookStop  { transfer }
 ```
 
 - Every state message can come twice or late: the version decides, so there is no order to keep.
 - A device that was just linked or just turned the switch on sends `again`, and the others send their whole list. It asks once a day as well: so what was lost on the way or while it was away longer than the relay keeps messages (14 days) comes too.
 - The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
+- The device that gets the book drives: parts that are here are on its disk, and it asks from the first missing one after a restart, after 30 seconds without a part, then after twice as long each time, up to an hour. The device that has the book keeps nothing about it on the disk. When several have it, the one heard last is asked.
 - By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. To be measured before the release.
 
 ### 7. Taking a book in

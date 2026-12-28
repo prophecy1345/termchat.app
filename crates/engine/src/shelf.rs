@@ -18,6 +18,12 @@ use crate::picture::AiImage;
 
 #[path = "book_sync.rs"]
 mod sync;
+#[path = "book_transfer.rs"]
+mod transfer;
+
+pub(super) use transfer::Moving;
+#[doc(hidden)]
+pub use transfer::check_received;
 
 /// What one record holds; the last is filled up, so a file tells its size
 /// only to this much.
@@ -163,6 +169,9 @@ pub(super) struct Index {
     /// Removed from every device, and when, in milliseconds.
     #[serde(default)]
     gone: Vec<(BookId, u64)>,
+    /// The book on its way here from another device.
+    #[serde(default)]
+    getting: Option<transfer::Getting>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -301,29 +310,37 @@ impl AddingBook {
     /// `read` brings the book's file, `own` makes our copy of a picture:
     /// `picture::reencode`, or Android's sandbox. Both on that thread.
     pub fn start(
-        mut writer: BookWriter,
+        writer: BookWriter,
         read: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String> + Send + 'static,
         own: impl Fn(&[u8]) -> Result<AiImage, String> + Send + 'static,
+    ) -> Self {
+        Self::run(writer, move |mut writer, stop, step| {
+            let parsed = crate::books::read(&read()?, stop)?;
+            let all = parsed.pictures.len().max(1);
+            for (n, picture) in parsed.pictures.into_iter().enumerate() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(CANNOT.into());
+                }
+                step.store((n * 100 / all) as u32, Ordering::Relaxed);
+                let made = picture.and_then(|p| own(&p).ok());
+                writer.picture(made.as_ref().map(|p| p.bytes.as_slice()))?;
+            }
+            writer.finish(&parsed.book)
+        })
+    }
+
+    fn run(
+        writer: BookWriter,
+        work: impl FnOnce(BookWriter, &AtomicBool, &AtomicU32) -> Result<WrittenBook, String>
+        + Send
+        + 'static,
     ) -> Self {
         let (send, done) = mpsc::channel();
         let (cancel, percent) = (Arc::<AtomicBool>::default(), Arc::<AtomicU32>::default());
         let (stop, step) = (cancel.clone(), percent.clone());
         let worker = std::thread::Builder::new().name(BOOK_THREAD.into());
         let started = worker.spawn(move || {
-            let write = || {
-                let parsed = crate::books::read(&read()?, &stop)?;
-                let all = parsed.pictures.len().max(1);
-                for (n, picture) in parsed.pictures.into_iter().enumerate() {
-                    if stop.load(Ordering::Relaxed) {
-                        return Err(CANNOT.into());
-                    }
-                    step.store((n * 100 / all) as u32, Ordering::Relaxed);
-                    let made = picture.and_then(|p| own(&p).ok());
-                    writer.picture(made.as_ref().map(|p| p.bytes.as_slice()))?;
-                }
-                writer.finish(&parsed.book)
-            };
-            let _ = send.send(write());
+            let _ = send.send(work(writer, &stop, &step));
         });
         // Not started: `finished` finds the channel closed.
         drop(started);
@@ -361,6 +378,8 @@ pub struct BookReader {
     key: FileKey,
     id: BookId,
     records: u32,
+    /// What each of them holds.
+    part: usize,
     contents: Contents,
 }
 
@@ -397,19 +416,20 @@ impl BookReader {
     }
 
     fn get(&mut self, Piece(at, len): Piece) -> Result<Zeroizing<Vec<u8>>, String> {
-        let part = PART as u64;
+        let part = self.part as u64;
+        let record = self.part + RECORD_OVERHEAD;
         let end = at.checked_add(len.into()).ok_or(DAMAGED)?;
         if end > u64::from(self.records) * part {
             return Err(DAMAGED.into());
         }
         let mut out = Zeroizing::new(Vec::with_capacity(len as usize));
-        let mut sealed = vec![0; RECORD];
+        let mut sealed = vec![0; record];
         let mut at = at;
         while at < end {
             let n = at / part;
             let broken = |_| DAMAGED.to_string();
             self.file
-                .seek(SeekFrom::Start(n * RECORD as u64))
+                .seek(SeekFrom::Start(n * record as u64))
                 .map_err(broken)?;
             self.file.read_exact(&mut sealed).map_err(broken)?;
             let open =
@@ -448,6 +468,7 @@ impl Engine {
             // Left by a crash while a book was added or removed.
             let mut keep: BTreeSet<_> = index.books.iter().map(|b| file_name(&b.id)).collect();
             keep.insert("index".into());
+            keep.extend(index.getting.iter().map(transfer::Getting::file));
             data::sweep(&dir, &keep);
             self.shelf = Some(index);
         }
@@ -528,11 +549,14 @@ impl Engine {
             return Err("Books is off".into());
         }
         room(self.shelf()?, 0)?;
-        let mut id = BookId::default();
-        getrandom::fill(&mut id).map_err(cannot_keep)?;
+        self.book_writer(new_id()?)
+    }
+
+    /// Into a file of another name: one that was stopped may still be there.
+    fn book_writer(&self, id: BookId) -> Result<BookWriter, String> {
         let dir = data::books_dir(&self.path);
         data::private_dir(&dir).map_err(cannot_keep)?;
-        let path = dir.join(file_name(&id));
+        let path = dir.join(file_name(&new_id()?));
         let file = data::open_new(&path).map_err(cannot_keep)?;
         Ok(BookWriter {
             file,
@@ -551,15 +575,34 @@ impl Engine {
         let info = book.info.clone();
         let id = info.id;
         // All books may have been erased while this one was written.
-        if !(book.made.0.as_ref()).is_some_and(|p| p.exists()) {
+        let Some(made) = book.made.0.as_ref().filter(|p| p.exists()) else {
             return Err("the books were erased: add this one again".into());
-        }
-        self.change_shelf(|index| {
+        };
+        // Under its own name before the list names it. Not in the list after
+        // all: it goes, as `made` would.
+        let path = data::books_dir(&self.path).join(file_name(&id));
+        std::fs::rename(made, &path).map_err(cannot_keep)?;
+        book.made.0 = Some(path);
+        let came = self.change_shelf(|index| {
+            let came = index.getting.take_if(|g| g.id == id).is_some();
             room(index, info.records)?;
-            index.books.push(info);
-            Ok(())
+            // From another device: its place and bookmarks are here already.
+            let known = index.elsewhere.iter().position(|b| b.id == id);
+            let listed = match known.map(|n| index.elsewhere.remove(n)) {
+                Some(known) => BookInfo {
+                    records: info.records,
+                    contents: info.contents,
+                    ..known
+                },
+                None => info,
+            };
+            index.books.push(listed);
+            Ok(came)
         })?;
         book.made.0 = None;
+        if came {
+            self.book_came();
+        }
         self.book_added(&id);
         Ok(id)
     }
@@ -573,6 +616,7 @@ impl Engine {
             key: self.key.clone(),
             id: *id,
             records,
+            part: PART,
             contents: Contents::default(),
         };
         let json = reader.get(contents)?;
@@ -618,6 +662,7 @@ impl Engine {
         // A damaged list must not stand in the way.
         let _ = self.set_books_sync(false);
         self.shelf = None;
+        self.books_moving = Moving::default();
         data::erase_books(&self.path).map_err(|e| format!("cannot erase the books: {e}"))
     }
 
@@ -851,11 +896,21 @@ fn find<'a>(index: &'a mut Index, id: &BookId) -> Result<&'a mut BookInfo, Strin
     all.find(|b| b.id == *id).ok_or_else(|| NO_BOOK.into())
 }
 
+fn new_id() -> Result<BookId, String> {
+    let mut id = BookId::default();
+    getrandom::fill(&mut id).map_err(cannot_keep)?;
+    Ok(id)
+}
+
+/// The book on its way here has its room, too.
 fn room(index: &Index, records: u32) -> Result<(), String> {
-    if index.books.len() >= MAX_BOOKS {
+    let coming = index.getting.iter();
+    if index.books.len() + coming.len() >= MAX_BOOKS {
         return Err(format!("at most {MAX_BOOKS} books: remove one first"));
     }
-    let used: u64 = index.books.iter().map(|b| u64::from(b.records)).sum();
+    let here = index.books.iter().map(|b| b.records);
+    let coming = index.getting.iter().map(transfer::Getting::records);
+    let used: u64 = here.chain(coming).map(u64::from).sum();
     if (used + u64::from(records)) * PART as u64 > MAX_SHELF {
         return Err("your books take up to 256 MiB together: remove one first".into());
     }

@@ -198,6 +198,65 @@ fn add_short(to: &mut String, text: &str) {
     }
 }
 
+/// ADR-103: the limits of `Pages`, for chapters another device of ours read.
+#[derive(Default)]
+pub(crate) struct Recheck {
+    pictures: usize,
+    chapters: usize,
+    text: usize,
+    pieces: usize,
+}
+
+impl Recheck {
+    /// `pictures`: how many the book has.
+    pub(crate) fn new(pictures: usize) -> Self {
+        Self {
+            pictures,
+            ..Self::default()
+        }
+    }
+
+    /// Cleans the book's next chapter; an error: this is no book of ours.
+    pub(crate) fn chapter(&mut self, c: &mut Chapter) -> Result<(), String> {
+        let mut title = String::new();
+        add_short(&mut title, &c.title);
+        c.title = title;
+        let mut size = 0;
+        for p in &mut c.paragraphs {
+            self.pieces += 1;
+            match p {
+                Paragraph::Picture(n) => {
+                    *n = n.filter(|n| (*n as usize) < self.pictures);
+                }
+                Paragraph::Text { spans, .. } => {
+                    self.pieces += spans.len();
+                    let mut long = 0;
+                    for s in spans.iter_mut() {
+                        s.text.retain(|c| !is_unsafe_char(c));
+                        long += s.text.len();
+                    }
+                    spans.retain(|s| !s.text.is_empty());
+                    if long > MAX_PARAGRAPH {
+                        return Err(TOO_LARGE.into());
+                    }
+                    size += long;
+                }
+            }
+        }
+        self.chapters += 1;
+        self.text += size;
+        // A chapter ends with the paragraph that goes over its limit.
+        let over = self.chapters > MAX_CHAPTERS
+            || self.pieces > MAX_PIECES
+            || self.text > MAX_TEXT
+            || size > MAX_CHAPTER + MAX_PARAGRAPH;
+        match over {
+            true => Err(TOO_LARGE.into()),
+            false => Ok(()),
+        }
+    }
+}
+
 /// Collects paragraphs and chapters, and keeps the limits.
 #[derive(Default)]
 struct Pages {

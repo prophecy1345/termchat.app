@@ -213,6 +213,10 @@ impl BookInfo {
 }
 
 impl Index {
+    pub(super) fn syncs(&self, key: &Ed25519Key) -> bool {
+        self.sync && self.peers.iter().any(|p| p.on && p.key == *key)
+    }
+
     fn known(&mut self, id: &BookId) -> Option<&mut BookInfo> {
         let mut all = self.books.iter_mut().chain(&mut self.elsewhere);
         all.find(|b| b.id == *id)
@@ -227,6 +231,7 @@ impl Index {
         let had = self.books.iter().any(|b| b.id == id);
         self.books.retain(|b| b.id != id);
         self.elsewhere.retain(|b| b.id != id);
+        self.getting.take_if(|g| g.id == id);
         self.gone.retain(|(gone, _)| *gone != id);
         self.gone.push((id, at));
         trim(&mut self.gone, MAX_GONE, |(_, at)| *at);
@@ -259,7 +264,8 @@ impl Index {
             BookState::NotHere => {
                 let news = (self.known(&e.id)).is_some_and(|b| b.held(from, e.at, false));
                 self.elsewhere.retain(BookInfo::is_elsewhere);
-                news
+                let stops = self.getting.take_if(|g| g.id == e.id && g.from == from);
+                news || stops.is_some()
             }
             BookState::Here {
                 title,
@@ -307,6 +313,7 @@ impl Index {
         self.sync = false;
         self.peers.clear();
         self.elsewhere.clear();
+        self.getting = None;
         for b in &mut self.books {
             b.on.clear();
         }
@@ -315,6 +322,7 @@ impl Index {
     /// Device `key` syncs no more, or is not ours.
     fn drop_device(&mut self, key: &Ed25519Key) {
         self.peers.retain(|p| p.key != *key);
+        self.getting.take_if(|g| g.from == *key);
         for b in self.books.iter_mut().chain(&mut self.elsewhere) {
             b.on.retain(|(k, ..)| k != key);
         }
@@ -348,6 +356,7 @@ impl Engine {
             index.leave();
             Ok(())
         })?;
+        self.settle_book();
         for key in peers {
             self.book_send(
                 key,
@@ -372,6 +381,7 @@ impl Engine {
             index.known(id).ok_or(NO_BOOK)?;
             Ok(index.remove_everywhere(*id, at))
         })?;
+        self.settle_book();
         self.share_books(vec![BookEntry {
             id: *id,
             at,
@@ -444,11 +454,12 @@ impl Engine {
 
     /// Those of them that sync.
     fn book_peers(&self) -> Vec<Ed25519Key> {
-        let Some(index) = self.shelf.as_ref().filter(|index| index.sync) else {
+        let Some(index) = &self.shelf else {
             return Vec::new();
         };
-        let on = |k: &Ed25519Key| index.peers.iter().any(|p| p.on && p.key == *k);
-        self.book_devices().into_iter().filter(on).collect()
+        let mut keys = self.book_devices();
+        keys.retain(|k| index.syncs(k));
+        keys
     }
 
     fn book_send(&mut self, key: Ed25519Key, body: Body) {
@@ -507,6 +518,15 @@ impl Engine {
         if !self.books_on || !self.shelf().is_ok_and(|index| index.sync) {
             return;
         }
+        if !matches!(
+            body,
+            Body::BookSync { .. }
+                | Body::BookList { .. }
+                | Body::BookPlace { .. }
+                | Body::BookMarks { .. }
+        ) {
+            return self.book_moves(from, body);
+        }
         let mut erase = Vec::new();
         let mut reply = (false, false);
         let done = self.merge_shelf(|index| match body {
@@ -546,6 +566,9 @@ impl Engine {
         });
         if let Err(e) = done {
             return self.note(e);
+        }
+        if self.settle_book() {
+            self.note("the book on its way here is not on your other device any more");
         }
         for id in erase {
             if let Err(e) = self.erase_book_file(&id) {
@@ -630,6 +653,8 @@ impl Engine {
         if due {
             self.share_places();
         }
+        self.settle_book();
+        self.get_tick();
     }
 }
 

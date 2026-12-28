@@ -11,9 +11,9 @@ use zeroize::Zeroize;
 /// Anonymous queues (ADR-023). Version 1 had accounts and is not supported.
 pub const VERSION: u16 = 2;
 /// Padded plaintext sizes (protocol.md, section 8). The last one carries
-/// `Body::FilePart` only (ADR-043).
+/// `Body::FilePart` and `Body::BookPart` only (ADR-043, ADR-103).
 pub const BUCKETS: [usize; 4] = [512, 4096, 16384, LARGE_BUCKET];
-/// The largest bucket for everything but `Body::FilePart`.
+/// The largest bucket for everything else.
 const SMALL_BUCKET: usize = 16384;
 const LARGE_BUCKET: usize = 65536;
 pub const MAX_TEXT_BYTES: usize = 16_000;
@@ -1521,6 +1521,33 @@ pub enum Body {
         #[serde(deserialize_with = "book_marks_bounded")]
         marks: Vec<BookMark>,
     },
+    /// ADR-103: send me this book from part `next` on. The device that gets
+    /// it drives the transfer; the one that has it keeps nothing.
+    BookWant {
+        id: BookId,
+        transfer: BookTransfer,
+        next: u16,
+    },
+    /// ADR-103: the answer: the book's bytes, the last `list` of them its
+    /// contents.
+    BookStart {
+        transfer: BookTransfer,
+        size: u32,
+        list: u32,
+    },
+    BookPart {
+        transfer: BookTransfer,
+        index: u16,
+        data: Vec<u8>,
+    },
+    /// ADR-103: all parts below `next` are here.
+    BookAck {
+        transfer: BookTransfer,
+        next: u16,
+    },
+    BookStop {
+        transfer: BookTransfer,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1615,7 +1642,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 81;
+const KNOWN_KINDS: u32 = 86;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1660,6 +1687,10 @@ pub const MAX_BOOK_TEXT: usize = 800;
 /// ADR-103: in one message; the sender packs by size, too.
 pub const MAX_BOOKS_SENT: usize = 64;
 pub const MAX_MARKS_SENT: usize = 128;
+/// ADR-103: a book on its way between our devices, no more than a shelf holds.
+pub const MAX_BOOK_BYTES: u32 = 256 << 20;
+/// ADR-103: random, one for each time a book is asked for.
+pub type BookTransfer = [u8; 16];
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -2312,7 +2343,7 @@ impl Inner {
     pub fn to_padded(&self) -> Result<Vec<u8>, Error> {
         self.check_limits()?;
         let largest = match self.body {
-            Body::FilePart { .. } => LARGE_BUCKET,
+            Body::FilePart { .. } | Body::BookPart { .. } => LARGE_BUCKET,
             _ => SMALL_BUCKET,
         };
         pad(plain(self, largest)?, largest)
@@ -2327,7 +2358,7 @@ impl Inner {
             Err(e) => return Self::unknown_kind(bytes).ok_or(e),
         };
         // ADR-043: the large bucket carries parts and nothing else.
-        if large && !matches!(inner.body, Body::FilePart { .. }) {
+        if large && !matches!(inner.body, Body::FilePart { .. } | Body::BookPart { .. }) {
             return Err(Error::Malformed);
         }
         inner.check_limits()?;
@@ -2512,6 +2543,11 @@ fn direct_only(body: &Body) -> bool {
             | Body::BookList { .. }
             | Body::BookPlace { .. }
             | Body::BookMarks { .. }
+            | Body::BookWant { .. }
+            | Body::BookStart { .. }
+            | Body::BookPart { .. }
+            | Body::BookAck { .. }
+            | Body::BookStop { .. }
     )
 }
 
@@ -2886,6 +2922,24 @@ fn check_body(body: &Body) -> Result<(), Error> {
                 true => Err(Error::TooLarge),
                 false => Ok(()),
             }
+        }
+        Body::BookWant { next, .. } | Body::BookAck { next, .. }
+            if usize::from(*next) > large_chunks(MAX_BOOK_BYTES) =>
+        {
+            Err(Error::Malformed)
+        }
+        Body::BookStart { size, list, .. }
+            if *size > MAX_BOOK_BYTES || *list == 0 || list > size =>
+        {
+            Err(Error::Malformed)
+        }
+        // The exact length needs the book's size; the receiver checks it.
+        Body::BookPart { index, data, .. }
+            if data.is_empty()
+                || data.len() > LARGE_CHUNK
+                || usize::from(*index) >= large_chunks(MAX_BOOK_BYTES) =>
+        {
+            Err(Error::Malformed)
         }
         Body::IntroAsk { nickname, .. } => check_nickname(nickname),
         Body::IntroGrant { invite, .. } => invite.check(),
@@ -3381,7 +3435,8 @@ mod tests {
             let raw = postcard::to_allocvec(&with(body)).unwrap();
             assert_eq!(u32::from(raw[head.len()]), kind);
         }
-        let raw = postcard::to_allocvec(&with(Body::BookMarks { marks: Vec::new() })).unwrap();
+        let stop = Body::BookStop { transfer: [5; 16] };
+        let raw = postcard::to_allocvec(&with(stop)).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3407,7 +3462,7 @@ mod tests {
     }
 
     /// ADR-103: one of each kind, in their order on the wire.
-    fn book_bodies() -> [Body; 4] {
+    fn book_bodies() -> [Body; 9] {
         let on = Body::BookSync {
             on: true,
             again: false,
@@ -3430,7 +3485,42 @@ mod tests {
             Body::BookList { books },
             place,
             Body::BookMarks { marks },
+            want(7),
+            start(MAX_BOOK_BYTES, 9),
+            book_part(BOOK_PARTS - 1, LARGE_CHUNK),
+            Body::BookAck {
+                transfer: [5; 16],
+                next: BOOK_PARTS,
+            },
+            Body::BookStop { transfer: [5; 16] },
         ]
+    }
+
+    /// 256 MiB in parts of 64,000 bytes.
+    const BOOK_PARTS: u16 = 4195;
+
+    fn want(next: u16) -> Body {
+        Body::BookWant {
+            id: [4; 16],
+            transfer: [5; 16],
+            next,
+        }
+    }
+
+    fn start(size: u32, list: u32) -> Body {
+        Body::BookStart {
+            transfer: [5; 16],
+            size,
+            list,
+        }
+    }
+
+    fn book_part(index: u16, len: usize) -> Body {
+        Body::BookPart {
+            transfer: [5; 16],
+            index,
+            data: vec![7; len],
+        }
     }
 
     #[test]
@@ -3494,8 +3584,18 @@ mod tests {
                 },
                 false,
             ),
+            (want(BOOK_PARTS), true),
+            (want(BOOK_PARTS + 1), false),
+            (start(1, 1), true),
+            (start(0, 0), false),
+            (start(9, 0), false),
+            (start(9, 10), false),
+            (start(MAX_BOOK_BYTES + 1, 9), false),
+            (book_part(0, 0), false),
+            (book_part(0, LARGE_CHUNK + 1), false),
+            (book_part(BOOK_PARTS, 1), false),
         ] {
-            assert_eq!(with(body.clone()).to_padded().is_ok(), ok);
+            assert_eq!(with(body.clone()).to_padded().is_ok(), ok, "{body:?}");
             let raw = pad(postcard::to_allocvec(&with(body)).unwrap());
             assert_eq!(Inner::from_padded(&raw).is_ok(), ok);
         }

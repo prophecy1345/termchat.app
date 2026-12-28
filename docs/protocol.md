@@ -450,7 +450,20 @@ Body += BookSync { on: bool, again: bool }     // again: send me all you have
 
 A title, an author and the words of a mark are at most 800 bytes. The larger
 version wins, so each may come twice or late. A new version is the larger of the
-clock and the last one seen plus one. A device that does not sync drops all four.
+clock and the last one seen plus one. A device that does not sync drops all of them.
+
+```
+Body += BookWant { id: [u8; 16], transfer: [u8; 16], next: u16 }   // from part `next` on
+      | BookStart { transfer: [u8; 16], size: u32, list: u32 }     // at most 256 MiB
+      | BookPart { transfer: [u8; 16], index: u16, data: Vec<u8> } // 64,000 bytes, the last fewer
+      | BookAck { transfer: [u8; 16], next: u16 }                  // every 16 parts and at the end
+      | BookStop { transfer: [u8; 16] }
+```
+
+The bytes are the book's pictures and chapters one after another; the last `list` of
+them are its contents in JSON, which say where each one is. At most 64 parts go
+without a `BookAck`. The receiver takes only the next part of the transfer it asked
+for, from the device it asked, and checks the whole book before it is on the shelf.
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
@@ -545,8 +558,8 @@ keys and does not decrypt their messages.
 
 The serialized `Inner` is padded up to the nearest bucket: `0x80`, then zeros
 (ISO/IEC 7816-4). Buckets: **512, 4096 and 16384 bytes**. Larger than 16384 is a
-`TooLarge` error. A fourth bucket, **65536 bytes**, carries `FilePart` and
-nothing else (ADR-043); anything else padded to it is rejected.
+`TooLarge` error. A fourth bucket, **65536 bytes**, carries `FilePart`, `BookPart` and
+nothing else (ADR-043, ADR-103); anything else padded to it is rejected.
 
 - The `text` limit is **16000 bytes of UTF-8** (about 8000 Cyrillic or 16000
   Latin characters). The limit is in bytes, not characters, so the size is

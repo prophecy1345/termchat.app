@@ -99,6 +99,8 @@ use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
+#[doc(hidden)]
+pub use shelf::check_received;
 pub use shelf::{
     AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
     BookWriter, Bookmark, Place, WrittenBackup, WrittenBook,
@@ -486,6 +488,7 @@ pub struct Engine {
     shelf: Option<shelf::Index>,
     /// ADR-103: the first and the last move in a book not told of yet.
     book_move: Option<(Instant, Instant)>,
+    books_moving: shelf::Moving,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -1456,6 +1459,7 @@ impl Engine {
             arriving: Weak::new(),
             shelf: None,
             book_move: None,
+            books_moving: shelf::Moving::default(),
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
@@ -3049,6 +3053,7 @@ impl Engine {
         self.calls = call::Calls::new(false);
         self.choices = choice::Choices::default();
         self.shelf = None;
+        self.books_moving = shelf::Moving::default();
         self.delete_device_key();
         // A file may be read just now: it makes nothing in the spool any more.
         if let Some(gate) = self.arriving.upgrade() {
@@ -3542,11 +3547,18 @@ impl Engine {
             body @ (Body::BookSync { .. }
             | Body::BookList { .. }
             | Body::BookPlace { .. }
-            | Body::BookMarks { .. }) => {
+            | Body::BookMarks { .. }
+            | Body::BookWant { .. }
+            | Body::BookStart { .. }
+            | Body::BookPart { .. }
+            | Body::BookAck { .. }
+            | Body::BookStop { .. }) => {
+                // As a `FilePart`: saved with the next ones.
+                let part = matches!(body, Body::BookPart { .. });
                 if self.data.contacts[i].own && self.lists(&sender) {
                     self.book_in(sender, body);
                 }
-                return self.persist();
+                return !part && self.persist();
             }
             // ADR-045: introductions, between accepted contacts only.
             Body::IntroAsk { .. }
@@ -5288,6 +5300,7 @@ impl Engine {
             }
         }
         sent |= self.send_parts();
+        sent |= self.send_book_parts();
         self.release_held(sent);
         // ADR-027 amendment: documents in groups, from the same budget.
         self.send_group_chunks();
