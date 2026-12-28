@@ -1,9 +1,8 @@
 ---
 title: "Start a book on the phone, go on in the terminal while the build runs"
 description: "termchat.app 0.100 takes your place in a book from one of your devices to another. Why the later place wins and not the further one, and what a clock 584 million years ahead has to do with it."
-date: 2026-12-28T14:00:37Z
+date: 2026-12-28T14:12:58Z
 lang: en
-draft: true
 ---
 
 I read on the phone. Then I sit down at the computer, start something long in the terminal, and wait. The book is on the phone, the phone is in the other room, and the messenger with a bookshelf in it is open right in front of me. So why am I looking at a progress bar?
