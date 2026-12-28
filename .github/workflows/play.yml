@@ -1,0 +1,56 @@
+name: Google Play
+
+# A published release goes to Google Play's production track (ADR-105), after
+# the owner approves the job: the google-play environment asks for that.
+on:
+  release:
+    types: [published]
+  # By hand, on a tag: gh workflow run play.yml --ref v0.102.0 -f status=draft
+  workflow_dispatch:
+    inputs:
+      status:
+        description: draft waits in the Play Console, completed goes to review
+        type: choice
+        options: [draft, completed]
+        default: draft
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    # Off until the two variables are set.
+    if: ${{ vars.PLAY_IDENTITY_PROVIDER && startsWith(github.ref, 'refs/tags/v') && !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: google-play
+    permissions:
+      contents: read
+      # For the attestation, and to sign in to Google without a stored key.
+      attestations: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The file people can check themselves, not one more build.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p "termchat-$GITHUB_REF_NAME-android.aab" -p SHA256SUMS
+          sha256sum -c --ignore-missing --strict SHA256SUMS
+          gh attestation verify "termchat-$GITHUB_REF_NAME-android.aab" -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "$GITHUB_REF"
+      - id: google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.PLAY_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 1200s
+          create_credentials_file: false
+      - env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+          STATUS: ${{ inputs.status || 'completed' }}
+        run: scripts/play-upload.sh "$GITHUB_REF_NAME" "termchat-$GITHUB_REF_NAME-android.aab" "$STATUS"
