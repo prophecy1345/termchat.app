@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use super::{
-    Args, Fail, Mark, Saved, can_write, contact_rows, fail, group, last_mark, print_record, record,
-    status_of,
+    Args, Fail, Mark, Saved, can_write, contact_rows, fail, group, has_read, last_mark,
+    print_record, record, status_of,
 };
 
 mod approval;
@@ -36,6 +36,36 @@ enum Job {
     /// With the count of answers sent and not yet written to the socket.
     Command(Value, mpsc::UnboundedSender<String>, Arc<AtomicUsize>),
     GroupReader(Value, mpsc::Sender<String>, oneshot::Sender<String>),
+}
+
+/// Whether `request` writes to a contact whose waiting messages are not read
+/// yet, as right after a start or a reconnect: one of them may be a new
+/// session, and the old one encrypts for nobody.
+fn too_early(e: &Engine, request: &Value) -> bool {
+    let cmd = request["cmd"].as_str().unwrap_or_default();
+    if !["send", "send_file", "ask", "ask-secret", "page"].contains(&cmd) {
+        return false;
+    }
+    let unread = |i: usize| !e.caught_up(i);
+    if request["notes"] == true {
+        return e.notes_reach_a_device().is_some_and(unread);
+    }
+    let to = &request["to"];
+    let names = to
+        .as_array()
+        .map_or(std::slice::from_ref(to), Vec::as_slice);
+    let mut names = names.iter().filter_map(Value::as_str);
+    names.any(|name| e.find(name).is_ok_and(unread))
+}
+
+/// How long `request` may wait for that. A question or a page goes then all
+/// the same: nobody answering it does not pass unseen.
+fn early_wait(request: &Value) -> Duration {
+    if request["cmd"] != "send" && request["cmd"] != "send_file" {
+        return Duration::from_secs(10);
+    }
+    // The clock's range is checked when it is handled.
+    Duration::from_secs(request["timeout"].as_u64().unwrap_or(60).min(3600))
 }
 
 /// Something waiting on the relay: a sent message, or a request out.
@@ -114,10 +144,12 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
     let mut watches = Vec::new();
     let (mut approvals, mut ended) = (Vec::new(), Vec::new());
     let mut pages = Vec::new();
+    let mut early: Vec<(Job, Instant)> = Vec::new();
     eprintln!("termchat: daemon ready on {}", path.display());
     loop {
         let (mut answer, mut stray) = (None, None);
         let mut ack = None;
+        let mut jobs = Vec::new();
         tokio::select! {
             Ok((stream, _)) = listener.accept() => {
                 // Only our own user; anyone else is closed without a word.
@@ -132,27 +164,13 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
                     open.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            Some(job) = rx.recv() => {
-                match job {
-                    Job::GroupReader(request, records, done) => {
-                        groups::register(e, request, records, done, &mut group_readers);
-                    }
-                    Job::Command(request, reply, _) if watch::is_request(&request) => {
-                        watch::register(e, &request, reply, &mut watches);
-                    }
-                    Job::Command(request, reply, _)
-                        if request["cmd"] == "ask" || request["cmd"] == "ask-secret" =>
-                    {
-                        approval::register(e, &request, reply, &mut approvals, &mut ended);
-                    }
-                    Job::Command(request, reply, _) if paging::is_request(&request) => {
-                        paging::register(e, &request, reply, &mut pages);
-                    }
-                    Job::Command(request, reply, backlog) => {
-                        handle(e, request, reply, backlog, allow_sign, &mut pending, &mut readers);
-                    }
+            Some(job) = rx.recv() => match &job {
+                Job::Command(request, ..) if too_early(e, request) => {
+                    let until = Instant::now() + early_wait(request);
+                    early.push((job, until));
                 }
-            }
+                _ => jobs.push(job),
+            },
             Some(ev) = e.events.recv() => {
                 e.on_relay_observing_direct_text(ev, &mut |key, text| {
                     answer = approval::matching_reply(&approvals, key, text);
@@ -165,6 +183,42 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
             () = tokio::time::sleep(Duration::from_millis(200)) => {}
             _ = term.recv() => break,
             _ = int.recv() => break,
+        }
+        let now = Instant::now();
+        early.retain(|(job, _)| !matches!(job, Job::Command(_, reply, _) if reply.is_closed()));
+        let ready = early.extract_if(.., |(job, until)| match job {
+            Job::Command(request, ..) => now >= *until || !too_early(e, request),
+            Job::GroupReader(..) => true,
+        });
+        jobs.extend(ready.map(|(job, _)| job));
+        for job in jobs {
+            match job {
+                Job::GroupReader(request, records, done) => {
+                    groups::register(e, request, records, done, &mut group_readers);
+                }
+                Job::Command(request, reply, _) if watch::is_request(&request) => {
+                    watch::register(e, &request, reply, &mut watches);
+                }
+                Job::Command(request, reply, _)
+                    if request["cmd"] == "ask" || request["cmd"] == "ask-secret" =>
+                {
+                    approval::register(e, &request, reply, &mut approvals, &mut ended);
+                }
+                Job::Command(request, reply, _) if paging::is_request(&request) => {
+                    paging::register(e, &request, reply, &mut pages);
+                }
+                Job::Command(request, reply, backlog) => {
+                    handle(
+                        e,
+                        request,
+                        reply,
+                        backlog,
+                        allow_sign,
+                        &mut pending,
+                        &mut readers,
+                    );
+                }
+            }
         }
         approval::progress(e, &mut approvals, &mut ended, answer);
         approval::tell_unused(e, &mut ended, stray);
@@ -354,6 +408,7 @@ fn handle(
         cmd @ ("send" | "send_file") => {
             let started = find(e, s("to"))
                 .and_then(|i| can_write(e, i))
+                .and_then(|i| has_read(e, i).map(|()| i))
                 .and_then(|i| {
                     let sent = match cmd {
                         "send" => {

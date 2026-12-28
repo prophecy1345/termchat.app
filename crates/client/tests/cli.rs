@@ -2042,3 +2042,114 @@ async fn public_signatures() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Audit 2026-12-28: as above, with our own relay two seconds away and theirs
+/// near. In time or not at all, and through a daemon that just started, too.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_relay_of_ours_loses_nothing() {
+    let url = start_relay().await;
+    let relay = url
+        .trim_start_matches("ws://")
+        .trim_end_matches('/')
+        .to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow = format!("ws://{}/", listener.local_addr().unwrap());
+    let wait = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let secs = wait.clone();
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            let (relay, secs) = (
+                relay.clone(),
+                secs.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                let mut to = tokio::net::TcpStream::connect(&relay).await.unwrap();
+                tokio::io::copy_bidirectional(&mut from, &mut to).await
+            });
+        }
+    });
+    let dir = tmp("slow-relay");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name, url: &str| {
+        let setup = Setup {
+            relay_url: url,
+            onion_url: None,
+            tor: false,
+            nickname: name,
+            password: PASSWORD,
+        };
+        Engine::setup(&dir.join(name).join("state"), &setup).unwrap()
+    };
+    let (mut server, mut alice) = (engine("box", &slow), engine("alice", &url));
+    pair(&mut server, &mut alice).await;
+    let key = server.me();
+    drop(server);
+    wait.store(2, std::sync::atomic::Ordering::Relaxed);
+    let home = dir.join("box");
+    let report = dir.join("report.txt");
+    std::fs::write(&report, "all good").unwrap();
+    let (pw, report) = (pw.to_str().unwrap(), report.to_str().unwrap());
+
+    for (n, args) in [
+        ["send", "alice", "disk full"],
+        ["send", "alice", "disk full"],
+        ["send-file", "alice", report],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let backup = dir.join(format!("backup-{n}"));
+        let password = "other mellow canyon pebble drift";
+        alice.backup(&backup, password, None).unwrap();
+        drop(alice);
+        let state = dir.join(format!("alice-{n}"));
+        let back = termchat_engine::engine::restore(&state, &backup, password.as_bytes());
+        alice = match back.unwrap() {
+            termchat_engine::Unlocked::Open(e) => e,
+            termchat_engine::Unlocked::Wiped => panic!("wiped"),
+        };
+        let i = alice.index(&key).unwrap();
+        pump(&mut alice, |e| {
+            e.data.contacts[i].told > 0 && e.all_answered()
+        })
+        .await;
+
+        let mut daemon = None;
+        if n == 0 {
+            let args = [&args[..], &["--password-file", pw, "--timeout", "1"]].concat();
+            let (code, _, err) = text(&termchat(&mut alice, &home, &args).await);
+            assert!(
+                code == Some(4) && err.contains("nothing was sent"),
+                "{code:?} {err}"
+            );
+            let args = [&args[..6], &["8"]].concat();
+            let (code, _, err) = text(&termchat(&mut alice, &home, &args).await);
+            assert_eq!(code, Some(0), "{err}");
+        } else {
+            let _ = std::fs::remove_file(home.join("daemon.sock"));
+            daemon = Some(Reap(
+                Command::new(env!("CARGO_BIN_EXE_termchat"))
+                    .env("TERMCHAT_HOME", &home)
+                    .args(["daemon", "--password-file", pw])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            ));
+            pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
+            let (code, _, err) = text(&termchat(&mut alice, &home, args).await);
+            assert_eq!(code, Some(0), "{err}");
+        }
+        pump(&mut alice, |e| {
+            (e.data.contacts[i].messages.iter()).any(|m| match n {
+                2 => !m.mine && m.file.as_ref().is_some_and(|f| f.name == "report.txt"),
+                _ => !m.mine && m.text == "disk full",
+            })
+        })
+        .await;
+        drop(daemon);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

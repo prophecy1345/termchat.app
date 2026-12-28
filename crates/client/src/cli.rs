@@ -927,13 +927,23 @@ async fn caught_up(e: &mut Engine, query: &str, deadline: Instant) -> Result<usi
     let i = locate(e, query, deadline).await?;
     let key = e.data.contacts[i].key;
     let read = |e: &Engine| e.index(&key).is_none_or(|i| e.caught_up(i));
-    // At most half the time: our relay may be down while theirs takes messages.
-    let left = deadline.saturating_duration_since(Instant::now());
-    pump(e, deadline - left / 2, read).await;
+    pump(e, deadline, read).await;
     let i = e
         .index(&key)
         .ok_or_else(|| Fail(3, "no such contact".into()))?;
+    has_read(e, i)?;
     can_write(e, i)
+}
+
+/// Not sent rather than lost: contact `i` may have a new session.
+fn has_read(e: &Engine, i: usize) -> Result<(), Fail> {
+    match e.caught_up(i) {
+        true => Ok(()),
+        false => fail(
+            4,
+            "could not read what waits from them on your relay: nothing was sent",
+        ),
+    }
 }
 
 async fn send(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {

@@ -7,7 +7,9 @@ the desktop app.
 
 - **`termchat send` and `send-file`** read what waits on the relay before they
   encrypt. A contact who had restored from a backup never saw what these
-  commands sent first, though they reported success.
+  commands sent first, though they reported success. If your relay cannot be
+  reached in time they send nothing and end with code 4; a running daemon waits
+  the same way, for `ask` and `page` too, but at most 10 seconds for those.
 - **Books on your own devices** (ADR-103): read on the phone, go on in the
   terminal. The list, your place and bookmarks go by themselves, a book when you
   press **Get**. Off until you turn on **Sync with my devices** in Books on each
