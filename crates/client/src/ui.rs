@@ -111,7 +111,9 @@ Up / Down   one row; PgUp / PgDn and Space, a page
 ← / →       chapter back / on
 t           contents
 b           bookmark here, or take it off; m lists them
-c           colours: theme, paper, sepia, night";
+c           colours: theme, paper, sepia, night
+s           in the list: sync with your linked devices
+g           go to where you read on another device";
 
 pub use crate::clean;
 
@@ -4137,12 +4139,8 @@ no keys, no names. They get blocked in your groups either way.
         }
         Popup::Books(at) => books::list(f, t, h, m, *at),
         Popup::Book(r) => books::read(f, t, h, m, r),
-        Popup::RemoveBook(_, title) => {
-            let buttons = [("y remove", true, key(KeyCode::Char('y'))), cancel];
-            let lines = plain(&format!(
-                "{title}\n\nIts text, place and bookmarks are erased from this device."
-            ));
-            window(f, t, h, "remove this book?", lines, &buttons, 60, true);
+        Popup::RemoveBook(id, title, everywhere) => {
+            books::remove(f, t, h, m, (id, title, *everywhere));
         }
         Popup::BooksOff => {
             let lines = plain(

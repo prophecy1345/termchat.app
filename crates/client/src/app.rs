@@ -170,7 +170,8 @@ pub enum Popup {
     /// ADR-102: the list of books, with the highlighted row.
     Books(usize),
     Book(Box<books::Reading>),
-    RemoveBook(engine::BookId, String),
+    /// ADR-103: `true`: from all our devices.
+    RemoveBook(engine::BookId, String, bool),
     /// Books are being switched off and there are some: erase or keep?
     BooksOff,
     /// Ctrl+P, with the highlighted row.
@@ -682,6 +683,7 @@ impl App {
                 m.engine.open = m.chat_on_screen();
                 m.engine.tick();
                 m.seen();
+                m.follow_book();
                 m.finish_book();
                 m.absorb();
                 if std::mem::take(&mut m.rang) {
@@ -1103,6 +1105,11 @@ impl Main {
         if let Ok(bytes @ 1..) = self.engine.books_size() {
             let mib = bytes.div_ceil(1 << 20);
             form.note = format!("With your books the file takes about {mib} MiB.");
+        }
+        let away = self.engine.books_elsewhere().len();
+        if away > 0 {
+            let note = format!("Books only on your other devices, not in the backup: {away}.");
+            form.note = [form.note.as_str(), &note].join(" ").trim().into();
         }
         Popup::Form(form)
     }
@@ -3247,9 +3254,10 @@ impl Main {
                 if s.books && !self.engine.books().is_ok_and(|b| b.is_empty()) {
                     return Some(Popup::BooksOff);
                 }
-                s.books = !s.books;
-                self.engine.books_on = s.books;
-                self.adding = None;
+                match s.books {
+                    true => self.books_off(false, s),
+                    false => (s.books, self.engine.books_on) = (true, true),
+                }
             }
             (4, 0) => return Some(self.backup_form()),
             (4, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
@@ -3768,17 +3776,9 @@ impl Main {
             },
             Popup::Books(at) => self.on_books_key(at, k),
             Popup::Book(r) => self.on_book_key(r, k),
-            Popup::RemoveBook(id, title) => match k.code {
-                KeyCode::Char('y') => {
-                    self.status = match self.engine.remove_book(&id) {
-                        Ok(()) => "the book is removed".into(),
-                        Err(e) => e,
-                    };
-                    Some(Popup::Books(0))
-                }
-                KeyCode::Esc => Some(Popup::Books(0)),
-                _ => Some(Popup::RemoveBook(id, title)),
-            },
+            Popup::RemoveBook(id, title, everywhere) => {
+                Some(self.on_remove_book_key(id, title, everywhere, k.code))
+            }
             Popup::BooksOff => {
                 let at = self.settings_rows(settings, 3).len() - 1;
                 match k.code {

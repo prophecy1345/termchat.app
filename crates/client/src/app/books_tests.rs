@@ -1,6 +1,6 @@
 //! ADR-102: the Books section, from the setting to the last page.
 
-use termchat_engine::engine::BookColours;
+use termchat_engine::engine::{BookColours, Place};
 
 use super::small_tests::{SIZES, deck, draw, main, press};
 use super::*;
@@ -334,5 +334,205 @@ async fn the_place_saved_is_always_in_the_chapter() {
     let place = main(&mut app).engine.books_here()[0].place;
     assert_eq!((place.chapter, place.paragraph), (0, paragraphs - 1));
     assert!(draw(&app, BIG).all().contains("chapter 1 line 59"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn relay() -> String {
+    use termchat_relay::{Config, Limits, serve};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let config = Config {
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        db: None,
+        reports: None,
+        limits: Limits::default(),
+    };
+    tokio::spawn(serve(listener, None, config));
+    url
+}
+
+/// Runs the app and the engine of the other device until `done`.
+async fn run_both(
+    app: &mut App,
+    other: &mut Engine,
+    what: &str,
+    mut done: impl FnMut(&mut App, &mut Engine) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(40);
+    while !done(app, other) {
+        assert!(Instant::now() < end, "timed out: {what}");
+        while let Ok(ev) = main(app).engine.events.try_recv() {
+            main(app).on_relay(ev);
+        }
+        while let Ok(ev) = other.events.try_recv() {
+            other.on_relay(ev);
+        }
+        app.on_tick();
+        other.tick();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn add_to(e: &mut Engine) -> engine::BookId {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let parsed = termchat_engine::books::read(fb2().as_bytes(), &stop).unwrap();
+    let written = e.begin_book().unwrap().finish(&parsed.book).unwrap();
+    e.add_book(written).unwrap()
+}
+
+/// ADR-103, the owner's story: read there, go on here, and back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_book_from_another_device_is_got_read_and_removed() {
+    let (dir, mut app) = deck("books-sync");
+    let url = relay().await;
+    let homes = ["here", "there"].map(|n| dir.join(n));
+    let [here, mut there] = homes.each_ref().map(|home| {
+        std::fs::create_dir_all(home).unwrap();
+        let setup = termchat_engine::Setup {
+            relay_url: &url,
+            onion_url: None,
+            tor: false,
+            nickname: "ann",
+            password: "correct horse battery staple violin",
+        };
+        Engine::setup(&home.join("state"), &setup).unwrap()
+    });
+    app.screen = Screen::Main(Main::new(here, &homes[0].join("state")));
+    switch(&mut app);
+    main(&mut app).popup = Some(main(&mut app).books_window());
+    assert!(!draw(&app, BIG).all().contains("ync"));
+    char(&mut app, 's');
+    assert!(!main(&mut app).engine.books_sync());
+
+    main(&mut app).popup = None;
+    let ready = |_: &mut App, e: &mut Engine| e.link_code().is_ok();
+    run_both(&mut app, &mut there, "a code", ready).await;
+    let code = there.link_code().unwrap();
+    let at = main(&mut app).engine.add_device(&code).unwrap();
+    let pending = |_: &mut App, e: &mut Engine| e.pending_link().is_some();
+    run_both(&mut app, &mut there, "a link", pending).await;
+    let back = there.pending_link().unwrap();
+    there.confirm_link(back);
+    main(&mut app).engine.confirm_link(at);
+    let linked = |_: &mut App, e: &mut Engine| e.data.devices.is_some();
+    run_both(&mut app, &mut there, "linked", linked).await;
+
+    there.books_on = true;
+    there.set_books_sync(true).unwrap();
+    let id = add_to(&mut there);
+    let far = Place {
+        chapter: 1,
+        paragraph: 20,
+    };
+    there.set_place(&id, far).unwrap();
+    there.share_places();
+    main(&mut app).popup = Some(Popup::Books(0));
+    assert!(draw(&app, BIG).all().contains("Sync with my devices: off"));
+    char(&mut app, 's');
+    run_both(&mut app, &mut there, "the list", |app, _| {
+        main(app).books_listed().count() == 1
+    })
+    .await;
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("Long Way") && shot.contains("1 MiB, on another device"));
+    assert!(shot.contains("get"), "{shot}");
+    assert!(
+        matches!(main(&mut app).backup_form(), Popup::Form(f) if f.note.contains("not in the backup: 1."))
+    );
+
+    // Stopped and got again.
+    press(&mut app, KeyCode::Enter);
+    assert!(draw(&app, BIG).all().contains("Getting a book"));
+    char(&mut app, 'x');
+    assert!(main(&mut app).engine.getting_book().is_none());
+    press(&mut app, KeyCode::Enter);
+    run_both(&mut app, &mut there, "the book", |app, _| {
+        !main(app).engine.books_here().is_empty()
+    })
+    .await;
+
+    // It opens where the other device stopped. Read there again, it stays
+    // where it is here and says so; closed unmoved, it takes nothing back.
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    assert_eq!(reading(&mut app).at, 1);
+    let further = Place {
+        chapter: 1,
+        paragraph: 40,
+    };
+    there.set_place(&id, further).unwrap();
+    there.share_places();
+    run_both(&mut app, &mut there, "a new place", |app, _| {
+        reading(app).follow.away.is_some()
+    })
+    .await;
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("You read on another device"), "{shot}");
+    assert!(shot.contains("chapter 2 line 19"), "{shot}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(main(&mut app).engine.books_here()[0].place, further);
+    press(&mut app, KeyCode::Enter);
+    draw(&app, BIG);
+    there.set_place(&id, far).unwrap();
+    there.share_places();
+    run_both(&mut app, &mut there, "the place before", |app, _| {
+        reading(app).follow.away.is_some()
+    })
+    .await;
+    char(&mut app, 'g');
+    let shot = draw(&app, BIG).all();
+    assert!(shot.contains("chapter 2 line 19"), "{shot}");
+    assert!(!shot.contains("another device"), "{shot}");
+
+    // Moved here and left alone, the place goes there without closing.
+    press(&mut app, KeyCode::Right);
+    draw(&app, BIG);
+    press(&mut app, KeyCode::Left);
+    draw(&app, BIG);
+    press(&mut app, KeyCode::PageDown);
+    draw(&app, BIG);
+    run_both(&mut app, &mut there, "our place", |_, e| {
+        let place = e.books_here()[0].place;
+        place.chapter == 1 && (1..20).contains(&place.paragraph)
+    })
+    .await;
+
+    // Removed there while it is open here.
+    there.remove_book_everywhere(&id).unwrap();
+    run_both(&mut app, &mut there, "a removal", |app, _| {
+        matches!(main(app).popup, Some(Popup::Books(_)))
+    })
+    .await;
+    assert!(main(&mut app).status.contains("removed on your other"));
+
+    // And from here: off this device first, then everywhere.
+    let id = add_to(&mut there);
+    let listed = |app: &mut App, _: &mut Engine| main(app).books_listed().count() == 1;
+    run_both(&mut app, &mut there, "the second book", listed).await;
+    press(&mut app, KeyCode::Enter);
+    run_both(&mut app, &mut there, "it is here", |app, _| {
+        !main(app).engine.books_here().is_empty()
+    })
+    .await;
+    char(&mut app, 'd');
+    assert!(draw(&app, BIG).all().contains("this device and stays on"));
+    char(&mut app, 'y');
+    assert_eq!(main(&mut app).engine.books_elsewhere().len(), 1);
+    char(&mut app, 'd');
+    assert!(draw(&app, BIG).all().contains("ALL your devices"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(main(&mut app).books_listed().count(), 1);
+    char(&mut app, 'd');
+    char(&mut app, 'y');
+    assert_eq!(main(&mut app).books_listed().count(), 0);
+    run_both(&mut app, &mut there, "gone there", |_, e| {
+        !e.books_here().iter().any(|b| b.id == id)
+    })
+    .await;
+
+    // Books goes off with none here: the sync does, too.
+    switch(&mut app);
+    assert!(!app.settings.books && !main(&mut app).engine.books_sync());
     let _ = std::fs::remove_dir_all(dir);
 }

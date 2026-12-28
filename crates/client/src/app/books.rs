@@ -1,7 +1,7 @@
 //! ADR-102: the Books section: the list, adding a book, and reading one.
 
 use termchat_engine::books::Chapter;
-use termchat_engine::engine::{AddingBook, BookId, BookInfo, BookReader, Place};
+use termchat_engine::engine::{AddingBook, BookId, BookInfo, BookReader, Follow, Place};
 use termchat_engine::picture::reencode;
 
 use super::*;
@@ -15,6 +15,8 @@ pub struct Reading {
     pub chapter: Chapter,
     pub list: Option<(List, usize)>,
     pub page: RefCell<Page>,
+    /// ADR-103.
+    pub follow: Follow,
 }
 
 /// What stands over the text, with the chosen row beside it.
@@ -133,6 +135,11 @@ impl Reading {
         self.reader.percent(self.place(), paragraphs, end)
     }
 
+    fn keep(&mut self, engine: &mut Engine) -> Result<(), String> {
+        let place = self.place();
+        self.follow.keep(engine, &self.id, place)
+    }
+
     fn go(&mut self, to: Place) -> Result<(), String> {
         if to.chapter != self.at {
             self.chapter = self.reader.chapter(to.chapter)?;
@@ -146,6 +153,12 @@ impl Reading {
 impl Main {
     pub fn book(&self, id: &BookId) -> Option<&BookInfo> {
         self.engine.books_here().iter().find(|b| b.id == *id)
+    }
+
+    /// The list: books that are here, then those only on our other devices.
+    pub fn books_listed(&self) -> impl Iterator<Item = &BookInfo> {
+        let here = self.engine.books_here().iter();
+        here.chain(self.engine.books_elsewhere())
     }
 
     /// Whether the page that is open has a bookmark.
@@ -201,10 +214,23 @@ impl Main {
 
     /// The place in the open book, before it closes.
     pub fn save_place(&mut self) {
-        if let Some(Popup::Book(r)) = &self.popup
-            && let Err(e) = self.engine.set_place(&r.id, r.place())
-        {
-            self.status = e;
+        if let Some(Popup::Book(r)) = &mut self.popup {
+            if let Err(e) = r.keep(&mut self.engine) {
+                self.status = e;
+            }
+            self.engine.share_places();
+        }
+    }
+
+    /// ADR-103: what our other devices did to the open book, and our place
+    /// in it once the reader stops moving.
+    pub fn follow_book(&mut self) {
+        if let Some(Popup::Book(r)) = &mut self.popup {
+            let place = r.place();
+            if !r.follow.tick(&mut self.engine, &r.id, place) {
+                self.popup = Some(Popup::Books(0));
+                self.status = "this book was removed on your other device".into();
+            }
         }
     }
 
@@ -220,13 +246,17 @@ impl Main {
             reader,
             list: None,
             page: Page::at(place.paragraph),
+            follow: Follow::new(place),
         })))
     }
 
     pub fn on_books_key(&mut self, at: usize, k: KeyEvent) -> Option<Popup> {
-        let books = self.engine.books_here();
-        let last = books.len().saturating_sub(1);
-        let chosen = books.get(at).map(|b| (b.id, b.title.clone()));
+        let here = self.engine.books_here().len();
+        let last = self.books_listed().count().saturating_sub(1);
+        // The list may have got shorter on another device.
+        let at = at.min(last);
+        let chosen = self.books_listed().nth(at);
+        let chosen = chosen.map(|b| (b.id, b.title.clone()));
         match (k.code, chosen) {
             (KeyCode::Esc, _) => None,
             (KeyCode::Up, _) => Some(Popup::Books(at.saturating_sub(1))),
@@ -236,11 +266,58 @@ impl Main {
                 self.status = "the book was not added".into();
                 Some(Popup::Books(at))
             }
-            (KeyCode::Char('d'), Some((id, title))) => Some(Popup::RemoveBook(id, title)),
+            (KeyCode::Char('x'), _) if self.engine.getting_book().is_some() => {
+                self.status = match self.engine.stop_book() {
+                    Ok(()) => "stopped: the book stays on your other device".into(),
+                    Err(e) => e,
+                };
+                Some(Popup::Books(at))
+            }
+            (KeyCode::Char('s'), _) if self.engine.has_linked_device() => {
+                let on = !self.engine.books_sync();
+                Some(match self.engine.set_books_sync(on) {
+                    Ok(()) => Popup::Books(at),
+                    Err(e) => Popup::Notice(e),
+                })
+            }
+            (KeyCode::Char('d'), Some((id, title))) => {
+                Some(Popup::RemoveBook(id, title, at >= here))
+            }
+            (KeyCode::Enter, Some((id, _))) if at >= here => {
+                Some(match self.engine.get_book(&id) {
+                    Ok(()) => Popup::Books(at),
+                    Err(e) => Popup::Notice(e),
+                })
+            }
             (KeyCode::Enter, Some((id, _))) => {
                 Some(self.open_book(id).unwrap_or_else(Popup::Notice))
             }
             _ => Some(Popup::Books(at)),
+        }
+    }
+
+    pub fn on_remove_book_key(
+        &mut self,
+        id: BookId,
+        title: String,
+        everywhere: bool,
+        code: KeyCode,
+    ) -> Popup {
+        match code {
+            KeyCode::Char('y') => {
+                let (done, said) = match everywhere {
+                    true => (
+                        self.engine.remove_book_everywhere(&id),
+                        "the book is removed from all your devices",
+                    ),
+                    false => (self.engine.remove_book(&id), "the book is removed"),
+                };
+                self.status = done.map_or_else(|e| e, |()| said.into());
+                Popup::Books(0)
+            }
+            KeyCode::Char('e') if self.engine.books_sync() => Popup::RemoveBook(id, title, true),
+            KeyCode::Esc => Popup::Books(0),
+            _ => Popup::RemoveBook(id, title, everywhere),
         }
     }
 
@@ -264,6 +341,11 @@ impl Main {
                     Ok(true) => self.status = "bookmark added".into(),
                     Ok(false) => self.status = "bookmark removed".into(),
                     Err(e) => self.status = e,
+                }
+            }
+            KeyCode::Char('g') => {
+                if let Some(to) = r.follow.away.take() {
+                    self.go_in_book(&mut r, to);
                 }
             }
             KeyCode::Char('c') => {
@@ -350,7 +432,7 @@ impl Main {
     fn go_in_book(&mut self, r: &mut Reading, to: Place) {
         let moved = to.chapter != r.at;
         let done = r.go(to).and_then(|()| match moved {
-            true => self.engine.set_place(&r.id, r.place()),
+            true => r.keep(&mut self.engine),
             false => Ok(()),
         });
         if let Err(e) = done {
