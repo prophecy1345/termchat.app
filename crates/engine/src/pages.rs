@@ -241,15 +241,9 @@ impl Pages {
             into: 0,
         };
         let ends = spots.iter().skip(1).chain([&end]);
-        let numbers = ends.map(|s| {
-            let place = Place {
-                chapter: self.chapter,
-                paragraph: s.paragraph,
-            };
-            self.reader.page(place, s.into as usize, &self.text)
-        });
+        let ends = ends.map(|s| (s.paragraph, s.into));
         self.laid = Some(Laid {
-            numbers: numbers.collect(),
+            numbers: (self.reader).page_numbers(self.chapter, &self.text, ends),
             starts,
             spots,
             chars,

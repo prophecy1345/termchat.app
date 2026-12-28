@@ -675,6 +675,19 @@ impl Engine {
         device.is_some_and(|c| c.understands >= BOOK_PAGES_LEVEL)
     }
 
+    /// ADR-104: a device of ours reads highlights from now, it was updated.
+    pub(crate) fn catch_up_books(&mut self, i: usize, previous: u16) {
+        let c = &self.data.contacts[i];
+        let (key, reads) = (c.key, c.own && c.understands >= BOOK_PAGES_LEVEL);
+        if reads
+            && previous < BOOK_PAGES_LEVEL
+            && self.books_on
+            && self.shelf().is_ok_and(|index| index.syncs(&key))
+        {
+            self.share_all(key);
+        }
+    }
+
     pub(super) fn book_added(&mut self, id: &BookId) {
         let books = self.books_here().iter().filter(|b| b.id == *id);
         let entries = books.map(BookInfo::entry).collect();

@@ -3712,6 +3712,9 @@ impl Engine {
                 if reads_notes && !got.request {
                     self.catch_up_notes(i);
                 }
+                if !got.request {
+                    self.catch_up_books(i, previous);
+                }
                 let c = &mut self.data.contacts[i];
                 if news {
                     c.told = 0;

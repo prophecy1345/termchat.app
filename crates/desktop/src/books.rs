@@ -611,10 +611,13 @@ impl Chat {
             Press::Colours(colours) => self.engine.set_book_colours(colours),
             Press::Style(style) => self.engine.set_book_style(style),
             Press::Select(from, to) => {
-                let mark = Highlight::new(r.pages.chapter, from, to, 0, "");
+                let chapter = r.pages.chapter;
+                let old = self.book(&r.id);
+                let old = old.and_then(|b| b.highlight_at(chapter, from, to)).cloned();
+                let new = || Highlight::new(chapter, from, to, 0, "");
                 r.chosen = Some(Chosen {
-                    mark,
-                    old: None,
+                    mark: old.clone().unwrap_or_else(new),
+                    old,
                     note: None,
                 });
                 Ok(())
@@ -1498,6 +1501,19 @@ mod tests {
         assert!(chosen(&w).is_none());
         let all = marks(&w);
         assert!(all.len() == 1 && all[0].note == "why this" && all[0].colour == 0);
+
+        // The same text dragged over again is that highlight, note and all.
+        let (from, to) = (w.find("line 4"), w.find("line 6"));
+        w.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        w.frame(vec![egui::Event::PointerMoved(to)]);
+        w.frame(vec![button(to, false)]);
+        let shown = w.shown();
+        assert!(
+            shown.contains("why this") && shown.contains("Remove"),
+            "{shown}"
+        );
+        w.key(Key::Escape);
+        assert!(chosen(&w).is_none());
 
         // A press on the highlight takes it whole, with its note.
         let on = w.find("line 5");

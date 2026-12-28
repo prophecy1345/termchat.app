@@ -8,6 +8,7 @@ use termchat_core::proto::{
 
 use super::sync::{later, packed};
 use super::*;
+use crate::books::MAX_PIECES;
 use crate::markdown::{Block, Span};
 use crate::pages::{Looking, Spot};
 
@@ -75,6 +76,22 @@ impl Highlight {
         (self.chapter, self.from, self.to)
     }
 
+    /// As another device hears of it, taken away or not.
+    fn sent(&self, id: BookId) -> BookHighlight {
+        let spot = |s: Spot| (s.paragraph, s.into);
+        BookHighlight {
+            id,
+            chapter: self.chapter,
+            from: spot(self.from),
+            to: spot(self.to),
+            version: self.version,
+            look: (!self.gone).then(|| BookHighlightLook {
+                colour: self.colour,
+                note: self.note.clone(),
+            }),
+        }
+    }
+
     /// About what it takes in the list, saved or sent.
     fn bytes(&self) -> usize {
         100 + self.note.len()
@@ -127,19 +144,12 @@ impl BookInfo {
 
     /// All of them, those taken away too, for another device.
     pub(super) fn highlights_sent(&self) -> Vec<BookHighlight> {
-        let spot = |s: Spot| (s.paragraph, s.into);
-        let sent = self.highlights.iter().map(|h| BookHighlight {
-            id: self.id,
-            chapter: h.chapter,
-            from: spot(h.from),
-            to: spot(h.to),
-            version: h.version,
-            look: (!h.gone).then(|| BookHighlightLook {
-                colour: h.colour,
-                note: h.note.clone(),
-            }),
-        });
-        sent.collect()
+        self.highlights.iter().map(|h| h.sent(self.id)).collect()
+    }
+
+    /// The highlight of exactly this text: marked again, it keeps its note.
+    pub fn highlight_at(&self, chapter: u32, from: Spot, to: Spot) -> Option<&Highlight> {
+        self.highlights().find(|h| h.at() == (chapter, from, to))
     }
 
     fn highlight_bytes(&self) -> usize {
@@ -148,7 +158,10 @@ impl BookInfo {
 
     /// The later one wins. `false`: old news, or there is no room.
     pub(super) fn take_highlight(&mut self, h: Highlight) -> bool {
-        if h.from >= h.to {
+        // No paragraph is that long, no book has so many.
+        let nowhere =
+            |s: Spot| s.into as usize > MAX_PARAGRAPH || s.paragraph as usize > MAX_PIECES;
+        if h.from >= h.to || nowhere(h.from) || nowhere(h.to) {
             return false;
         }
         let at = self.highlights.binary_search_by_key(&h.at(), Highlight::at);
@@ -244,13 +257,10 @@ impl Engine {
                 return Err("the highlights and notes of all books are at their limit".into());
             }
             h.version = later(there.map_or_else(Default::default, |o| o.version), me);
-            let at = h.at();
-            book.take_highlight(h);
-            let mut sent = book.highlights_sent();
-            sent.retain(|s| Highlight::from(&mut s.clone()).at() == at);
-            Ok(Some(sent))
+            let sent = h.sent(*id);
+            Ok(book.take_highlight(h).then_some(sent))
         })?;
-        for body in bodies(sent.unwrap_or_default()) {
+        for body in bodies(sent.into_iter().collect()) {
             self.share(&body);
         }
         Ok(())
@@ -262,8 +272,14 @@ impl Engine {
         let (dir, key) = (data::books_dir(&self.path), self.key.clone());
         let mut books: Vec<_> = (self.shelf()?.books.iter())
             .map(|b| {
+                // One title may begin another: the longer match is the one.
+                let source = b.source();
+                let named = message.lines().any(|l| {
+                    let rest = l.strip_prefix("— ").and_then(|l| l.strip_prefix(&source));
+                    rest.is_some_and(|r| r.is_empty() || r.starts_with(", "))
+                });
                 (
-                    !message.contains(&escape(&b.title)),
+                    std::cmp::Reverse(if named { source.len() } else { 0 }),
                     b.id,
                     b.records,
                     b.contents,
@@ -271,7 +287,7 @@ impl Engine {
             })
             .collect();
         // The one it names first.
-        books.sort_by_key(|(other, ..)| *other);
+        books.sort_by_key(|(named, ..)| *named);
         Ok(QuoteSearch(Looking::start(move |stop| {
             for (_, id, records, contents) in books {
                 // One that is damaged does not hide the others.
@@ -335,8 +351,14 @@ impl BookReader {
 /// Book text in a message: what would be Markdown there is not.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(c, '\\' | '*' | '_' | '~' | '`' | '[') {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        // An emoji or an address, not the colon of a sentence.
+        let colon = c == ':'
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_alphanumeric() || *n == '/');
+        if colon || matches!(c, '\\' | '*' | '_' | '~' | '`' | '[' | '<') {
             out.push('\\');
         }
         out.push(c);
@@ -345,6 +367,13 @@ fn escape(text: &str) -> String {
 }
 
 impl BookInfo {
+    /// The title and the author, as a quote names them.
+    fn source(&self) -> String {
+        let all = [&self.title, &self.author].map(|s| escape(s.trim()));
+        let all: Vec<_> = all.into_iter().filter(|s| !s.is_empty()).collect();
+        all.join(", ")
+    }
+
     /// `text` of this book as a quote for the message field.
     pub fn quote(&self, chapter: &str, text: &str) -> Result<String, String> {
         if text.trim().is_empty() {
@@ -355,7 +384,7 @@ impl BookInfo {
         }
         let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         let quote: String = lines.map(|l| format!("> {}\n", escape(l))).collect();
-        let source = [&self.title, &self.author, chapter].map(|s| escape(s.trim()));
+        let source = [self.source(), escape(chapter.trim())];
         let source: Vec<_> = source.into_iter().filter(|s| !s.is_empty()).collect();
         Ok(format!("{quote}— {}", source.join(", ")))
     }

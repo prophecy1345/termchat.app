@@ -275,7 +275,7 @@ private fun TextLayoutResult.nearest(at: Offset): Int {
 }
 
 /** Where character [n] is. */
-private fun String.at(n: Int) = offsetByCodePoints(0, n.coerceAtMost(codePointCount(0, length)))
+private fun String.at(n: Int) = offsetByCodePoints(0, n.coerceIn(0, codePointCount(0, length)))
 
 /** A chapter on screen. */
 class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, spot: Spot) {
@@ -588,8 +588,10 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, side: D
     val notes = remember(pieces) { laid?.notes(pieces).orEmpty() }
     val at = { spot: Spot -> highlights.lastOrNull { it.from.spot() <= spot && spot < it.to.spot() } }
     val choose = { h: HighlightView -> r.bars = false; r.selected = Selection(h.from.spot(), h.to.spot(), h) }
-    // The page may turn under the finger that selects.
-    val now by rememberUpdatedState(Shown(page, laid, pieces, at))
+    // Exactly a highlight there is: its note stays.
+    val pick = { from: Spot, to: Spot, old: HighlightView? -> Selection(from, to, highlights.find { it.from.spot() == from && it.to.spot() == to } ?: old) }
+    // The page may turn under the finger that selects, or between two taps.
+    val now by rememberUpdatedState(Shown(page, laid, pieces, at, pick))
     val selected = r.selected
     val first = selected?.let { laid?.handle(pieces, it.from, false) }
     val last = selected?.let { laid?.handle(pieces, it.to, true) }
@@ -606,7 +608,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, side: D
                         near != null -> note(near.first)
                         at.x < size.width * 0.3f -> m.turn(r, -1)
                         at.x > size.width * 0.7f -> m.turn(r, 1)
-                        else -> laid?.word(pieces, inside)?.let { at(it.first) }?.let(choose) ?: run { r.bars = !r.bars }
+                        else -> now.let { on -> on.laid?.word(on.pieces, inside)?.let { on.at(it.first) } }?.let(choose) ?: run { r.bars = !r.bars }
                     }
                 }
             }
@@ -624,7 +626,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, side: D
                     CustomAccessibilityAction("Next page") { m.turn(r, 1); true },
                     CustomAccessibilityAction("Previous page") { m.turn(r, -1); true },
                     CustomAccessibilityAction(if (r.bars) "Hide the bar" else "Show the bar") { r.bars = !r.bars; true },
-                    CustomAccessibilityAction("Select this page") { r.bars = false; r.selected = laid?.all(page.now); true },
+                    CustomAccessibilityAction("Select this page") { r.bars = false; r.selected = laid?.all(page.now)?.let { pick(it.from, it.to, null) }; true },
                 ) + notes.mapIndexed { n, (number, _) -> CustomAccessibilityAction("Footnote ${n + 1}") { note(number); true } }
             }
             .padding(start = side, end = side, top = TOP)
@@ -674,7 +676,10 @@ private val TOP = 28.dp
 private val SIDES = listOf(8.dp, 20.dp, 40.dp)
 
 /** What is on screen while a finger selects. */
-private class Shown(val page: Page, val laid: Laid?, val pieces: List<Laid.Piece>, val at: (Spot) -> HighlightView?)
+private class Shown(
+    val page: Page, val laid: Laid?, val pieces: List<Laid.Piece>, val at: (Spot) -> HighlightView?,
+    val pick: (Spot, Spot, HighlightView?) -> Selection,
+)
 
 /** A long press takes a word, or the highlight there; dragged on, or by its ends, the text up to the finger. */
 private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointerInput(r, side) {
@@ -685,10 +690,12 @@ private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointer
             now().let { it.laid?.handle(it.pieces, spot, end) }?.let { (it + Offset(0f, 7.dp.toPx()) - inside(down.position)).getDistance() } ?: Float.MAX_VALUE
         }
         val held = r.selected
-        val old = held?.old
         val (start, end) = held?.let { near(it.from, false) to near(it.to, true) } ?: (Float.MAX_VALUE to Float.MAX_VALUE)
+        // Another text selected is another highlight: the one before it stays.
+        var old: HighlightView? = null
         // The end that stays.
         val anchor = if (held != null && minOf(start, end) < 28.dp.toPx()) {
+            old = held.old
             down.consume()
             if (start < end) held.to to held.to else held.from to held.from
         } else {
@@ -722,7 +729,7 @@ private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointer
             val word = now().let { it.laid?.word(it.pieces, inside(at)) } ?: continue
             val from = if (word.first < anchor.first) word.first else anchor.first
             val to = if (word.second > anchor.second) word.second else anchor.second
-            if (from < to) r.selected = Selection(from, to, old)
+            if (from < to) r.selected = now().pick(from, to, old)
         }
     }
 }

@@ -641,11 +641,15 @@ fn list_over(
             .map(|(h, words)| {
                 let colour = m.engine.book_colours().highlight(h.colour, dark(t));
                 let mut line = format!("{}: {words}", h.chapter + 1);
+                let room = width.saturating_sub(3);
+                // Long words leave the note half of the row.
                 if let Some(note) = h.note.lines().next() {
-                    line += &format!(" — {note}");
+                    let note = fit(&format!(" — {note}"), room / 2);
+                    let left = room.saturating_sub(Span::raw(&note).width());
+                    line = fit(&line, left) + &note;
                 }
                 let square = Span::styled("  ", Style::new().bg(rgb(colour)));
-                let line = fit(&line, width.saturating_sub(3));
+                let line = fit(&line, room);
                 vec![square, Span::raw(" "), Span::raw(line)]
             })
             .collect(),

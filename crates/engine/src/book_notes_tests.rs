@@ -319,3 +319,41 @@ fn a_quote_does_not_wipe_what_is_being_written() {
     add_to_draft(&mut draft, "> one\n");
     assert_eq!(draft, "look:\n> one\n");
 }
+
+#[tokio::test]
+async fn a_quote_leads_to_the_book_it_names() {
+    let (mut e, dir, first) = shelf("notes-names");
+    let other = add(&mut e, "Anna Karenina");
+    for (id, n) in [(first, 0), (other, 1)] {
+        let quote = e.books_here()[n].quote("Two", PASSAGE).unwrap();
+        let hit = wait(&e.find_quote(&quote).unwrap()).unwrap().0;
+        assert!(hit == id, "{quote}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_quote_makes_no_emoji_and_no_address() {
+    let text = "He said: at 5 <b> :smile: and http://a.example";
+    let safe = escape(text);
+    assert_eq!(safe, r"He said: at 5 \<b> \:smile: and http\://a.example");
+    assert_eq!(quoted(&format!("> {safe}\n")).unwrap(), text);
+}
+
+/// From a device of ours that lies: Android would crash on such a place.
+#[test]
+fn a_highlight_that_is_nowhere_is_not_taken() {
+    let spot = |paragraph, into| Spot { paragraph, into };
+    let mut book = BookInfo::new([1; 16], "T".into(), "A".into(), 1, Piece(0, 0));
+    let far = 1 << 31;
+    for (from, to) in [
+        (spot(3, far), spot(4, 0)),
+        (spot(3, 0), spot(3, far)),
+        (spot(3, 0), spot(far, 0)),
+        (spot(3, 5), spot(3, 5)),
+    ] {
+        assert!(!book.take_highlight(Highlight::new(0, from, to, 0, "")));
+    }
+    let edge = Highlight::new(0, spot(3, 0), spot(3, MAX_PARAGRAPH as u32), 0, "");
+    assert!(book.take_highlight(edge));
+}

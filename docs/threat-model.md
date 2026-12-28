@@ -453,7 +453,8 @@ that shows when someone was active, for as long as Prometheus keeps it.
   same book, checked when the book is added, received and opened: it cannot
   lead out of the book, open a file or make a request. Highlights and notes are
   kept and sent like bookmarks, without the marked text; whoever holds one of
-  your devices unlocked reads your notes. **Copy** uses the ordinary clipboard,
+  your devices unlocked reads your notes, and can change or remove them on all
+  your devices until you unlink it. **Copy** uses the ordinary clipboard,
   which other apps can read. A **Quote** you send tells that contact the title,
   the author and the chapter. **Find in my books** looks only on this device,
   and the sender hears nothing of it. On Android the screen stays on for up to

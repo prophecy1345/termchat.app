@@ -420,6 +420,8 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
             pages: &mut pages,
         };
         walk(&decode(&file)?, cancel, ("html", part), &mut page)?;
+        // A name at the very end is not the next file's text.
+        pages.links.pending.clear();
     }
 
     let mut pictures = vec![None; pages.names.len()];

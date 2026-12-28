@@ -331,14 +331,8 @@ impl OpenBook {
     /// places, all in chapter `n`.
     pub fn page_numbers(&self, n: u32, ends: Vec<CharPlace>) -> Result<Vec<u32>> {
         let chapter = self.at(n)?;
-        let page = |r: &BookReader, p: &CharPlace| {
-            let place = Place {
-                chapter: n,
-                paragraph: p.paragraph,
-            };
-            r.page(place, p.into as usize, &chapter)
-        };
-        Ok(self.read(|r| ends.iter().map(|p| page(r, p)).collect()))
+        let ends = ends.iter().map(|p| (p.paragraph, p.into));
+        Ok(self.read(|r| r.page_numbers(n, &chapter, ends)))
     }
 
     /// Where page `n` of the book begins.

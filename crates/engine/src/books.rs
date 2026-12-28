@@ -790,6 +790,10 @@ fn whole(
     if chapters.len() > MAX_CHAPTERS {
         return Err(TOO_LARGE.into());
     }
+    // As for a book from another device: a mistake of ours is not kept.
+    if !notes_lead(&notes, &chapters) {
+        return Err(CANNOT.into());
+    }
     Ok(Parsed {
         book: Book {
             title: title.trim_end().into(),

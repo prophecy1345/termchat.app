@@ -617,6 +617,11 @@ async fn margins_and_the_order_of_the_list_are_chosen() {
     assert!(first(&mut app));
     assert!(draw(&app, BIG).all().contains("o order: title"));
     assert!(matches!(main(&mut app).popup, Some(Popup::Books(0))));
+    // Closed, the book just read is the one chosen, in this order too.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(reading(&mut app).title, "Apples");
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(main(&mut app).popup, Some(Popup::Books(0))));
     for size in SIZES {
         draw(&app, size);
     }
@@ -693,7 +698,9 @@ async fn paragraphs_are_highlighted_quoted_and_found_again() {
         // In the list: another colour, the place, and off.
         char(&mut app, 'h');
         let shot = draw(&app, size).all();
-        assert!(shot.contains("1: chapter 1 line 19"), "{size:?} {shot}");
+        // Long words leave room for the note.
+        let both = shot.contains("1: chapter 1") && shot.contains("— why this");
+        assert!(both, "{size:?} {shot}");
         char(&mut app, '1');
         assert_eq!(marks(&mut app), [(20, 21, 0, "why this".into())]);
         char(&mut app, 'n');

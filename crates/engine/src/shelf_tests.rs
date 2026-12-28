@@ -833,7 +833,10 @@ async fn pages_of_the_book_follow_its_characters() {
     assert_eq!(r.pages(), 5);
     let starts: Vec<_> = (0..=6).map(|n| r.page_start(n).unwrap()).collect();
     let at = |chapter, paragraph| Place { chapter, paragraph };
-    let page = |place: Place, into| r.page(place, into, &b.chapters[place.chapter as usize]);
+    let page = |place: Place, into| {
+        let chapter = &b.chapters[place.chapter as usize];
+        r.page_numbers(place.chapter, chapter, [(place.paragraph, into)])[0]
+    };
     assert_eq!((page(at(0, 0), 0), page(at(0, 1), 900)), (1, 1));
     assert_eq!((page(at(0, 1), 901), page(at(0, 2), 0)), (2, 1));
     assert_eq!((page(at(1, 1), 900), page(at(1, 1), 901)), (2, 3));
@@ -845,7 +848,7 @@ async fn pages_of_the_book_follow_its_characters() {
     assert_eq!(starts[3..], ends);
     // A screen that begins there shows that page.
     for (n, (place, into)) in (1..=5).zip(&starts[1..]) {
-        assert_eq!(page(*place, *into as usize + 1), n);
+        assert_eq!(page(*place, *into + 1), n);
     }
     // One that was added before has no count: it is made at each opening.
     r.contents.chars.clear();

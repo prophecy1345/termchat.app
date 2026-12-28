@@ -375,3 +375,18 @@ fn a_footnote_is_no_other_link_and_no_other_text() {
     let notes: Vec<_> = book.notes.iter().map(text).collect();
     assert_eq!(notes, ["Text:Note.", "Text:After a line."]);
 }
+
+#[test]
+fn a_name_at_the_end_of_a_file_is_not_the_next_one() {
+    let one = page(r##"<p>A<a role="doc-noteref" href="#n">1</a></p><a id="n"/>"##);
+    let two = page("<p>Next chapter, not a note.</p>");
+    let cover = page("");
+    let files = [
+        ("O E/cover.xhtml", cover.as_bytes()),
+        ("O E/text/one .xhtml", one.as_bytes()),
+        ("O E/text/two.xhtml", two.as_bytes()),
+    ];
+    let items = ITEMS.replace("scripted nav", "");
+    let book = parse(&epub(&package(&items, ORDER), &files)).unwrap().book;
+    assert!(book.notes.is_empty(), "{:?}", book.notes);
+}

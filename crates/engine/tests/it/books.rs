@@ -511,6 +511,19 @@ async fn highlights_end_the_same_on_three_devices() {
     pump(&mut e, |e| all(&e[2]).len() == 2).await;
     settle(&mut e, 500).await;
     assert_eq!(all(&e[1]), last);
-    e[0].data.contacts[at].understands = level;
+    // Updated, it says so, and hears of the mark at once.
+    assert!(level > 32);
+    let phone = e[0].me();
+    let phone = e[1].index(&phone).unwrap();
+    e[1].data.contacts[phone].told = 0;
+    let place = Place {
+        chapter: 0,
+        paragraph: 1,
+    };
+    e[1].set_place(&id, place).unwrap();
+    pump(&mut e, |e| e[0].books_here()[0].place == place).await;
+    drop(e.remove(1));
+    e.insert(1, unlock(&dir, "laptop"));
+    pump(&mut e, |e| all(&e[1]).len() == 2).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

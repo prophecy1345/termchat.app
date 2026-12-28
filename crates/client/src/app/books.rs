@@ -417,7 +417,7 @@ impl Main {
                 }
             },
             None if k.code == KeyCode::Esc => {
-                let books = self.engine.books_here();
+                let books = self.engine.books_listed();
                 let at = books.iter().position(|b| b.id == r.id).unwrap_or(0);
                 self.popup = Some(Popup::Book(r));
                 self.save_place();
@@ -522,10 +522,10 @@ impl Main {
             paragraph: n as u32,
             into: into as u32,
         };
-        let new = Highlight::new(pages.chapter, spot(from, 0), spot(to, end), 0, "");
-        let mut all = self.book(&r.id).into_iter().flat_map(BookInfo::highlights);
-        let same = |h: &&Highlight| (h.chapter, h.from, h.to) == (new.chapter, new.from, new.to);
-        all.find(same).cloned().unwrap_or(new)
+        let (chapter, from, to) = (pages.chapter, spot(from, 0), spot(to, end));
+        let old = self.book(&r.id);
+        let old = old.and_then(|b| b.highlight_at(chapter, from, to));
+        (old.cloned()).unwrap_or_else(|| Highlight::new(chapter, from, to, 0, ""))
     }
 
     fn on_select_key(

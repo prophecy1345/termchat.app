@@ -677,15 +677,29 @@ impl BookReader {
         u32::try_from(all.div_ceil(BOOK_PAGE).max(1)).unwrap_or(u32::MAX)
     }
 
-    /// The page of the book, from 1, that a screen ending at character `into`
-    /// of the paragraph at `place` shows; `chapter` is the one there.
-    pub fn page(&self, place: Place, into: usize, chapter: &Chapter) -> u32 {
-        let before = self.contents.chars.iter().take(place.chapter as usize);
-        let before: u64 = before.map(|n| u64::from(*n)).sum();
-        let here = chapter.paragraphs.iter().take(place.paragraph as usize);
-        let here: usize = here.map(Paragraph::chars).sum();
-        let page = (before + (here + into) as u64).div_ceil(BOOK_PAGE).max(1);
-        u32::try_from(page).unwrap_or(u32::MAX).min(self.pages())
+    /// The pages of the book, from 1, that screens ending at these characters
+    /// of chapter `n` show: each a paragraph, and how far in it.
+    pub fn page_numbers(
+        &self,
+        n: u32,
+        chapter: &Chapter,
+        ends: impl IntoIterator<Item = (u32, u32)>,
+    ) -> Vec<u32> {
+        let before = self.contents.chars.iter().take(n as usize);
+        let mut before: u64 = before.map(|n| u64::from(*n)).sum();
+        // Characters before each paragraph, and before the end.
+        let mut starts = vec![before];
+        starts.extend(chapter.paragraphs.iter().map(|p| {
+            before += p.chars() as u64;
+            before
+        }));
+        let (last, pages) = (starts.len() - 1, self.pages());
+        let page = |(paragraph, into): (u32, u32)| {
+            let at = starts[last.min(paragraph as usize)] + u64::from(into);
+            let page = at.div_ceil(BOOK_PAGE).max(1);
+            u32::try_from(page).unwrap_or(u32::MAX).min(pages)
+        };
+        ends.into_iter().map(page).collect()
     }
 
     /// The first character of page `page` of the book: its paragraph, and how
