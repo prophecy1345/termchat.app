@@ -67,7 +67,7 @@ Body::BookStop  { transfer }
 - What changes while the relay is out of reach is not queued: that device is marked, and gets the whole list once the relay is back, also after a lock or a restart.
 - The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
 - The device that gets the book drives: parts that are here are on its disk, and it asks from the first missing one after a restart, after 30 seconds without a part, then after twice as long each time, up to an hour. The device that has the book keeps nothing about it on the disk. When several have it, the one heard last is asked.
-- By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. To be measured before the release.
+- By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. Measured 2026-12-28 through relay.termchat.app, both devices on one computer, without Tor: 3.1 MiB in 11 s, 12.4 MiB in 30 s; by that speed 80 MiB is a little over 3 minutes.
 
 ### 7. Taking a book in
 
