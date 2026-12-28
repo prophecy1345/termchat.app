@@ -592,6 +592,7 @@ impl Chat {
                 }
                 for b in self.engine.books_here() {
                     ui.horizontal(|ui| {
+                        ui.set_height(30.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.link(RichText::new("Remove").color(p.dim)).clicked() {
                                 remove = Some((b.id, b.title.clone(), false));
@@ -667,6 +668,7 @@ impl Chat {
             .fill(p.surface)
             .inner_margin(8)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if ui.button("Close book").raised().clicked() {
                         press = Some(Press::Close);
