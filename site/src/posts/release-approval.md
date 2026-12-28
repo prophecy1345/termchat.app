@@ -1,9 +1,8 @@
 ---
 title: "My next release will ask my phone first"
 description: "Uploads to Google Play from CI, without a stored key, and with a yes or no question in termchat.app before anything goes out. How it works, and what a yes on the phone does not protect."
-date: 2026-12-28T22:00:54Z
+date: 2026-12-28T22:07:49Z
 lang: en
-draft: true
 ---
 
 Every release of termchat.app ended with the same chore. The build was done, signed and published, and then I downloaded a file from GitHub, opened the Play Console, uploaded the same file there, pasted the release notes and pressed a few buttons. I release often. So I did this often.
