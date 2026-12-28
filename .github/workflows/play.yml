@@ -1,4 +1,6 @@
 name: Google Play
+# scripts/play-approve.sh finds the run by this name.
+run-name: ${{ github.ref_name }} ${{ inputs.status || 'completed' }}
 
 # A published release goes to Google Play's production track (ADR-105), after
 # the owner approves the job: the google-play environment asks for that.
