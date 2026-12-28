@@ -945,6 +945,79 @@ fn text(out: &Output) -> (Option<i32>, String, String) {
     )
 }
 
+/// A contact restored from a backup and said so while this identity was not
+/// running: `send` and `send-file` read that first, or they write into a
+/// session the contact no longer has (F-Droid review 2026-12-28).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn send_reads_what_waits_before_it_encrypts() {
+    let url = start_relay().await;
+    let dir = tmp("restored-contact");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name| {
+        let setup = Setup {
+            relay_url: &url,
+            onion_url: None,
+            tor: false,
+            nickname: name,
+            password: PASSWORD,
+        };
+        Engine::setup(&dir.join(name).join("state"), &setup).unwrap()
+    };
+    let (mut server, mut alice) = (engine("box"), engine("alice"));
+    pair(&mut server, &mut alice).await;
+    let key = server.me();
+    drop(server);
+    let home = dir.join("box");
+    let report = dir.join("report.txt");
+    std::fs::write(&report, "all good").unwrap();
+    let (pw, report) = (pw.to_str().unwrap(), report.to_str().unwrap());
+
+    // One restore for each command: the first one read heals the session.
+    for (n, args) in [
+        ["send", "alice", "disk full"],
+        ["send-file", "alice", report],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let backup = dir.join(format!("backup-{n}"));
+        alice
+            .backup(&backup, "other mellow canyon pebble drift", None)
+            .unwrap();
+        drop(alice);
+        let state = dir.join(format!("alice-{n}"));
+        alice = match termchat_engine::engine::restore(
+            &state,
+            &backup,
+            b"other mellow canyon pebble drift",
+        )
+        .unwrap()
+        {
+            termchat_engine::Unlocked::Open(e) => e,
+            termchat_engine::Unlocked::Wiped => panic!("wiped"),
+        };
+        let i = alice.index(&key).unwrap();
+        // Her new session is on the relay, with nobody there to read it.
+        pump(&mut alice, |e| {
+            e.data.contacts[i].told > 0 && e.all_answered()
+        })
+        .await;
+
+        let args = [args.as_slice(), &["--password-file", pw]].concat();
+        let (code, _, err) = text(&termchat(&mut alice, &home, &args).await);
+        assert_eq!(code, Some(0), "{err}");
+        pump(&mut alice, |e| {
+            (e.data.contacts[i].messages.iter()).any(|m| match n {
+                0 => !m.mine && m.text == "disk full",
+                _ => !m.mine && m.file.as_ref().is_some_and(|f| f.name == "report.txt"),
+            })
+        })
+        .await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An invite printed by `termchat invite` works while that identity is
 /// offline: its keys went out before the command ended.
 #[tokio::test(flavor = "multi_thread")]

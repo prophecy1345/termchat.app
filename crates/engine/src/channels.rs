@@ -979,6 +979,7 @@ mod tests {
                 create_due: None,
                 create_wait: Duration::ZERO,
                 subscribing: Vec::new(),
+                caught_up: BTreeSet::new(),
                 heartbeats: BTreeMap::new(),
                 version: None,
                 tor: false,

@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **`termchat send` and `send-file`** read what waits on the relay before they
+  encrypt. A contact who had restored from a backup never saw what these
+  commands sent first, though they reported success.
+
 ## 0.99.0
 
 - **Books** (ADR-102): read FB2 and EPUB inside termchat.app, in the terminal,

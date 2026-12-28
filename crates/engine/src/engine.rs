@@ -599,6 +599,8 @@ struct Live {
     create_wait: Duration,
     /// `Subscribe` frames waiting for their answer: an unknown queue then is ours, gone.
     subscribing: Vec<QueueId>,
+    /// Our queues whose key count came: the relay sends it after all that waited there.
+    caught_up: BTreeSet<QueueId>,
     /// An unanswered heartbeat per contact, retained across reconnects of this link.
     heartbeats: BTreeMap<Ed25519Key, u64>,
     /// The relay's version, from its last handshake (ADR-010).
@@ -1144,6 +1146,7 @@ fn start(
         create_due: None,
         create_wait: CREATE_WAIT,
         subscribing: Vec::new(),
+        caught_up: BTreeSet::new(),
         heartbeats: BTreeMap::new(),
         version: None,
         tor: data.tor,
@@ -2631,6 +2634,7 @@ impl Engine {
             Event::Disconnected => {
                 live.connected = false;
                 live.subscribing.clear();
+                live.caught_up.clear();
                 if who == self.me() {
                     self.connected = false;
                 }
@@ -2723,6 +2727,9 @@ impl Engine {
                 let Some(owner) = self.owner_of(&recv_id) else {
                     return;
                 };
+                if let Some(l) = self.links.get_mut(link) {
+                    l.caught_up.insert(recv_id);
+                }
                 match (self.slot_of(&owner), self.index(&owner)) {
                     (Some(slot), _) => {
                         self.publish_keys(slot, one_time_left as usize, fallback_used);
@@ -5463,6 +5470,15 @@ impl Engine {
     /// Every link is connected, not only the main identity's.
     pub fn all_connected(&self) -> bool {
         self.links.values().all(|l| l.connected)
+    }
+
+    /// What waited on the relay from contact `i` is read, or they have no queue.
+    pub fn caught_up(&self, i: usize) -> bool {
+        let c = &self.data.contacts[i];
+        c.mine.as_ref().is_none_or(|q| {
+            self.live(&c.key, &self.home())
+                .is_some_and(|l| l.caught_up.contains(&q.recv_id))
+        })
     }
 
     /// Reconnects every link with the current settings.

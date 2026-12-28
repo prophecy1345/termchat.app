@@ -920,6 +920,22 @@ fn can_write(e: &Engine, i: usize) -> Result<usize, Fail> {
     fail(5, why)
 }
 
+/// As `writable`, once what waited from them is read: after a restore they
+/// have a new session, and the old one encrypts for nobody (F-Droid review
+/// 2026-12-28).
+async fn caught_up(e: &mut Engine, query: &str, deadline: Instant) -> Result<usize, Fail> {
+    let i = locate(e, query, deadline).await?;
+    let key = e.data.contacts[i].key;
+    let read = |e: &Engine| e.index(&key).is_none_or(|i| e.caught_up(i));
+    // At most half the time: our relay may be down while theirs takes messages.
+    let left = deadline.saturating_duration_since(Instant::now());
+    pump(e, deadline - left / 2, read).await;
+    let i = e
+        .index(&key)
+        .ok_or_else(|| Fail(3, "no such contact".into()))?;
+    can_write(e, i)
+}
+
 async fn send(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {
     let query = &a.positional[0];
     let text = send_input(a, a.positional.get(1))?;
@@ -927,7 +943,7 @@ async fn send(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {
     if text.trim().is_empty() {
         return fail(2, "nothing to send");
     }
-    let i = writable(e, query, deadline).await?;
+    let i = caught_up(e, query, deadline).await?;
     match a.expires {
         None => e.send(i, text),
         Some(s) => e.send_expiring(i, text, s),
@@ -972,7 +988,7 @@ async fn send_file(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fa
             ),
         );
     };
-    let i = writable(e, query, deadline).await?;
+    let i = caught_up(e, query, deadline).await?;
     let (name, bytes) = data::read_document(&data::expand(file)).map_err(|why| Fail(1, why))?;
     fits(&bytes)?;
     e.send_file(i, &name, bytes).map_err(|why| Fail(5, why))?;
