@@ -638,6 +638,30 @@ async fn a_member_reads_the_group_again_after_restoring_a_backup() {
         said(&e[1], 0, "welcome back") && said(&e[1], 0, "missed you")
     })
     .await;
+
+    // Again, while Alice is away: she writes before she has read of it, as
+    // `termchat send --group` does.
+    let [alice, bob, carol] = e;
+    drop((alice, bob));
+    let Unlocked::Open(bob) =
+        termchat_engine::engine::restore(&dir.join("bob-again"), &backup, PASSWORD.as_bytes())
+            .unwrap()
+    else {
+        panic!("wiped");
+    };
+    let mut e = vec![bob, carol];
+    e[0].resume_group(0).unwrap();
+    e[0].send_group(0, "again").unwrap();
+    crate::common::pump(&mut e, |e| said(&e[1], 0, "again")).await;
+    crate::common::settle(&mut e, 500).await;
+    let Unlocked::Open(mut alice) =
+        Engine::unlock(&dir.join("alice"), PASSWORD.as_bytes()).unwrap()
+    else {
+        panic!("no state");
+    };
+    alice.send_group(0, "not lost").unwrap();
+    e.insert(0, alice);
+    crate::common::pump(&mut e, |e| said(&e[1], 0, "not lost")).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
