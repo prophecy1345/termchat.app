@@ -150,6 +150,16 @@ impl BookColours {
         }
     }
 
+    /// ADR-104: for a footnote's mark and a bookmark; `None`: the theme's.
+    pub fn accent(self) -> Option<u32> {
+        match self {
+            Self::Theme => None,
+            Self::Paper => Some(0x1a5fb4),
+            Self::Sepia => Some(0x8a3b12),
+            Self::Night => Some(0x8ab4f8),
+        }
+    }
+
     pub fn next(self) -> Self {
         let at = Self::ALL.iter().position(|c| *c == self).unwrap_or(0);
         Self::ALL[(at + 1) % Self::ALL.len()]
@@ -493,46 +503,41 @@ impl BookReader {
         u32::try_from(all.div_ceil(BOOK_PAGE).max(1)).unwrap_or(u32::MAX)
     }
 
-    /// The page of the book, from 1, with character `into` of the paragraph
-    /// at `place`; `chapter` is the one there.
+    /// The page of the book, from 1, that a screen ending at character `into`
+    /// of the paragraph at `place` shows; `chapter` is the one there.
     pub fn page(&self, place: Place, into: usize, chapter: &Chapter) -> u32 {
         let before = self.contents.chars.iter().take(place.chapter as usize);
         let before: u64 = before.map(|n| u64::from(*n)).sum();
         let here = chapter.paragraphs.iter().take(place.paragraph as usize);
         let here: usize = here.map(Paragraph::chars).sum();
-        let page = (before + (here + into) as u64) / BOOK_PAGE + 1;
+        let page = (before + (here + into) as u64).div_ceil(BOOK_PAGE).max(1);
         u32::try_from(page).unwrap_or(u32::MAX).min(self.pages())
     }
 
-    /// The first paragraph that begins on page `page` of the book, or the one
-    /// that fills it.
-    pub fn page_start(&mut self, page: u32) -> Result<Place, String> {
-        let from = u64::from(page.clamp(1, self.pages()) - 1) * BOOK_PAGE;
-        let mut at = 0;
-        let mut fills = Place::default();
+    /// The first character of page `page` of the book: its paragraph, and how
+    /// far in it. Page 1 is the very beginning, pictures too.
+    pub fn page_start(&mut self, page: u32) -> Result<(Place, u32), String> {
+        let mut left = u64::from(page.clamp(1, self.pages()) - 1) * BOOK_PAGE;
+        if left == 0 {
+            return Ok(Default::default());
+        }
         for chapter in 0..self.contents.chars.len() {
             let len = u64::from(self.contents.chars[chapter]);
-            if at + len <= from {
-                at += len;
+            if left >= len {
+                left -= len;
                 continue;
             }
             let chapter = chapter as u32;
             for (n, p) in self.chapter(chapter)?.paragraphs.iter().enumerate() {
-                let place = Place {
-                    chapter,
-                    paragraph: n as u32,
-                };
-                if at >= from + BOOK_PAGE {
-                    return Ok(fills);
+                let len = p.chars() as u64;
+                if left < len {
+                    let paragraph = n as u32;
+                    return Ok((Place { chapter, paragraph }, left as u32));
                 }
-                if at >= from {
-                    return Ok(place);
-                }
-                fills = place;
-                at += p.chars() as u64;
+                left -= len;
             }
         }
-        Ok(fills)
+        Err(DAMAGED.into())
     }
 
     /// Every place with these words, whatever their case, up to `MAX_FOUND`.

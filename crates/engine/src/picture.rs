@@ -162,13 +162,18 @@ pub fn reencode(bytes: &[u8]) -> Result<AiImage, String> {
 /// ADR-103: whether `reencode` could have made it, by its first bytes: these
 /// come from another device of ours, and nothing is decoded here.
 pub(crate) fn is_kept(bytes: &[u8]) -> bool {
-    let sides = match bytes {
+    bytes.len() <= AI_OUTPUT
+        && sides(bytes)
+            .is_some_and(|(a, b)| (1..=AI_SIDE).contains(&a) && (1..=AI_SIDE).contains(&b))
+}
+
+/// Width and height, by the header alone.
+pub fn sides(bytes: &[u8]) -> Option<(u32, u32)> {
+    match bytes {
         [0x89, b'P', b'N', b'G', ..] => png_sides(bytes),
         [0xff, 0xd8, ..] => jpeg_sides(bytes),
         _ => None,
-    };
-    bytes.len() <= AI_OUTPUT
-        && sides.is_some_and(|(a, b)| (1..=AI_SIDE).contains(&a) && (1..=AI_SIDE).contains(&b))
+    }
 }
 
 fn png_sides(bytes: &[u8]) -> Option<(u32, u32)> {

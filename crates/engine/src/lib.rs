@@ -18,6 +18,7 @@ mod mdns;
 mod nearby;
 pub mod notes_export;
 pub mod notify;
+pub mod pages;
 pub mod password;
 pub mod picture;
 pub mod reactions;

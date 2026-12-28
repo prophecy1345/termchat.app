@@ -720,12 +720,19 @@ fn the_reading_colours_have_contrast() {
         };
         0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
     };
-    let pairs: Vec<_> = BookColours::ALL.iter().filter_map(|c| c.pair()).collect();
-    assert_eq!(pairs.len(), 3);
-    for (back, text) in pairs {
-        let (a, b) = (light(back), light(text));
-        assert!(a.max(b) / a.min(b) >= 7.0, "{back:06x} {text:06x}");
+    let apart = |a: u32, b: u32| light(a).max(light(b)) / light(a).min(light(b));
+    let mut own = 0;
+    for colours in BookColours::ALL {
+        let Some((back, text)) = colours.pair() else {
+            continue;
+        };
+        assert!(apart(back, text) >= 7.0, "{back:06x} {text:06x}");
+        // 4.5: the ordinary level.
+        let accent = colours.accent().unwrap();
+        assert!(apart(back, accent) >= 4.5, "{back:06x} {accent:06x}");
+        own += 1;
     }
+    assert_eq!(own, 3);
 }
 
 #[tokio::test]
@@ -813,19 +820,22 @@ async fn pages_of_the_book_follow_its_characters() {
     let mut r = e.open_book(&id).unwrap();
     assert_eq!(r.contents.chars, [2_700, 5_000]);
     assert_eq!(r.pages(), 5);
+    let starts: Vec<_> = (0..=6).map(|n| r.page_start(n).unwrap()).collect();
     let at = |chapter, paragraph| Place { chapter, paragraph };
     let page = |place: Place, into| r.page(place, into, &b.chapters[place.chapter as usize]);
-    assert_eq!((page(at(0, 0), 0), page(at(0, 1), 899)), (1, 1));
-    assert_eq!((page(at(0, 1), 900), page(at(0, 2), 0)), (2, 2));
-    assert_eq!((page(at(1, 1), 899), page(at(1, 1), 900)), (2, 3));
+    assert_eq!((page(at(0, 0), 0), page(at(0, 1), 900)), (1, 1));
+    assert_eq!((page(at(0, 1), 901), page(at(0, 2), 0)), (2, 1));
+    assert_eq!((page(at(1, 1), 900), page(at(1, 1), 901)), (2, 3));
     // The end of the book, and past it.
     assert_eq!((page(at(1, 1), 5_000), page(at(1, 9), 9_999)), (5, 5));
-    let starts: Vec<_> = (0..=6).map(|n| r.page_start(n).unwrap()).collect();
-    let long = at(1, 1);
-    assert_eq!(
-        starts,
-        [at(0, 0), at(0, 0), at(0, 2), long, long, long, long]
-    );
+    let long = |into| (at(1, 1), into);
+    let ends = [long(900), long(2_700), long(4_500), long(4_500)];
+    assert_eq!(starts[..3], [(at(0, 0), 0), (at(0, 0), 0), (at(0, 2), 0)]);
+    assert_eq!(starts[3..], ends);
+    // A screen that begins there shows that page.
+    for (n, (place, into)) in (1..=5).zip(&starts[1..]) {
+        assert_eq!(page(*place, *into as usize + 1), n);
+    }
     // One that was added before has no count: it is made at each opening.
     r.contents.chars.clear();
     let json = serde_json::to_vec(&r.contents).unwrap();
@@ -833,7 +843,7 @@ async fn pages_of_the_book_follow_its_characters() {
     assert!(old.chars.is_empty());
     let empty = add(&mut e, &told(vec![vec![Paragraph::Picture(None)]]), &[]);
     let mut r = e.open_book(&empty).unwrap();
-    assert_eq!((r.pages(), r.page_start(1).unwrap()), (1, at(0, 0)));
+    assert_eq!((r.pages(), r.page_start(1).unwrap()), (1, (at(0, 0), 0)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

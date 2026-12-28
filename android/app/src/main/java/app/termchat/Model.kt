@@ -252,7 +252,7 @@ class Model(private val context: Context) : Listener {
             val open = a.openBook(id)
             // Asked for anew, and after opening: that mends a place outside the book.
             val book = a.books().firstOrNull { it.id == id } ?: error("this book is gone")
-            Reading(book, open, open.chapters(), Page(book.chapter, open.chapter(book.chapter), book.paragraph))
+            Reading(book, open, open.chapters(), open.pages(), Page(book.chapter, open.chapter(book.chapter), Spot(book.paragraph.toInt())))
         }) { r ->
             // Locked, or gone elsewhere meanwhile.
             if (account !== a || screen != Screen.Books) r.getOrNull()?.open?.destroy()
@@ -260,13 +260,53 @@ class Model(private val context: Context) : Listener {
         }
     }
 
-    fun turnTo(r: Reading, chapter: UInt, paragraph: UInt) {
+    /** A page on, or back if [by] is -1; past the chapter's end is the next one. */
+    fun turn(r: Reading, by: Int) {
+        r.turned()
+        if (r.page.laid == null || r.page.turn(by)) return
+        val chapter = r.page.chapter.toInt() + by
+        if (chapter in r.chapters.indices) turnTo(r, chapter.toUInt(), if (by < 0) Spot.END else Spot(0))
+    }
+
+    /** By the contents, a bookmark or the like: [Reading.back] leads back. */
+    fun jump(r: Reading, chapter: UInt, spot: Spot) {
+        r.leave()
+        turnTo(r, chapter, spot)
+    }
+
+    fun jumpBack(r: Reading) {
+        val to = r.back.removeLastOrNull() ?: return
+        r.turned()
+        turnTo(r, to.chapter, to.spot)
+    }
+
+    fun jumpToPage(r: Reading, number: UInt) = slow({ r.open.pagePlace(number) }) { p ->
+        if (reading !== r) return@slow
+        p.onSuccess { jump(r, it.chapter, Spot(it.paragraph.toInt(), it.into.toInt())) }.onFailure { notice = it.message ?: "$it" }
+    }
+
+    /** ADR-104: a book added again takes over from the copy that was here. */
+    var bookAgain by mutableStateOf<Event.BookAgain?>(null)
+
+    fun replaceBook(b: Event.BookAgain) {
+        val a = account ?: return
+        slow({ a.replaceBook(b.old, b.new) }) { r ->
+            if (account !== a) return@slow
+            r.onSuccess { if (!it) notice = "The text of the two copies differs, so both stay." }.onFailure { notice = it.message ?: "$it" }
+            changed()
+        }
+    }
+
+    private fun turnTo(r: Reading, chapter: UInt, spot: Spot) {
         if (chapter == r.page.chapter) {
-            r.page = Page(chapter, r.page.paragraphs, paragraph)
+            r.asked++
+            r.page.go(spot)
             return
         }
-        slow({ Page(chapter, r.open.chapter(chapter), paragraph) }) { page ->
-            if (reading !== r) return@slow
+        val asked = ++r.asked
+        slow({ Page(chapter, r.open.chapter(chapter), spot) }) { page ->
+            // Went elsewhere meanwhile.
+            if (reading !== r || r.asked != asked) return@slow
             page.onSuccess { r.page = it; savePlace() }.onFailure { notice = it.message ?: "$it" }
         }
     }
@@ -277,7 +317,7 @@ class Model(private val context: Context) : Listener {
     fun savePlace() {
         val a = account ?: return
         val r = reading ?: return
-        runCatching { a.setBookPlace(r.open, r.page.chapter, r.page.at) }
+        runCatching { a.setBookPlace(r.open, r.page.chapter, r.page.place.toUInt()) }
             .onFailure { note = it.message ?: "$it" }
     }
 
@@ -285,7 +325,7 @@ class Model(private val context: Context) : Listener {
     fun followBook(r: Reading) {
         val a = account ?: return
         if (reading !== r) return
-        if (a.followBook(r.open, r.page.chapter, r.page.at)) {
+        if (a.followBook(r.open, r.page.chapter, r.page.place.toUInt())) {
             r.away = r.open.away()
             return
         }
@@ -300,12 +340,12 @@ class Model(private val context: Context) : Listener {
         val to = r.away ?: return
         r.open.went()
         r.away = null
-        turnTo(r, to.chapter, to.paragraph)
+        jump(r, to.chapter, Spot(to.paragraph.toInt()))
     }
 
     fun closeBook(save: Boolean = true) {
         if (save) savePlace()
-        reading?.open?.destroy()
+        reading?.open?.let { it.stopSearch(); it.destroy() }
         reading = null
     }
 
@@ -539,6 +579,7 @@ class Model(private val context: Context) : Listener {
             is Event.GroupAlert -> alert(null, event.index, event.inView)
             is Event.Invite -> { readyInvite = event.text; syncPush() }
             is Event.Reminder -> reminded(event.at)
+            is Event.BookAgain -> { note = "added to Books: ${event.title}"; bookAgain = event }
         }
     }.let {}
 
@@ -695,6 +736,7 @@ class Model(private val context: Context) : Listener {
         newFile = null
         // ADR-083: a lock always locks, a restart after it asks.
         resume.delete()
+        bookAgain = null
         closeBook()
         nearbyEnd()
         callEnd()

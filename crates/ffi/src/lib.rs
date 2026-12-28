@@ -84,6 +84,13 @@ pub enum Event {
     /// PLAN Q4: a reminder came due there, muted or not; `at`: when it was
     /// due, so one already pointed out while locked is not again.
     Reminder { place: Option<Place>, at: u64 },
+    /// ADR-104: a book was added, and `old` with its title and author was
+    /// here: ask whether to replace that one.
+    BookAgain {
+        title: String,
+        old: String,
+        new: String,
+    },
 }
 
 #[uniffi::export(with_foreign)]
@@ -4896,9 +4903,11 @@ mod tests {
         struct Heard(std::sync::mpsc::Sender<String>);
         impl Listener for Heard {
             fn on_event(&self, event: Event) {
-                if let Event::Note { text } | Event::Notice { text } = event {
-                    let _ = self.0.send(text);
-                }
+                let _ = match event {
+                    Event::Note { text } | Event::Notice { text } => self.0.send(text),
+                    Event::BookAgain { old, new, .. } => self.0.send(format!("book {old} {new}")),
+                    _ => Ok(()),
+                };
             }
             fn on_change(&self) {}
         }
@@ -4935,8 +4944,8 @@ mod tests {
         .unwrap();
         // A PNG's first bytes, then "good", "liar" and "bad!".
         let book = br##"<FictionBook><description><title-info><book-title>Way</book-title>
-            </title-info></description><body><section><title><p>One</p></title><p>first words</p>
-            <image href="#a"/><image href="#b"/><image href="#c"/></section></body>
+            </title-info></description><body><section><title><p>One</p></title><p>first<a l:href="#n" type="note">1</a> words</p>
+            <image href="#a"/><image href="#b"/><image href="#c"/></section></body><body name="notes"><section id="n"><p>A note.</p></section></body>
             <binary id="a">iVBORw0KGgpnb29k</binary><binary id="b">iVBORw0KGgpsaWFy</binary>
             <binary id="c">iVBORw0KGgpiYWQh</binary></FictionBook>"##;
         let mut msg = Msg::default();
@@ -4978,7 +4987,27 @@ mod tests {
 
         let view = a.books().unwrap().remove(0);
         let open = a.open_book(view.id.clone()).unwrap();
-        assert_eq!(open.chapters(), ["One"]);
+        assert_eq!(open.chapters().len(), 2);
+        // ADR-104: the mark leads to its note; pages, search, a picture's room.
+        let books::BookParagraph::Text { spans, .. } = open.chapter(0).unwrap().remove(1) else {
+            panic!("a paragraph");
+        };
+        let note = open.note(spans[1].note.unwrap()).unwrap();
+        assert_eq!((note.chapter, note.paragraph, note.text.len()), (1, 0, 1));
+        assert!(open.note(1).is_err());
+        let places = vec![books::CharPlace {
+            chapter: 0,
+            paragraph: 1,
+            into: 3,
+        }];
+        assert_eq!(open.page_numbers(0, places).unwrap(), [1]);
+        assert_eq!((open.pages(), open.page_place(1).unwrap().chapter), (1, 0));
+        let found = a.search_book(open.clone(), " FIRST1 ".into()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].paragraph, found[0].at, found[0].len), (1, 0, 6));
+        let sides = open.picture_sides(0).unwrap();
+        assert_eq!((sides.width, sides.height), (2, 2));
+        assert!(open.picture_sides(1).is_none());
         let pictures: Vec<_> = (open.chapter(0).unwrap().into_iter())
             .filter_map(|p| match p {
                 books::BookParagraph::Picture { number } => Some(number),
@@ -5008,7 +5037,7 @@ mod tests {
         assert_eq!((look.size, look.colours.as_str()), (20, "paper"));
         let book = a.books().unwrap().remove(0);
         assert_eq!((book.paragraph, book.bookmarks.len()), (1, 1));
-        assert_eq!(book.bookmarks[0].words, "first words");
+        assert_eq!(book.bookmarks[0].words, "first1 words");
         a.set_books(false, true).unwrap();
         assert!(!a.books_on() && a.books().unwrap().is_empty());
         drop(a);

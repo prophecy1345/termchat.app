@@ -1,13 +1,14 @@
 //! ADR-102: Books for the app. A foreign picture is decoded by the app's
 //! isolated process; the engine only shrinks and writes anew its pixels.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use termchat_engine::books::{Chapter, Kind, Paragraph};
 use termchat_engine::engine::{
     AddingBook, BOOK_SIZES, BookColours, BookId, BookInfo, BookReader, Follow, Place,
 };
-use termchat_engine::{Engine, picture};
+use termchat_engine::{Engine, pages, picture};
 use zeroize::Zeroizing;
 
 use crate::{Account, Event, Picture, Result, hex, runtime};
@@ -61,6 +62,7 @@ pub struct BookLook {
     pub colours: String,
     pub back: Option<u32>,
     pub text: Option<u32>,
+    pub accent: Option<u32>,
 }
 
 #[derive(uniffi::Record)]
@@ -68,6 +70,8 @@ pub struct BookSpan {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// ADR-104: a footnote's mark, and which note.
+    pub note: Option<u32>,
 }
 
 #[derive(uniffi::Enum)]
@@ -84,12 +88,99 @@ pub enum BookParagraph {
     Picture { number: Option<u32> },
 }
 
+/// ADR-104: a footnote: where it is, and its text.
+#[derive(uniffi::Record)]
+pub struct BookNote {
+    pub chapter: u32,
+    pub paragraph: u32,
+    pub text: Vec<BookParagraph>,
+}
+
+/// Where the book has the words looked for: `len` characters from `at`;
+/// `begins`: the same in `around`.
+#[derive(uniffi::Record)]
+pub struct FoundView {
+    pub chapter: u32,
+    pub paragraph: u32,
+    pub at: u32,
+    pub len: u32,
+    pub around: String,
+    pub begins: u32,
+}
+
+/// A paragraph or a picture as the app laid it out: the height of each line.
+#[derive(uniffi::Record)]
+pub struct PageBlock {
+    pub lines: Vec<f32>,
+    pub after: f32,
+    pub heading: bool,
+}
+
+/// Where a page begins.
+#[derive(uniffi::Record)]
+pub struct PageStart {
+    pub block: u32,
+    pub line: u32,
+}
+
+/// The pages of a chapter; there is at least one.
+#[uniffi::export]
+pub fn cut_pages(blocks: Vec<PageBlock>, height: f32) -> Vec<PageStart> {
+    let own = |b: PageBlock| pages::Block {
+        lines: b.lines,
+        after: b.after,
+        heading: b.heading,
+    };
+    let blocks: Vec<_> = blocks.into_iter().map(own).collect();
+    (pages::cut(&blocks, height).into_iter())
+        .map(|(block, line)| PageStart { block, line })
+        .collect()
+}
+
+#[derive(uniffi::Record)]
+pub struct Sides {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A character of a chapter.
+#[derive(uniffi::Record)]
+pub struct CharPlace {
+    pub chapter: u32,
+    pub paragraph: u32,
+    pub into: u32,
+}
+
+fn shown(p: Paragraph) -> BookParagraph {
+    let spaced = p.spaced();
+    match p {
+        Paragraph::Picture(number) => BookParagraph::Picture { number },
+        Paragraph::Text { kind, spans } => BookParagraph::Text {
+            spans: spans
+                .into_iter()
+                .map(|s| BookSpan {
+                    text: s.text,
+                    bold: s.bold,
+                    italic: s.italic,
+                    note: s.note,
+                })
+                .collect(),
+            heading: kind == Kind::Heading,
+            quote: kind == Kind::Quote,
+            verse: kind == Kind::Verse,
+            spaced,
+        },
+    }
+}
+
 /// A book open for reading. It holds the file key: free it on a lock.
 #[derive(uniffi::Object)]
 pub struct OpenBook {
     id: BookId,
     reader: Mutex<BookReader>,
     follow: Mutex<Follow>,
+    /// Set, the search that runs ends.
+    stop: Mutex<Arc<AtomicBool>>,
 }
 
 impl OpenBook {
@@ -99,6 +190,14 @@ impl OpenBook {
 
     fn follow<T>(&self, f: impl FnOnce(&mut Follow) -> T) -> T {
         f(&mut self.follow.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Ends the search that runs; what ends the next one.
+    fn searching(&self) -> Arc<AtomicBool> {
+        let mut stop = self.stop.lock().unwrap_or_else(PoisonError::into_inner);
+        stop.store(true, Ordering::Relaxed);
+        *stop = Arc::default();
+        Arc::clone(&stop)
     }
 
     fn at(&self, n: u32) -> std::result::Result<Chapter, String> {
@@ -127,27 +226,56 @@ impl OpenBook {
     }
 
     pub fn chapter(&self, n: u32) -> Result<Vec<BookParagraph>> {
-        let paragraphs = self.at(n)?.paragraphs.into_iter().map(|p| {
-            let spaced = p.spaced();
-            match p {
-                Paragraph::Picture(number) => BookParagraph::Picture { number },
-                Paragraph::Text { kind, spans } => BookParagraph::Text {
-                    spans: spans
-                        .into_iter()
-                        .map(|s| BookSpan {
-                            text: s.text,
-                            bold: s.bold,
-                            italic: s.italic,
-                        })
-                        .collect(),
-                    heading: kind == Kind::Heading,
-                    quote: kind == Kind::Quote,
-                    verse: kind == Kind::Verse,
-                    spaced,
-                },
-            }
-        });
-        Ok(paragraphs.collect())
+        Ok(self.at(n)?.paragraphs.into_iter().map(shown).collect())
+    }
+
+    pub fn note(&self, n: u32) -> Result<BookNote> {
+        let (place, text) = self.read(|r| r.note(n))?;
+        Ok(BookNote {
+            chapter: place.chapter,
+            paragraph: place.paragraph,
+            text: text.into_iter().map(shown).collect(),
+        })
+    }
+
+    /// Pages of the book, the same on every screen.
+    pub fn pages(&self) -> u32 {
+        self.read(|r| r.pages())
+    }
+
+    /// The page of the book, from 1, on a screen that ends at each of these
+    /// places, all in chapter `n`.
+    pub fn page_numbers(&self, n: u32, ends: Vec<CharPlace>) -> Result<Vec<u32>> {
+        let chapter = self.at(n)?;
+        let page = |r: &BookReader, p: &CharPlace| {
+            let place = Place {
+                chapter: n,
+                paragraph: p.paragraph,
+            };
+            r.page(place, p.into as usize, &chapter)
+        };
+        Ok(self.read(|r| ends.iter().map(|p| page(r, p)).collect()))
+    }
+
+    /// Where page `n` of the book begins.
+    pub fn page_place(&self, n: u32) -> Result<CharPlace> {
+        let (p, into) = self.read(|r| r.page_start(n))?;
+        Ok(CharPlace {
+            chapter: p.chapter,
+            paragraph: p.paragraph,
+            into,
+        })
+    }
+
+    /// How large picture `n` is; nothing is decoded.
+    pub fn picture_sides(&self, n: u32) -> Option<Sides> {
+        let bytes = self.read(|r| r.picture(n)).ok()??;
+        let (width, height) = picture::sides(&bytes)?;
+        Some(Sides { width, height })
+    }
+
+    pub fn stop_search(&self) {
+        self.searching();
     }
 
     /// How much of the book is before this place; `paragraphs`: in the
@@ -207,8 +335,15 @@ pub(crate) fn step(e: &mut Engine, adding: &Adding) -> (Progress, Option<Event>)
         Ok(id) => {
             let title = e.books_here().iter().find(|b| b.id == id);
             let title = title.map_or("", |b| b.title.as_str());
-            Event::Note {
-                text: format!("added to Books: {title}"),
+            match e.book_twin(&id) {
+                Some(old) => Event::BookAgain {
+                    title: title.into(),
+                    old: hex(&old),
+                    new: hex(&id),
+                },
+                None => Event::Note {
+                    text: format!("added to Books: {title}"),
+                },
             }
         }
         Err(text) => Event::Notice { text },
@@ -346,7 +481,38 @@ impl Account {
         let info = e.books_here().iter().find(|b| b.id == id);
         let place = info.map(|b| b.place).unwrap_or_default();
         let follow = Mutex::new(Follow::new(place));
-        Ok(Arc::new(OpenBook { id, reader, follow }))
+        Ok(Arc::new(OpenBook {
+            id,
+            reader,
+            follow,
+            stop: Mutex::default(),
+        }))
+    }
+
+    /// Every place with these words, as many as are shown. Slow; ends with an
+    /// error when another search begins or `stop_search` is called.
+    pub fn search_book(&self, book: Arc<OpenBook>, words: String) -> Result<Vec<FoundView>> {
+        let stop = book.searching();
+        // Of its own: the pages are turned meanwhile.
+        let mut reader = self.lock().open_book(&book.id)?;
+        let found = reader.search(&words, &stop)?.into_iter();
+        Ok(found
+            .map(|f| FoundView {
+                chapter: f.place.chapter,
+                paragraph: f.place.paragraph,
+                at: f.at,
+                len: f.len,
+                around: f.around,
+                begins: f.begins,
+            })
+            .collect())
+    }
+
+    /// ADR-104: `new` takes the place and the bookmarks of `old`, which goes.
+    /// `false`: their texts differ, both stay.
+    pub fn replace_book(&self, old: String, new: String) -> Result<bool> {
+        let _rt = runtime().enter();
+        Ok(self.lock().replace_book(&book_id(&old)?, &book_id(&new)?)?)
     }
 
     /// `everywhere`: from all our devices that sync, too.
@@ -394,6 +560,7 @@ impl Account {
             colours: colours.name().into(),
             back: colours.pair().map(|(back, _)| back),
             text: colours.pair().map(|(_, text)| text),
+            accent: colours.accent(),
         }
     }
 

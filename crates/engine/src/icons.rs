@@ -42,10 +42,13 @@ pub enum Icon {
     Nearby,
     /// ADR-099: record a voice message.
     Mic,
+    /// ADR-104: the ribbon of a bookmark, and a page without one.
+    Bookmark,
+    BookmarkOpen,
 }
 
 /// All of them, in the order `ICONS` lists their names.
-pub const ALL: [Icon; 29] = [
+pub const ALL: [Icon; 31] = [
     Icon::Pin,
     Icon::Document,
     Icon::Warning,
@@ -75,6 +78,8 @@ pub const ALL: [Icon; 29] = [
     Icon::TaskOpen,
     Icon::Nearby,
     Icon::Mic,
+    Icon::Bookmark,
+    Icon::BookmarkOpen,
 ];
 
 /// The side of the square every icon is centred in.
@@ -112,12 +117,38 @@ impl Icon {
             Icon::TaskOpen => "task_open",
             Icon::Nearby => "nearby",
             Icon::Mic => "mic",
+            Icon::Bookmark => "bookmark",
+            Icon::BookmarkOpen => "bookmark_open",
         }
     }
 
     /// `1` is a lit pixel: one-pixel lines, at most `SIDE`×`SIDE`.
     fn rows(self) -> &'static [&'static str] {
         match self {
+            Icon::Bookmark => &[
+                "1111111", //
+                "1111111", //
+                "1111111", //
+                "1111111", //
+                "1111111", //
+                "1111111", //
+                "1111111", //
+                "111.111", //
+                "11...11", //
+                "1.....1", //
+            ],
+            Icon::BookmarkOpen => &[
+                "1111111", //
+                "1.....1", //
+                "1.....1", //
+                "1.....1", //
+                "1.....1", //
+                "1.....1", //
+                "1..1..1", //
+                "1.1.1.1", //
+                "11...11", //
+                "1.....1", //
+            ],
             Icon::Bold => &[
                 "11111.", //
                 "11...1", //

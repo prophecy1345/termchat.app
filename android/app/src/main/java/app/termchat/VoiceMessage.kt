@@ -13,7 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -278,10 +278,6 @@ internal fun VoiceWatch(m: Model, screen: Any, messages: List<MessageView>) {
 /** Whoever talks or listens does not touch the screen. */
 @Composable
 internal fun VoiceKeepsScreen(m: Model) {
-    val view = LocalView.current
-    val on = m.voices.busy
-    DisposableEffect(on) {
-        view.keepScreenOn = on
-        onDispose { view.keepScreenOn = false }
-    }
+    // Counted with the open book's: the view's own flag would end that one.
+    if (m.voices.busy) Spacer(Modifier.keepScreenOn())
 }

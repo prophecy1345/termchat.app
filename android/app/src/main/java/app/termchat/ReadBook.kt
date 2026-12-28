@@ -1,0 +1,687 @@
+package app.termchat
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import app.termchat.engine.BookNote
+import app.termchat.engine.BookParagraph
+import app.termchat.engine.BookView
+import app.termchat.engine.CharPlace
+import app.termchat.engine.FoundView
+import app.termchat.engine.OpenBook
+import app.termchat.engine.PageBlock
+import app.termchat.engine.PageStart
+import app.termchat.engine.PlaceView
+import app.termchat.engine.cutPages
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/** A place in a chapter: characters `into` a paragraph, as the engine counts them, and how many to point out. */
+data class Spot(val paragraph: Int, val into: Int = 0, val found: Int = 0) {
+    companion object { val END = Spot(Int.MAX_VALUE) }
+}
+
+/** ADR-104: a chapter laid out for one size of the screen and of the text. */
+class Laid(
+    private val paragraphs: List<BookParagraph>,
+    val blocks: List<Block>,
+    private val starts: List<PageStart>,
+    /** The same, by characters. */
+    private val spots: List<Spot>,
+    /** What page of the book each one shows, up to its end. */
+    val numbers: List<UInt>,
+) {
+    /** One paragraph's [text], or a picture's [size]; [indent] is on its left. */
+    class Block(val text: TextLayoutResult?, val size: Size, val indent: Float, val after: Float)
+
+    /** The lines of [block] on a page, from [top] to [bottom] of its own. */
+    class Piece(val block: Int, val top: Float, val bottom: Float, val y: Float)
+
+    val pages get() = starts.size
+
+    fun start(page: Int) = spots[page]
+
+    fun with(spot: Spot): Int = spots.indices.last { n -> n == 0 || compareValuesBy(spots[n], spot, Spot::paragraph, Spot::into) <= 0 }
+
+    /** The paragraphs that begin on [page]; none: the one that fills it. */
+    fun own(page: Int): IntRange {
+        val from = starts[page]
+        val next = starts.getOrNull(page + 1)
+        val first = from.block.toInt() + if (from.line > 0u) 1 else 0
+        val last = if (next == null) blocks.lastIndex else next.block.toInt() - if (next.line > 0u) 0 else 1
+        return if (first <= last) first..last else from.block.toInt()..from.block.toInt()
+    }
+
+    fun pieces(page: Int): List<Piece> {
+        val from = starts[page]
+        val next = starts.getOrNull(page + 1)
+        val all = mutableListOf<Piece>()
+        var y = 0f
+        for (n in from.block.toInt()..(next?.block?.toInt() ?: blocks.lastIndex)) {
+            val b = blocks[n]
+            val top = if (n == from.block.toInt() && from.line > 0u) b.text!!.getLineTop(from.line.toInt()) else 0f
+            val bottom = if (n == next?.block?.toInt()) { if (next.line == 0u) break else b.text!!.getLineTop(next.line.toInt()) } else b.size.height
+            all += Piece(n, top, bottom, y)
+            y += bottom - top + b.after
+        }
+        return all
+    }
+
+    /** What a screen reader says for [page]. */
+    fun words(page: Int): String {
+        val end = if (page + 1 < pages) start(page + 1) else null
+        val from = start(page)
+        return (from.paragraph..minOf(end?.paragraph ?: blocks.lastIndex, blocks.lastIndex)).joinToString("\n") { n ->
+            val text = blocks[n].text?.layoutInput?.text?.text ?: return@joinToString "[picture]"
+            text.substring(if (n == from.paragraph) text.at(from.into) else 0, if (n == end?.paragraph) text.at(end.into) else text.length)
+        }
+    }
+
+    /** The footnotes marked on [page], and where in [pieces] the marks are. */
+    fun notes(pieces: List<Piece>): List<Pair<UInt, Rect>> = pieces.flatMap { piece ->
+        val text = blocks[piece.block].text ?: return@flatMap emptyList()
+        var at = 0
+        (paragraphs[piece.block] as BookParagraph.Text).spans.mapNotNull { s ->
+            val from = at
+            at += s.text.length
+            val note = s.note ?: return@mapNotNull null
+            val box = text.getBoundingBox(from).let { a -> val b = text.getBoundingBox(at - 1); if (b.top == a.top) a.copy(right = b.right) else a }
+            if (box.center.y in piece.top..piece.bottom) note to box.translate(blocks[piece.block].indent, piece.y - piece.top) else null
+        }
+    }
+}
+
+/** Where character [n] is. */
+private fun String.at(n: Int) = offsetByCodePoints(0, n.coerceAtMost(codePointCount(0, length)))
+
+/** A chapter on screen. */
+class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, spot: Spot) {
+    /** The first words in view: they stay there when the layout changes. */
+    private var first = spot
+    var found by mutableStateOf(spot.takeIf { it.found > 0 })
+        private set
+    var laid by mutableStateOf<Laid?>(null)
+        private set
+    var now by mutableIntStateOf(0)
+        private set
+
+    /** What the engine keeps: the paragraph gone to, then the page's own first. */
+    var place = spot.paragraph.coerceIn(0, maxOf(paragraphs.lastIndex, 0))
+        private set
+
+    /** For [Reading.back]: the first words, not only their paragraph. */
+    val spot get() = first.copy(found = 0)
+    val last get() = laid.let { it != null && now == it.pages - 1 }
+
+    fun show(l: Laid) {
+        laid = l
+        now = l.with(first)
+        if (place !in l.own(now)) place = l.own(now).first
+    }
+
+    /** `false`: there is no such page. */
+    fun turn(by: Int): Boolean {
+        val l = laid ?: return false
+        if (now + by !in 0 until l.pages) return false
+        now += by
+        first = l.start(now)
+        place = l.own(now).first
+        found = null
+        return true
+    }
+
+    fun go(spot: Spot) {
+        first = spot
+        found = spot.takeIf { it.found > 0 }
+        place = spot.paragraph.coerceIn(0, maxOf(paragraphs.lastIndex, 0))
+        laid?.let(::show)
+    }
+}
+
+/** ADR-102: the open book. [open] holds the file key: [Model.closeBook] frees it. */
+class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>, val pages: UInt, first: Page) {
+    class Left(val chapter: UInt, val spot: Spot, val number: UInt?)
+
+    var page by mutableStateOf(first)
+
+    /** Counts the chapters asked for: only the last one is shown. */
+    var asked = 0
+
+    /** ADR-103: where another device stopped, while this is open. */
+    var away by mutableStateOf<PlaceView?>(null)
+
+    /** ADR-104: where a jump left from; in memory only. */
+    val back = mutableStateListOf<Left>()
+
+    /** Just jumped: the way back is on the page itself. */
+    var jumped by mutableStateOf(false)
+        private set
+    var bars by mutableStateOf(true)
+
+    /** Counts the turns: the screen stays on for a while after each. */
+    var turns by mutableIntStateOf(0)
+        private set
+
+    fun turned() { turns++; bars = false; jumped = false }
+
+    fun leave() {
+        turned()
+        if (back.size >= 20) back.removeAt(0)
+        back += Left(page.chapter, page.spot, page.laid?.numbers?.getOrNull(page.now))
+        jumped = true
+    }
+}
+
+private enum class Over { Contents, Bookmarks, Search }
+
+private const val SCREEN_ON = 10 * 60_000L
+
+@Composable
+fun ReadBook(m: Model) {
+    val a = m.account ?: return
+    val r = m.reading
+    if (r == null) {
+        // The system ended the app meanwhile, or the book did not open.
+        LaunchedEffect(Unit) { m.screen = Screen.Books }
+        return
+    }
+    LaunchedEffect(r) {
+        while (true) {
+            delay(1000)
+            m.followBook(r)
+        }
+    }
+    var awake by remember(r) { mutableStateOf(true) }
+    LaunchedEffect(r, r.turns) {
+        awake = true
+        delay(SCREEN_ON)
+        awake = false
+    }
+    val look = remember(m.version) { a.bookLook() }
+    var over by remember(r) { mutableStateOf<Over?>(null) }
+    var asked by remember(r) { mutableStateOf(false) }
+    var note by remember(r) { mutableStateOf<BookNote?>(null) }
+    val query = remember(r) { mutableStateOf("") }
+    val found = remember(r) { mutableStateOf<List<FoundView>?>(null) }
+    BackHandler(enabled = over != null) { over = null }
+    val rgb = { c: UInt?, else_: Color -> c?.let { Color(0xFF000000 or it.toLong()) } ?: else_ }
+    val back = rgb(look.back, Tc.bg)
+    val ink = rgb(look.text, Tc.text)
+    val accent = rgb(look.accent, Tc.lime)
+    val go = { chapter: UInt, spot: Spot -> over = null; m.jump(r, chapter, spot) }
+    val page = r.page
+    val marks = remember(m.version, page, page.now, page.laid) {
+        val own = page.laid?.own(page.now) ?: IntRange.EMPTY
+        m.bookmarks(r).filter { it.chapter == page.chapter && it.paragraph.toInt() in own }
+    }
+    val bookmark = {
+        m.bookDo {
+            if (marks.isEmpty()) a.switchBookmark(r.open, page.chapter, page.place.toUInt())
+            for (b in marks) a.switchBookmark(r.open, b.chapter, b.paragraph)
+        }
+    }
+    val bar = @Composable { corner: @Composable () -> Unit ->
+        Column(Modifier.background(Tc.bg).pointerInput(Unit) { detectTapGestures {} }) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconTap("back", "Close book") { if (over != null) over = null else m.screen = Screen.Books }
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(r.book.title, style = Tc.mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    page.laid?.let { Text(left(it.pages - 1 - page.now), style = Tc.small) }
+                }
+                BookMenu(m, r, look.colours, { over = it }) { asked = true }
+                corner()
+            }
+            Line()
+        }
+    }
+    Box(Modifier.fillMaxSize().background(back).then(if (awake) Modifier.keepScreenOn() else Modifier)) {
+        val style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = look.size.toInt().sp, lineHeight = (look.size.toInt() * 1.45f).sp, color = ink)
+        when (over) {
+            null -> {
+                Column {
+                    BookPage(m, r, page, style, accent, Modifier.weight(1f)) { n ->
+                        runCatching { r.open.note(n) }.onSuccess { note = it }.onFailure { m.notice = it.message ?: "$it" }
+                    }
+                    Foot(m, r, page, style, accent)
+                }
+                val corner = @Composable {
+                    val label = if (marks.isEmpty()) "Add bookmark" else "Remove bookmark"
+                    Box(
+                        // Without the bar it hangs above the first line.
+                        Modifier.size(CORNER).semantics { contentDescription = label }.clickable(onClick = bookmark).padding(top = if (r.bars) 0.dp else 4.dp),
+                        contentAlignment = if (r.bars) Alignment.Center else Alignment.TopCenter,
+                    ) {
+                        if (r.bars || marks.isNotEmpty()) PixelIcon(if (marks.isEmpty()) "bookmark_open" else "bookmark", if (r.bars) Tc.lime else accent, 18.dp)
+                    }
+                }
+                if (r.bars) bar(corner) else Box(Modifier.align(Alignment.TopEnd)) { corner() }
+            }
+            Over.Contents -> Column {
+                bar {}
+                MarkList(r.chapters.mapIndexed { n, t -> BookPlace(n.toUInt(), 0u, t.ifEmpty { "Chapter ${n + 1}" }) }, page.chapter.toInt(), ink, go, null)
+            }
+            Over.Bookmarks -> Column {
+                bar {}
+                MarkList(m.bookmarks(r).map { BookPlace(it.chapter, it.paragraph, "${it.chapter + 1u}: ${it.words}") }, 0, ink, go) { at ->
+                    m.bookDo { a.switchBookmark(r.open, at.chapter, at.paragraph) }
+                }
+            }
+            Over.Search -> Column {
+                bar {}
+                Search(m, r, query, found, ink, accent, go)
+            }
+        }
+    }
+    note?.let { n -> NoteWindow(n, look.size.toInt(), { note = null }) { note = null; go(n.chapter, Spot(n.paragraph.toInt())) } }
+    if (asked) GoToPage(r, { asked = false }) { asked = false; m.jumpToPage(r, it) }
+}
+
+private val CORNER = 56.dp
+
+private fun left(pages: Int) = when (pages) {
+    0 -> "last page of the chapter"
+    1 -> "1 page left in chapter"
+    else -> "$pages pages left in chapter"
+}
+
+@Composable
+private fun BookMenu(m: Model, r: Reading, colours: String, open: (Over) -> Unit, ask: () -> Unit) {
+    val a = m.account ?: return
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconTap("menu", "Menu") { menu = true }
+        DropdownMenu(menu, { menu = false }) {
+            val item = @Composable { label: String, tap: () -> Unit ->
+                DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; tap() })
+            }
+            r.back.lastOrNull()?.let { item(backTo(it)) { m.jumpBack(r) } }
+            item("Contents") { open(Over.Contents) }
+            item("Bookmarks") { open(Over.Bookmarks) }
+            item("Search") { open(Over.Search) }
+            item("Go to page", ask)
+            KeepOpen("Larger text") { m.bookDo { a.resizeBook(true) } }
+            KeepOpen("Smaller text") { m.bookDo { a.resizeBook(false) } }
+            KeepOpen("Colours: $colours") { m.bookDo { a.nextBookColours() } }
+        }
+    }
+}
+
+private fun backTo(left: Reading.Left) = if (left.number == null) "Back" else "Back to p. ${left.number}"
+
+/** Where one is; or what another device or a jump offers. */
+@Composable
+private fun Foot(m: Model, r: Reading, page: Page, style: TextStyle, accent: Color) {
+    val small = Tc.small.copy(color = style.color)
+    val tap = @Composable { label: String, go: () -> Unit ->
+        Text(label, style = small.copy(color = accent), modifier = Modifier.clickable(enabled = !m.busy, onClick = go).padding(vertical = 10.dp))
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = SIDE), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val before = r.back.lastOrNull()
+        val laid = page.laid
+        when {
+            // The page does not jump by itself.
+            r.away != null -> {
+                Text("You read on another device", style = small, modifier = Modifier.weight(1f))
+                tap("Go there") { m.goThere(r) }
+            }
+            r.jumped && before != null -> tap(backTo(before)) { m.jumpBack(r) }
+        }
+        if (r.away == null && laid != null) {
+            // A lock may free the book meanwhile.
+            val percent = runCatching { r.open.percent(page.chapter, page.place.toUInt(), page.paragraphs.size.toUInt(), page.last) }.getOrDefault(0u)
+            Text(
+                "${page.now + 1} of ${laid.pages} · p. ${laid.numbers[page.now]} of ${r.pages} · $percent%",
+                style = small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                textAlign = TextAlign.End,
+            )
+        }
+    }
+}
+
+private val SIDE = 20.dp
+
+@Composable
+private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, accent: Color, modifier: Modifier, note: (UInt) -> Unit) {
+    val density = LocalDensity.current
+    // Without its cache one may be used off the main thread.
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(page, size, style, accent, density) {
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        val laid = withContext(Dispatchers.Default) {
+            runCatching { layOut(page, r.open, measurer, density, size, style, accent) { ensureActive() } }
+        }
+        laid.onSuccess(page::show).onFailure { if (it !is CancellationException && m.reading === r) m.notice = it.message ?: "$it" }
+    }
+    val laid = page.laid
+    val pieces = remember(laid, page.now) { laid?.pieces(page.now).orEmpty() }
+    val notes = remember(pieces) { laid?.notes(pieces).orEmpty() }
+    Box(
+        modifier.fillMaxWidth()
+            .pointerInput(page, notes) {
+                detectTapGestures { at ->
+                    val inside = at - Offset(SIDE.toPx(), TOP.toPx())
+                    val near = notes.map { (n, box) -> n to box.inflate(12.dp.toPx()) }.filter { inside in it.second }
+                        .minByOrNull { (it.second.center - inside).getDistanceSquared() }
+                    when {
+                        near != null -> note(near.first)
+                        at.x < size.width * 0.3f -> m.turn(r, -1)
+                        at.x > size.width * 0.7f -> m.turn(r, 1)
+                        else -> r.bars = !r.bars
+                    }
+                }
+            }
+            .pointerInput(page) {
+                var moved = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { moved = 0f },
+                    onDragEnd = { if (moved < -40.dp.toPx()) m.turn(r, 1) else if (moved > 40.dp.toPx()) m.turn(r, -1) },
+                ) { _, by -> moved += by }
+            }
+            .semantics {
+                if (laid != null) text = AnnotatedString(laid.words(page.now))
+                customActions = listOf(
+                    CustomAccessibilityAction("Next page") { m.turn(r, 1); true },
+                    CustomAccessibilityAction("Previous page") { m.turn(r, -1); true },
+                    CustomAccessibilityAction(if (r.bars) "Hide the bar" else "Show the bar") { r.bars = !r.bars; true },
+                ) + notes.mapIndexed { n, (number, _) -> CustomAccessibilityAction("Footnote ${n + 1}") { note(number); true } }
+            }
+            .padding(start = SIDE, end = SIDE, top = TOP)
+            .onSizeChanged { size = it },
+    ) {
+        if (laid == null) return@Box
+        Canvas(Modifier.fillMaxSize()) {
+            for (p in pieces) {
+                val b = laid.blocks[p.block]
+                val text = b.text ?: continue
+                translate(b.indent, p.y - p.top) {
+                    // Italics may lean out of the sides.
+                    clipRect(-b.indent - SIDE.toPx(), p.top, size.width + SIDE.toPx(), p.bottom) {
+                        page.found?.takeIf { it.paragraph == p.block }?.let { f ->
+                            val all = text.layoutInput.text.text
+                            drawPath(text.getPathForRange(all.at(f.into), all.at(f.into + f.found)), accent.copy(alpha = 0.3f))
+                        }
+                        drawText(text)
+                    }
+                }
+            }
+        }
+        for (p in pieces) {
+            val b = laid.blocks[p.block]
+            val picture = page.paragraphs[p.block] as? BookParagraph.Picture ?: continue
+            key(p.block) {
+                val room = with(density) { Modifier.offset(b.indent.toDp(), p.y.toDp()).size(b.size.width.toDp(), b.size.height.toDp()) }
+                BookPicture(m, r.open, picture.number, style, room)
+            }
+        }
+    }
+}
+
+private val TOP = 28.dp
+
+/** Off the main thread; [go] throws when the answer is not needed any more. */
+private fun layOut(page: Page, open: OpenBook, measurer: TextMeasurer, density: Density, room: IntSize, style: TextStyle, accent: Color, go: () -> Unit): Laid = with(density) {
+    val wide = room.width.toFloat()
+    val line = style.lineHeight.toPx()
+    val blocks = page.paragraphs.map { p ->
+        go()
+        when (p) {
+            is BookParagraph.Text -> {
+                val indent = if (p.quote || p.verse) 24.dp.toPx() else 0f
+                val own = if (p.heading) headed(style) else style
+                val text = measurer.measure(words(p, accent), own, constraints = Constraints(maxWidth = (wide - indent).roundToInt().coerceAtLeast(1)))
+                Laid.Block(text, Size(wide - indent, text.getLineBottom(text.lineCount - 1)), indent, if (p.spaced) 12.dp.toPx() else 0f)
+            }
+            is BookParagraph.Picture -> {
+                val sides = p.number?.let(open::pictureSides)
+                // A small one is not blown up; one taller than the page is made to fit.
+                val (w, h) = sides?.let { it.width.toInt().dp.toPx() to it.height.toInt().dp.toPx() } ?: (wide to line)
+                val by = minOf(1f, wide / w, room.height / h)
+                Laid.Block(null, Size(w * by, h * by), (wide - w * by) / 2, 12.dp.toPx())
+            }
+        }
+    }
+    val starts = cutPages(
+        blocks.mapIndexed { n, b ->
+            val lines = b.text?.let { t -> List(t.lineCount) { t.getLineBottom(it) - t.getLineTop(it) } } ?: listOf(b.size.height)
+            PageBlock(lines, b.after, (page.paragraphs[n] as? BookParagraph.Text)?.heading == true)
+        },
+        room.height.toFloat(),
+    )
+    go()
+    val places = starts.map { s ->
+        val text = blocks.getOrNull(s.block.toInt())?.text
+        Spot(s.block.toInt(), text?.let { it.layoutInput.text.text.codePointCount(0, it.getLineStart(s.line.toInt())) } ?: 0)
+    }
+    // A page ends where the next one begins.
+    val ends = places.drop(1) + Spot(blocks.size)
+    val numbers = open.pageNumbers(page.chapter, ends.map { CharPlace(page.chapter, it.paragraph.toUInt(), it.into.toUInt()) })
+    Laid(page.paragraphs, blocks, starts, places, numbers)
+}
+
+private fun headed(style: TextStyle) = style.copy(fontWeight = FontWeight.Bold, fontSize = style.fontSize * 1.3f, lineHeight = style.fontSize * 1.8f)
+
+private fun words(p: BookParagraph.Text, accent: Color) = buildAnnotatedString {
+    for (s in p.spans) {
+        val mark = s.note != null
+        val look = SpanStyle(
+            fontWeight = if (s.bold || mark) FontWeight.Bold else null,
+            fontStyle = if (s.italic || p.quote) FontStyle.Italic else null,
+            color = if (mark) accent else Color.Unspecified,
+            baselineShift = if (mark) BaselineShift(0.3f) else null,
+            fontSize = if (mark) 0.75.em else TextUnit.Unspecified,
+        )
+        withStyle(look) { append(s.text) }
+    }
+}
+
+@Composable
+private fun NoteWindow(note: BookNote, size: Int, close: () -> Unit, go: () -> Unit) {
+    val style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = (size * 1.45f).sp, color = Tc.text)
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Footnote", style = Tc.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (p in note.text) when (p) {
+                    is BookParagraph.Text -> Text(
+                        words(p, Tc.text),
+                        style = if (p.heading) headed(style) else style,
+                        modifier = Modifier.padding(start = if (p.quote || p.verse) 24.dp else 0.dp, bottom = if (p.spaced) 12.dp else 0.dp)
+                            .semantics { if (p.heading) heading() },
+                    )
+                    is BookParagraph.Picture -> Text("[picture]", style = style)
+                }
+            }
+        },
+        confirmButton = { Flat("Close", onClick = close) },
+        dismissButton = { Flat("Go to note", color = Tc.dim, onClick = go) },
+    )
+}
+
+@Composable
+private fun GoToPage(r: Reading, close: () -> Unit, go: (UInt) -> Unit) {
+    val last = r.pages.toInt()
+    var typed by remember { mutableStateOf("${r.page.laid?.numbers?.getOrNull(r.page.now) ?: 1u}") }
+    val wanted = typed.toIntOrNull()?.takeIf { it in 1..last }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Go to page", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Field(typed, { t -> typed = t.filter { it in '0'..'9' }.take(6) }, "1 to $last")
+                if (last > 1) Slider((wanted ?: 1).toFloat(), { typed = "${it.roundToInt()}" }, valueRange = 1f..last.toFloat(), colors = SliderDefaults.colors(inactiveTrackColor = Tc.line))
+                Text("The book has $last pages, the same on all your devices.", style = Tc.small)
+            }
+        },
+        confirmButton = { Flat("Go", enabled = wanted != null) { wanted?.let { go(it.toUInt()) } } },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = close) },
+    )
+}
+
+/** ADR-104: the words are in no settings and no log; they go with the book. */
+@Composable
+private fun Search(m: Model, r: Reading, query: MutableState<String>, found: MutableState<List<FoundView>?>, ink: Color, accent: Color, go: (UInt, Spot) -> Unit) {
+    val a = m.account ?: return
+    var words by query
+    var running by remember { mutableStateOf(false) }
+    // The list stays for the next look at it; new words look again.
+    var asked by remember { mutableStateOf(words) }
+    LaunchedEffect(words) {
+        if (words == asked && found.value != null) return@LaunchedEffect
+        found.value = null
+        running = false
+        runCatching { r.open.stopSearch() }
+        if (words.isBlank()) return@LaunchedEffect
+        delay(400)
+        running = true
+        val all = withContext(Dispatchers.IO) { runCatching { a.searchBook(r.open, words) } }
+        running = false
+        asked = words
+        all.onSuccess { found.value = it }.onFailure { m.notice = it.message ?: "$it" }
+    }
+    DisposableEffect(r) { onDispose { runCatching { r.open.stopSearch() } } }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (words.isEmpty()) focus.requestFocus() }
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field(words, { words = it.take(200) }, "words in this book", Modifier.fillMaxWidth().focusRequester(focus))
+        val all = found.value
+        val say = when {
+            running -> "looking…"
+            all == null -> ""
+            all.isEmpty() -> "Nothing found."
+            all.size >= 500 -> "The first 500 places"
+            else -> "Found: ${all.size}"
+        }
+        Text(say, style = Tc.small.copy(color = ink))
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        itemsIndexed(found.value.orEmpty()) { _, f ->
+            val shown = remember(f) {
+                val from = f.around.offsetByCodePoints(0, f.begins.toInt())
+                val to = f.around.offsetByCodePoints(from, f.len.toInt())
+                buildAnnotatedString {
+                    append(f.around.substring(0, from))
+                    withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) { append(f.around.substring(from, to)) }
+                    append(f.around.substring(to))
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
+                    go(f.chapter, Spot(f.paragraph.toInt(), f.at.toInt(), f.len.toInt()))
+                }.padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(shown, style = Tc.mono.copy(color = ink), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                val name = r.chapters.getOrNull(f.chapter.toInt()).orEmpty().ifEmpty { "Chapter ${f.chapter + 1u}" }
+                Text(name, style = Tc.small.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+private class BookPlace(val chapter: UInt, val paragraph: UInt, val name: String)
+
+/** The contents or the bookmarks, in place of the text. */
+@Composable
+private fun MarkList(marks: List<BookPlace>, first: Int, ink: Color, go: (UInt, Spot) -> Unit, remove: ((BookPlace) -> Unit)?) {
+    if (marks.isEmpty()) Text("No bookmarks yet: a press in the top right corner of a page sets one.", style = Tc.mono.copy(color = ink), modifier = Modifier.padding(16.dp))
+    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState(first) }) {
+        itemsIndexed(marks) { _, mark ->
+            Row(
+                Modifier.fillMaxWidth().clickable { go(mark.chapter, Spot(mark.paragraph.toInt())) }.padding(horizontal = 16.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(mark.name, style = Tc.mono.copy(color = ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (remove != null) IconTap("close", "Remove bookmark", ink) { remove(mark) }
+            }
+        }
+    }
+}
+
+/** Our own copy of the picture, through the isolated decoder all the same. */
+@Composable
+private fun BookPicture(m: Model, book: OpenBook, number: UInt?, style: TextStyle, room: Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(book, number) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(book, number) {
+        number ?: return@LaunchedEffect
+        // One only leafed past is not decoded.
+        delay(100)
+        bitmap = withContext(Dispatchers.Default) {
+            runCatching { book.picture(number)?.let { toBitmap(DecoderSandbox.decode(context, it, m.imagePixels)) } }.getOrNull()
+        }
+    }
+    val shown = bitmap
+    if (shown != null) Image(shown.asImageBitmap(), contentDescription = "picture", modifier = room)
+    else Box(room, contentAlignment = Alignment.Center) { Text("[picture]", style = style, maxLines = 1) }
+}

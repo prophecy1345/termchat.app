@@ -22,7 +22,7 @@ Other readers, checked 2026-12-28. Apple Books: a press on the right margin or a
 - A chapter is cut into pages that fit the screen. Scrolling goes away; there is no setting for it.
 - A line is never cut in half. A picture larger than a page is made to fit it. A new chapter starts on a new page.
 - A change of size, font or window lays the chapter out again and keeps the first words of the page in view.
-- **Two numbers.** In the chapter: `3 of 12`, real pages of this screen. In the book: `p. 142 of 380`, where a page is 1,800 characters of text. The second does not depend on the screen or the font, so it is the same on the phone and in the terminal. One turn on a phone may leave it as it is, one on a large window may add two.
+- **Two numbers.** In the chapter: `3 of 12`, real pages of this screen. In the book: `p. 142 of 380`, where a page is 1,800 characters of text. The second does not depend on the screen or the font, so it is the same on the phone and in the terminal. One turn on a phone may leave it as it is, one on a large window may add two. A screen has the number of its last character, so the book ends on its last page.
 - `9 pages left in chapter` is shown as well. The percent stays.
 - Characters are counted by the engine, when a book is added; for one that is already here, once, when it is opened.
 
