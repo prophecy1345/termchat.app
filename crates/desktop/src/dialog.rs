@@ -49,6 +49,8 @@ pub enum Dialog {
     BooksOff,
     RemoveBook {
         id: termchat_engine::engine::BookId,
+        /// ADR-103: from all our devices.
+        everywhere: bool,
         title: String,
     },
     /// ADR-099: what recording means, before it is on.
@@ -3375,11 +3377,12 @@ impl Chat {
                         if ui.checkbox(&mut books, "Books").changed() {
                             // A damaged list may hide some.
                             let empty = self.engine.books().is_ok_and(|b| b.is_empty());
-                            if books || empty {
-                                s.books = books;
-                                self.engine.books_on = books;
-                                self.close_books();
-                                self.adding = None;
+                            if books {
+                                (s.books, self.engine.books_on) = (true, true);
+                            } else if empty {
+                                // With none to erase, this cannot fail.
+                                let _ = self.books_off(false);
+                                s.books = false;
                             } else {
                                 next = Some(Dialog::BooksOff);
                             }
@@ -4097,13 +4100,45 @@ impl Chat {
                 }
                 false
             }
-            Dialog::RemoveBook { id, title } => {
-                ui.heading("Remove this book?");
+            Dialog::RemoveBook {
+                id,
+                title,
+                everywhere,
+            } => {
+                let mut here = self.engine.books_here().iter();
+                let elsewhere = here.any(|b| b.id == *id && b.is_elsewhere());
+                let (head, what) = match (*everywhere, elsewhere) {
+                    (true, _) => (
+                        "Remove everywhere?",
+                        "Erased from ALL your devices that sync books, with its place and \
+                         bookmarks.",
+                    ),
+                    (false, true) => (
+                        "Remove this book?",
+                        "It is erased from this device and stays on your other one.",
+                    ),
+                    (false, false) => (
+                        "Remove this book?",
+                        "Its text, place and bookmarks are erased from this device.",
+                    ),
+                };
+                ui.heading(head);
                 ui.label(title.as_str());
-                ui.label("Its text, place and bookmarks are erased from this device.");
+                ui.label(what);
+                if !*everywhere
+                    && self.engine.books_sync()
+                    && ui.link("Remove everywhere").clicked()
+                {
+                    *everywhere = true;
+                    return true;
+                }
                 let (go, stay) = buttons(ui, p, "Remove");
                 if go {
-                    if let Err(e) = self.engine.remove_book(id) {
+                    let done = match everywhere {
+                        true => self.engine.remove_book_everywhere(id),
+                        false => self.engine.remove_book(id),
+                    };
+                    if let Err(e) = done {
                         self.status = e;
                     }
                     return false;
@@ -4258,6 +4293,12 @@ impl Chat {
                 if let Ok(bytes @ 1..) = self.engine.books_size() {
                     let mib = bytes.div_ceil(1 << 20);
                     ui.label(format!("With your books the file takes about {mib} MiB."));
+                }
+                let away = self.engine.books_elsewhere().len();
+                if away > 0 {
+                    ui.label(format!(
+                        "Books only on your other devices, not in the backup: {away}."
+                    ));
                 }
                 egui::Grid::new("backup").num_columns(2).show(ui, |ui| {
                     ui.label("Save to");

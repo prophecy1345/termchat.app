@@ -493,6 +493,7 @@ impl Chat {
         if self.last_tick.elapsed() >= Duration::from_secs(1) {
             self.last_tick = Instant::now();
             self.engine.tick();
+            self.follow_book();
         }
         if moved {
             self.engine.resort();
