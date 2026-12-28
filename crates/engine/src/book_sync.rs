@@ -5,8 +5,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use termchat_core::proto::{
-    BOOK_PAGES_LEVEL, BOOKS_LEVEL, BookEntry, BookMark, BookPlace, BookState, BookVersion,
-    Ed25519Key, MAX_BOOKS_SENT, MAX_DEVICES, MAX_MARKS_SENT,
+    BOOK_PAGES_LEVEL, BOOKS_LEVEL, BookEntry, BookHighlight, BookMark, BookPlace, BookState,
+    BookVersion, Ed25519Key, MAX_BOOKS_SENT, MAX_DEVICES, MAX_MARKS_SENT,
 };
 
 use super::*;
@@ -56,7 +56,7 @@ fn latest() -> u64 {
 }
 
 /// A version later than `seen`, whatever the clocks say.
-fn later(seen: BookVersion, device: Ed25519Key) -> BookVersion {
+pub(super) fn later(seen: BookVersion, device: Ed25519Key) -> BookVersion {
     BookVersion {
         at: millis().max(seen.at.saturating_add(1)),
         device,
@@ -94,7 +94,7 @@ fn trim<T, K: Ord>(all: &mut Vec<T>, max: usize, age: impl Fn(&T) -> K) {
 }
 
 /// `items` in lists of at most `max`, each within a message.
-fn packed<T>(items: Vec<T>, max: usize, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+pub(super) fn packed<T>(items: Vec<T>, max: usize, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
     let mut out: Vec<Vec<T>> = Vec::new();
     let mut room = 0;
     for item in items {
@@ -144,11 +144,13 @@ impl BookInfo {
 
     /// What device `me` changed last in a book that is only elsewhere: the
     /// others may not have heard of it.
-    fn ours(&self, me: Ed25519Key) -> (Option<BookPlace>, Vec<BookMark>) {
+    fn ours(&self, me: Ed25519Key) -> (Option<BookPlace>, Vec<BookMark>, Vec<BookHighlight>) {
         let place = (self.version.device == me).then(|| wire(self.place, self.version));
         let mut marks = self.marks();
         marks.retain(|m| m.place.version.device == me);
-        (place, marks)
+        let mut highlights = self.highlights_sent();
+        highlights.retain(|h| h.version.device == me);
+        (place, marks, highlights)
     }
 
     /// All bookmarks, those taken away too.
@@ -263,13 +265,13 @@ impl Index {
         self.sync && self.peers.iter().any(|p| p.on && p.key == *key)
     }
 
-    fn known(&mut self, id: &BookId) -> Option<&mut BookInfo> {
+    pub(super) fn known(&mut self, id: &BookId) -> Option<&mut BookInfo> {
         let mut all = self.books.iter_mut().chain(&mut self.elsewhere);
         all.find(|b| b.id == *id)
     }
 
     /// ADR-104: the copy that took over from `id`, or `id` itself.
-    fn heir(&self, id: &BookId) -> BookId {
+    pub(super) fn heir(&self, id: &BookId) -> BookId {
         let mut now = *id;
         // `replace` lets no circle in; a damaged list must not hang us.
         for _ in 0..self.replaced.len() {
@@ -281,9 +283,9 @@ impl Index {
         now
     }
 
-    /// The place and the bookmarks of `old`, those taken away too, go to
-    /// `new`, with their versions. The bookmarks that were news there.
-    pub(super) fn hand_over(&mut self, old: &BookId, new: &BookId) -> Vec<BookMark> {
+    /// The place, the bookmarks and the highlights of `old`, those taken away
+    /// too, go to `new`, with their versions. What to say of the news there.
+    pub(super) fn hand_over(&mut self, old: &BookId, new: &BookId) -> Vec<Body> {
         let Some(from) = self.known(old).cloned() else {
             return Vec::new();
         };
@@ -298,12 +300,17 @@ impl Index {
             m.id = *new;
             to.take_mark(local(&m.place), m.words.clone(), m.place.version)
         });
-        news
+        let mut highlights = from.highlights_sent();
+        highlights.retain_mut(|h| {
+            h.id = *new;
+            to.take_highlight(h.into())
+        });
+        marks(news).chain(notes::bodies(highlights)).collect()
     }
 
     /// Copy `new` takes over from `old`, which goes from every device. `None`:
     /// not now. Else whether a file goes, and what was news for `new`.
-    pub(super) fn replace(&mut self, old: BookId, new: BookId) -> Option<(bool, Vec<BookMark>)> {
+    pub(super) fn replace(&mut self, old: BookId, new: BookId) -> Option<(bool, Vec<Body>)> {
         let heir = self.heir(&new);
         if heir == old {
             return None;
@@ -640,24 +647,30 @@ impl Engine {
     pub(super) fn book_replaced(&mut self, old: &BookId, new: &BookId) {
         self.book_added(new);
         let book = self.books_here().iter().find(|b| b.id == *new);
-        for body in marks(book.map_or_else(Vec::new, BookInfo::marks)) {
+        let bodies: Vec<_> = (book.into_iter())
+            .flat_map(|b| marks(b.marks()).chain(notes::bodies(b.highlights_sent())))
+            .collect();
+        for body in bodies {
             self.share(&body);
         }
         let (old, new) = (*old, *new);
-        self.share_by(|e, key| match e.takes_replaced(key) {
-            true => Body::BookReplaced { old, new },
-            false => Body::BookList {
-                books: vec![BookEntry {
-                    id: old,
-                    at: millis(),
-                    state: BookState::Gone,
-                }],
-            },
+        self.share_by(|e, key| {
+            Some(match e.takes_pages(key) {
+                true => Body::BookReplaced { old, new },
+                false => Body::BookList {
+                    books: vec![BookEntry {
+                        id: old,
+                        at: millis(),
+                        state: BookState::Gone,
+                    }],
+                },
+            })
         });
     }
 
-    /// A device with an older version is told that the old copy is gone.
-    fn takes_replaced(&self, key: &Ed25519Key) -> bool {
+    /// A device with an older version is told that the old copy is gone, and
+    /// nothing of highlights.
+    fn takes_pages(&self, key: &Ed25519Key) -> bool {
         let device = self.index(key).map(|i| &self.data.contacts[i]);
         device.is_some_and(|c| c.understands >= BOOK_PAGES_LEVEL)
     }
@@ -754,16 +767,18 @@ impl Engine {
 
     /// What waits for a relay is only in memory, and a lock drops it: so a
     /// device out of reach is marked instead, and gets everything later.
-    fn share(&mut self, body: &Body) {
-        self.share_by(|_, _| body.clone());
+    pub(super) fn share(&mut self, body: &Body) {
+        let new = matches!(body, Body::BookHighlights { .. });
+        self.share_by(|e, key| (!new || e.takes_pages(key)).then(|| body.clone()));
     }
 
-    fn share_by(&mut self, body: impl Fn(&Self, &Ed25519Key) -> Body) {
+    fn share_by(&mut self, body: impl Fn(&Self, &Ed25519Key) -> Option<Body>) {
         let (up, away): (Vec<_>, Vec<_>) =
             (self.book_peers().into_iter()).partition(|k| !self.book_away(k));
         for key in up {
-            let body = body(self, &key);
-            self.book_send(key, body);
+            if let Some(body) = body(self, &key) {
+                self.book_send(key, body);
+            }
         }
         let marked = self.merge_shelf(|index| {
             let peers = index.peers.iter_mut();
@@ -812,10 +827,10 @@ impl Engine {
 
     /// All there is here, for one device.
     fn share_all(&mut self, key: Ed25519Key) {
-        let takes_replaced = self.takes_replaced(&key);
+        let takes_pages = self.takes_pages(&key);
         let Some(index) = &self.shelf else { return };
         let mut replaced = index.replaced.clone();
-        replaced.retain(|_| takes_replaced);
+        replaced.retain(|_| takes_pages);
         let plain = |(id, _): &&(BookId, u64)| !replaced.iter().any(|(old, _)| old == id);
         let gone = index.gone.iter().filter(plain).map(|(id, at)| BookEntry {
             id: *id,
@@ -831,17 +846,22 @@ impl Engine {
         let here = index.books.iter().map(BookInfo::entry);
         let entries = left.chain(here).chain(gone);
         let mut all_marks: Vec<_> = index.books.iter().flat_map(BookInfo::marks).collect();
+        let mut highlights: Vec<_> =
+            (index.books.iter().flat_map(BookInfo::highlights_sent)).collect();
         // Changed here, then removed from this device only.
         let mut places = Vec::new();
         for b in &index.elsewhere {
-            let (place, ours) = b.ours(self.me());
+            let (place, ours, highlighted) = b.ours(self.me());
+            highlights.extend(highlighted);
             places.extend(place.map(|place| Body::BookPlace { id: b.id, place }));
             all_marks.extend(ours);
         }
+        highlights.retain(|_| takes_pages);
         // The books first: a mark of a book not heard of is dropped.
         let bodies: Vec<_> = lists(entries.collect())
             .chain(places)
             .chain(marks(all_marks))
+            .chain(notes::bodies(highlights))
             .chain(
                 replaced
                     .iter()
@@ -869,6 +889,7 @@ impl Engine {
                 e.at <= latest && place
             }),
             Body::BookMarks { marks } => marks.retain(|m| sane(&m.place.version)),
+            Body::BookHighlights { highlights } => highlights.retain(|h| sane(&h.version)),
             Body::BookPlace { place, .. } if !sane(&place.version) => return,
             _ => {}
         }
@@ -880,6 +901,7 @@ impl Engine {
                 | Body::BookPlace { .. }
                 | Body::BookMarks { .. }
                 | Body::BookReplaced { .. }
+                | Body::BookHighlights { .. }
         ) {
             return self.book_moves(from, body);
         }
@@ -892,6 +914,7 @@ impl Engine {
             | Body::BookPlace { .. }
             | Body::BookMarks { .. }
             | Body::BookReplaced { .. }
+            | Body::BookHighlights { .. }
                 if !index.syncs(&from) =>
             {
                 false
@@ -927,6 +950,7 @@ impl Engine {
             }
             Body::BookPlace { id, place } => index.take_moved(&id, &place),
             Body::BookMarks { marks } => index.take_marks(marks),
+            Body::BookHighlights { highlights } => index.take_highlights(highlights),
             Body::BookReplaced { old, new } => match index.replace(old, new) {
                 Some((had, news)) => {
                     erase.extend(had.then_some(old));
@@ -949,7 +973,7 @@ impl Engine {
             }
         }
         if let Some(news) = ours {
-            for body in marks(news) {
+            for body in news {
                 self.share(&body);
             }
             self.share_places();

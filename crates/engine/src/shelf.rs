@@ -17,6 +17,9 @@ use super::*;
 use crate::books::{Book, CANNOT, Chapter, MAX_PARAGRAPH, MAX_TITLE, Note, Paragraph, TOO_LARGE};
 use crate::picture::AiImage;
 
+#[path = "book_notes.rs"]
+pub(super) mod notes;
+
 #[path = "book_sync.rs"]
 mod sync;
 pub use sync::Follow;
@@ -82,6 +85,9 @@ pub struct BookInfo {
     /// Bookmarks taken away, or another device would bring them back.
     #[serde(default)]
     unmarked: Vec<(Place, BookVersion)>,
+    /// ADR-104: by place; those taken away, too.
+    #[serde(default)]
+    highlights: Vec<notes::Highlight>,
     /// Our other devices: when each last said whether it has the book.
     #[serde(default)]
     on: Vec<(Ed25519Key, u64, bool)>,
@@ -100,6 +106,7 @@ impl BookInfo {
             version: BookVersion::default(),
             owed: false,
             unmarked: Vec::new(),
+            highlights: Vec::new(),
             on: Vec::new(),
         }
     }
@@ -453,6 +460,35 @@ impl BookReader {
         self.contents.chapters.iter().map(|(t, _)| t.as_str())
     }
 
+    fn open(
+        dir: &Path,
+        key: FileKey,
+        id: BookId,
+        records: u32,
+        contents: Piece,
+    ) -> Result<Self, String> {
+        let path = dir.join(file_name(&id));
+        let mut reader = Self {
+            file: File::open(path).map_err(|e| format!("cannot read this book: {e}"))?,
+            key,
+            id,
+            records,
+            part: PART,
+            contents: Contents::default(),
+        };
+        let json = reader.get(contents)?;
+        reader.contents = serde_json::from_slice(&json).map_err(|_| DAMAGED)?;
+        let chapters = reader.contents.chapters.len();
+        if reader.contents.chars.len() != chapters {
+            // shortcut: counted at each opening, about 0.1 s for the longest
+            // book; keep the count in the list if old books open slowly.
+            reader.contents.chars = (0..chapters as u32)
+                .map(|n| Ok(reader.chapter(n)?.chars()))
+                .collect::<Result<_, String>>()?;
+        }
+        Ok(reader)
+    }
+
     pub fn chapter(&mut self, n: u32) -> Result<Chapter, String> {
         let &(_, piece) = self.contents.chapters.get(n as usize).ok_or(DAMAGED)?;
         serde_json::from_slice(&self.get(piece)?).map_err(|_| DAMAGED.into())
@@ -547,6 +583,10 @@ impl BookReader {
     /// Every place with these words, whatever their case, up to `MAX_FOUND`.
     /// Slow in a long book: on a reader of its own, off the interface thread.
     pub fn search(&mut self, words: &str, stop: &AtomicBool) -> Result<Vec<Found>, String> {
+        self.find(words, MAX_FOUND, stop)
+    }
+
+    fn find(&mut self, words: &str, max: usize, stop: &AtomicBool) -> Result<Vec<Found>, String> {
         let words: Vec<&str> = words.split_whitespace().collect();
         let words: String = (words.join(" ").chars().map(fold).take(MAX_QUERY)).collect();
         let len = words.chars().count();
@@ -576,7 +616,7 @@ impl BookReader {
                         around: (text.chars().skip(at - begins).take(begins + len + 80)).collect(),
                         begins: begins as u32,
                     });
-                    if found.len() >= MAX_FOUND {
+                    if found.len() >= max {
                         return Ok(found);
                     }
                 }
@@ -816,25 +856,8 @@ impl Engine {
     pub fn open_book(&mut self, id: &BookId) -> Result<BookReader, String> {
         let info = find(self.shelf()?, id)?;
         let (records, contents) = (info.records, info.contents);
-        let path = data::books_dir(&self.path).join(file_name(id));
-        let mut reader = BookReader {
-            file: File::open(path).map_err(|e| format!("cannot read this book: {e}"))?,
-            key: self.key.clone(),
-            id: *id,
-            records,
-            part: PART,
-            contents: Contents::default(),
-        };
-        let json = reader.get(contents)?;
-        reader.contents = serde_json::from_slice(&json).map_err(|_| DAMAGED)?;
-        let chapters = reader.contents.chapters.len();
-        if reader.contents.chars.len() != chapters {
-            // shortcut: counted at each opening, about 0.1 s for the longest
-            // book; keep the count in the list if old books open slowly.
-            reader.contents.chars = (0..chapters as u32)
-                .map(|n| Ok(reader.chapter(n)?.chars()))
-                .collect::<Result<_, String>>()?;
-        }
+        let dir = data::books_dir(&self.path);
+        let reader = BookReader::open(&dir, self.key.clone(), *id, records, contents)?;
         // ADR-103: a place from another device may be past the end.
         let book = find(self.shelf()?, id)?;
         if book.place.chapter as usize >= reader.contents.chapters.len() {

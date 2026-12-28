@@ -472,6 +472,20 @@ their versions, removes `old` and sends on what was news for `new`. Later words
 about `old` count for `new`. If it does not know `new`, it does nothing: the
 message comes again with the full list.
 
+```
+BookHighlight { id: [u8; 16], chapter: u32, from: (u32, u32), to: (u32, u32),
+                version: BookVersion, look: Option<{ colour: u8, note: String }> }
+
+Body += BookHighlights { highlights: Vec<BookHighlight> }   // at most 128
+```
+
+Marked text (ADR-104, `Understands` level 33; a device below it is sent nothing).
+`from` and `to` are a paragraph and characters in it, `from` before `to`; the mark
+is known by the chapter and both. `look: None`: taken away. `colour` is below 4, a
+note at most 8000 bytes, cut to 2000 characters. The larger version wins, as for
+bookmarks. The marked text itself is not sent. What goes over the receiver's limits
+(2 MiB of marks and notes in all books) is dropped.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256

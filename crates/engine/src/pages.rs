@@ -56,7 +56,18 @@ pub fn cut(blocks: &[Block], height: f32) -> Vec<(u32, u32)> {
 }
 
 /// A place in a chapter: characters `into` a paragraph.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Spot {
     pub paragraph: u32,
     pub into: u32,
@@ -371,55 +382,63 @@ impl Pages {
     }
 }
 
-/// A search in a book, on a thread of its own; dropped, it stops. The words
-/// are in no settings and no log.
-#[derive(Default)]
-pub struct Search {
-    running: Option<Looking>,
-    pub found: Option<Vec<Found>>,
-}
-
-struct Looking {
+/// Work on a thread of its own; dropped, it is told to stop.
+pub(crate) struct Looking<T> {
     stop: Arc<AtomicBool>,
-    got: Receiver<Result<Vec<Found>, String>>,
+    got: Receiver<Result<T, String>>,
 }
 
-impl Drop for Looking {
+impl<T> Drop for Looking<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
+impl<T: Send + 'static> Looking<T> {
+    pub(crate) fn start(
+        work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (send, got) = channel();
+        let told = stop.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(work(&told));
+        });
+        Self { stop, got }
+    }
+
+    /// What came of it; `None`: not ready.
+    pub(crate) fn poll(&self) -> Option<Result<T, String>> {
+        match self.got.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the search stopped".into())),
+            Ok(got) => Some(got),
+        }
+    }
+}
+
+/// A search in a book. The words are in no settings and no log.
+#[derive(Default)]
+pub struct Search {
+    running: Option<Looking<Vec<Found>>>,
+    pub found: Option<Vec<Found>>,
+}
+
 impl Search {
     /// `reader`: of its own, the pages are turned meanwhile.
     pub fn start(mut reader: BookReader, words: String) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (send, got) = channel();
-        let running = Some(Looking {
-            stop: stop.clone(),
-            got,
-        });
-        std::thread::spawn(move || {
-            let _ = send.send(reader.search(&words, &stop));
-        });
         Self {
-            running,
+            running: Some(Looking::start(move |stop| reader.search(&words, stop))),
             found: None,
         }
     }
 
     /// Takes in what was found, once it is ready.
     pub fn poll(&mut self) -> Result<(), String> {
-        let Some(running) = &self.running else {
-            return Ok(());
-        };
-        let got = match running.got.try_recv() {
-            Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => Err("the search stopped".into()),
-            Ok(got) => got,
-        };
-        self.running = None;
-        self.found = Some(got?);
+        if let Some(got) = self.running.as_ref().and_then(Looking::poll) {
+            self.running = None;
+            self.found = Some(got?);
+        }
         Ok(())
     }
 

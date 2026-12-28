@@ -101,6 +101,9 @@ pub use packs::PackInstall;
 pub use search::{Hit, HitChat, hit_row, search_rows};
 #[doc(hidden)]
 pub use shelf::check_received;
+pub use shelf::notes::{
+    HIGHLIGHT_NAMES, Highlight, MAX_HIGHLIGHT, MAX_QUOTE, QuoteSearch, part_of, quoted,
+};
 pub use shelf::{
     AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
     BookWriter, Bookmark, Follow, Found, MAX_FOUND, Place, WrittenBackup, WrittenBook,
@@ -3553,7 +3556,8 @@ impl Engine {
             | Body::BookPart { .. }
             | Body::BookAck { .. }
             | Body::BookStop { .. }
-            | Body::BookReplaced { .. }) => {
+            | Body::BookReplaced { .. }
+            | Body::BookHighlights { .. }) => {
                 // As a `FilePart`: saved with the next ones.
                 let part = matches!(body, Body::BookPart { .. });
                 if self.data.contacts[i].own && self.lists(&sender) {

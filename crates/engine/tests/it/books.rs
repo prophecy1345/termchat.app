@@ -446,3 +446,71 @@ async fn the_switch_moved_offline_is_heard_after_a_restart() {
     assert!(e[1].get_book(&id).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ADR-104: three devices mark the same words, apart and at once; a mark
+/// taken away stays away; an old version hears nothing until it is updated.
+#[tokio::test(flavor = "multi_thread")]
+async fn highlights_end_the_same_on_three_devices() {
+    let dir = std::env::temp_dir().join(format!("termchat-book-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, up) = cuttable(&start_roomy_relay().await).await;
+    let names = ["phone", "laptop", "tablet"];
+    let mut e: Vec<_> = names.iter().map(|n| engine(&dir, n, &url)).collect();
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    link(&mut e, 0, 2).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let id = add(&mut e[0], "War");
+    pump(&mut e, |e| (1..3).all(|n| elsewhere(&e[n], &id).is_some())).await;
+    for n in [1, 2] {
+        e[n].get_book(&id).unwrap();
+        pump(&mut e, |e| e[n].books_here().len() == 1).await;
+    }
+    settle(&mut e, 500).await;
+    let mark = |from: u32, colour, note: &str| {
+        let spot = |into| termchat_engine::pages::Spot { paragraph: 1, into };
+        termchat_engine::engine::Highlight::new(0, spot(from), spot(from + 3), colour, note)
+    };
+    let all = |e: &Engine| -> Vec<_> {
+        let all = e.books_here()[0].highlights();
+        all.map(|h| (h.from.into, h.colour, h.note.clone()))
+            .collect()
+    };
+    e[0].set_highlight(&id, mark(0, 0, "seen by all")).unwrap();
+    pump(&mut e, |e| (1..3).all(|n| all(&e[n]).len() == 1)).await;
+
+    // Cut off, each does its own with the same words.
+    e.clear();
+    up.store(false, Ordering::Relaxed);
+    for (n, name) in names.iter().enumerate() {
+        let mut x = unlock(&dir, name);
+        match n {
+            0 => x.set_highlight(&id, mark(0, 1, "phone")).unwrap(),
+            1 => x.set_highlight(&id, mark(0, 2, "laptop")).unwrap(),
+            _ => {
+                x.remove_highlight(&id, &mark(0, 0, "")).unwrap();
+                x.set_highlight(&id, mark(1, 3, "tablet")).unwrap();
+            }
+        }
+        x.tick();
+    }
+    up.store(true, Ordering::Relaxed);
+    e.extend(names.map(|name| unlock(&dir, name)));
+    // The tablet spoke last of those words: they are marked no more.
+    let last = vec![(1, 3, "tablet".to_string())];
+    pump(&mut e, |e| e.iter().all(|x| all(x) == last)).await;
+    settle(&mut e, 500).await;
+    assert!(e.iter().all(|x| all(x) == last));
+
+    // The laptop as an old version: the tablet alone hears of the new one.
+    let laptop = e[1].me();
+    let at = e[0].index(&laptop).unwrap();
+    let level = std::mem::replace(&mut e[0].data.contacts[at].understands, 32);
+    e[0].set_highlight(&id, mark(5, 0, "")).unwrap();
+    pump(&mut e, |e| all(&e[2]).len() == 2).await;
+    settle(&mut e, 500).await;
+    assert_eq!(all(&e[1]), last);
+    e[0].data.contacts[at].understands = level;
+    let _ = std::fs::remove_dir_all(&dir);
+}

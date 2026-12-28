@@ -721,6 +721,10 @@ fn the_reading_colours_have_contrast() {
         0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
     };
     let apart = |a: u32, b: u32| light(a).max(light(b)) / light(a).min(light(b));
+    // The theme's own text is near white or near black.
+    for (dark, text) in [(true, 0xe0e0e0), (false, 0x303030)] {
+        assert!((0..4).all(|n| apart(BookColours::Theme.highlight(n, dark), text) >= 4.5));
+    }
     let mut own = 0;
     for colours in BookColours::ALL {
         let Some((back, text)) = colours.pair() else {
@@ -730,6 +734,12 @@ fn the_reading_colours_have_contrast() {
         // 4.5: the ordinary level.
         let accent = colours.accent().unwrap();
         assert!(apart(back, accent) >= 4.5, "{back:06x} {accent:06x}");
+        for n in 0..4 {
+            let mark = colours.highlight(n, false);
+            assert!(apart(mark, text) >= 4.5, "{mark:06x} {text:06x}");
+            // Underlined, too.
+            assert!(apart(mark, accent) >= 3.0, "{mark:06x} {accent:06x}");
+        }
         own += 1;
     }
     assert_eq!(own, 3);

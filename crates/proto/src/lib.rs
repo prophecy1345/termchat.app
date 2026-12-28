@@ -1554,6 +1554,12 @@ pub enum Body {
         old: BookId,
         new: BookId,
     },
+    /// ADR-104: text marked in books with a colour and a note, and marks taken
+    /// away. The text itself stays: the other device has the book.
+    BookHighlights {
+        #[serde(deserialize_with = "book_highlights_bounded")]
+        highlights: Vec<BookHighlight>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1611,6 +1617,27 @@ pub struct BookMark {
     pub words: Option<String>,
 }
 
+/// ADR-104: characters `from..to` of a chapter, each end as a paragraph and
+/// how many characters in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookHighlight {
+    pub id: BookId,
+    pub chapter: u32,
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+    pub version: BookVersion,
+    /// `None`: the mark is gone.
+    pub look: Option<BookHighlightLook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookHighlightLook {
+    /// Below `BOOK_HIGHLIGHT_COLOURS`.
+    pub colour: u8,
+    /// Empty: none.
+    pub note: String,
+}
+
 /// ADR-098: why a call is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallEnd {
@@ -1648,7 +1675,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 87;
+const KNOWN_KINDS: u32 = 88;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1688,13 +1715,18 @@ pub const NO_VOICE_LEVEL: u16 = 30;
 pub const NOTE_EDIT_LEVEL: u16 = 31;
 /// ADR-103: the level from which our own device takes `BookSync` and the rest.
 pub const BOOKS_LEVEL: u16 = 32;
-/// ADR-104: the level from which our own device takes `BookReplaced`.
+/// ADR-104: the level from which our own device takes `BookReplaced` and
+/// `BookHighlights`.
 pub const BOOK_PAGES_LEVEL: u16 = 33;
 /// ADR-103: a book's title, author or the words of a bookmark, in bytes.
 pub const MAX_BOOK_TEXT: usize = 800;
 /// ADR-103: in one message; the sender packs by size, too.
 pub const MAX_BOOKS_SENT: usize = 64;
 pub const MAX_MARKS_SENT: usize = 128;
+/// ADR-104: in one message; the note of each is at most so many bytes.
+pub const MAX_HIGHLIGHTS_SENT: usize = 128;
+pub const MAX_HIGHLIGHT_NOTE: usize = 8_000;
+pub const BOOK_HIGHLIGHT_COLOURS: u8 = 4;
 /// ADR-103: a book on its way between our devices, no more than a shelf holds.
 pub const MAX_BOOK_BYTES: u32 = 256 << 20;
 /// ADR-103: random, one for each time a book is asked for.
@@ -2557,6 +2589,7 @@ fn direct_only(body: &Body) -> bool {
             | Body::BookAck { .. }
             | Body::BookStop { .. }
             | Body::BookReplaced { .. }
+            | Body::BookHighlights { .. }
     )
 }
 
@@ -2619,6 +2652,12 @@ fn books_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BookEntry
 
 fn book_marks_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BookMark>, D::Error> {
     bounded::<D, BookMark, MAX_MARKS_SENT>(d)
+}
+
+fn book_highlights_bounded<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<BookHighlight>, D::Error> {
+    bounded::<D, BookHighlight, MAX_HIGHLIGHTS_SENT>(d)
 }
 
 /// ADR-084: at most one proof per group member.
@@ -2930,6 +2969,20 @@ fn check_body(body: &Body) -> Result<(), Error> {
             match marks.len() > MAX_MARKS_SENT || marks.iter().any(|m| words(m) > MAX_BOOK_TEXT) {
                 true => Err(Error::TooLarge),
                 false => Ok(()),
+            }
+        }
+        Body::BookHighlights { highlights } => {
+            let looks = || highlights.iter().filter_map(|h| h.look.as_ref());
+            if highlights.len() > MAX_HIGHLIGHTS_SENT
+                || looks().any(|l| l.note.len() > MAX_HIGHLIGHT_NOTE)
+            {
+                return Err(Error::TooLarge);
+            }
+            match looks().all(|l| l.colour < BOOK_HIGHLIGHT_COLOURS)
+                && highlights.iter().all(|h| h.from < h.to)
+            {
+                true => Ok(()),
+                false => Err(Error::Malformed),
             }
         }
         Body::BookWant { next, .. } | Body::BookAck { next, .. }
@@ -3444,7 +3497,7 @@ mod tests {
             let raw = postcard::to_allocvec(&with(body)).unwrap();
             assert_eq!(u32::from(raw[head.len()]), kind);
         }
-        let raw = postcard::to_allocvec(&with(replaced())).unwrap();
+        let raw = postcard::to_allocvec(&with(highlighted(0, ""))).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3470,7 +3523,7 @@ mod tests {
     }
 
     /// ADR-103: one of each kind, in their order on the wire.
-    fn book_bodies() -> [Body; 10] {
+    fn book_bodies() -> [Body; 11] {
         let on = Body::BookSync {
             on: true,
             again: false,
@@ -3502,7 +3555,28 @@ mod tests {
             },
             Body::BookStop { transfer: [5; 16] },
             replaced(),
+            highlighted(BOOK_HIGHLIGHT_COLOURS - 1, &"n".repeat(MAX_HIGHLIGHT_NOTE)),
         ]
+    }
+
+    fn highlight(from: (u32, u32), look: Option<(u8, &str)>) -> BookHighlight {
+        BookHighlight {
+            id: [4; 16],
+            chapter: 1,
+            from,
+            to: (2, 5),
+            version: BookVersion::default(),
+            look: look.map(|(colour, note)| BookHighlightLook {
+                colour,
+                note: note.into(),
+            }),
+        }
+    }
+
+    fn highlighted(colour: u8, note: &str) -> Body {
+        Body::BookHighlights {
+            highlights: vec![highlight((0, 9), Some((colour, note)))],
+        }
     }
 
     fn replaced() -> Body {
@@ -3600,6 +3674,26 @@ mod tests {
                 },
                 false,
             ),
+            (
+                Body::BookHighlights {
+                    highlights: vec![highlight((2, 4), None); MAX_HIGHLIGHTS_SENT],
+                },
+                true,
+            ),
+            (
+                Body::BookHighlights {
+                    highlights: vec![highlight((2, 4), None); MAX_HIGHLIGHTS_SENT + 1],
+                },
+                false,
+            ),
+            (
+                Body::BookHighlights {
+                    highlights: vec![highlight((2, 5), None)],
+                },
+                false,
+            ),
+            (highlighted(BOOK_HIGHLIGHT_COLOURS, ""), false),
+            (highlighted(0, &"n".repeat(MAX_HIGHLIGHT_NOTE + 1)), false),
             (want(BOOK_PARTS), true),
             (want(BOOK_PARTS + 1), false),
             (start(1, 1), true),
