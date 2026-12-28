@@ -68,7 +68,7 @@ pub struct Span {
 
 /// ADR-104: where a footnote's text is: the chapter, the first paragraph, and
 /// how many, at least one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Note(pub u32, pub u32, pub u32);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,9 +327,10 @@ struct Anchor {
 /// ADR-104: links inside the book, until it is known which are footnotes.
 #[derive(Default)]
 struct Links {
-    /// Names that links lead to, by number.
-    wanted: HashMap<String, u32>,
-    /// By that number: the book itself calls it a footnote.
+    /// Names that links lead to, by number. A link the book itself calls a
+    /// footnote has another number than a plain one to the same place.
+    wanted: HashMap<(String, bool), u32>,
+    /// By that number: it is one of the former.
     told: Vec<bool>,
     /// EPUB: a number or a sign may be a footnote though the book is silent.
     marks: bool,
@@ -351,17 +352,19 @@ impl Links {
     /// A link to the place named `to`, and its number.
     fn link(&mut self, to: String, told: bool) -> Option<u32> {
         let next = self.told.len();
-        let n = match self.wanted.get(&to) {
-            Some(&n) => n,
-            None if next >= MAX_LINKS || to.len() > MAX_NAME => return None,
-            None => {
-                self.told.push(false);
-                self.wanted.insert(to, next as u32);
-                next as u32
-            }
-        };
-        self.told[n as usize] |= told;
-        Some(n)
+        if to.len() > MAX_NAME {
+            return None;
+        }
+        let to = (to, told);
+        if let Some(&n) = self.wanted.get(&to) {
+            return Some(n);
+        }
+        if next >= MAX_LINKS {
+            return None;
+        }
+        self.told.push(told);
+        self.wanted.insert(to, next as u32);
+        Some(next as u32)
     }
 
     /// What follows has this name; the first of two keeps it.
@@ -377,7 +380,11 @@ impl Links {
     }
 
     /// A paragraph was added: the last one of the last of `chapters`.
+    /// An empty line has no name: what follows it does.
     fn added(&mut self, chapters: &[Chapter]) {
+        if chapters.last().and_then(|c| c.paragraphs.last()) == Some(&Paragraph::EMPTY) {
+            return;
+        }
         for n in self.pending.drain(..) {
             let chapter = chapters.len().saturating_sub(1);
             let end = chapters.last().map_or(0, |c| c.paragraphs.len());
@@ -390,8 +397,10 @@ impl Links {
         }
     }
 
-    /// The element with this name is over; a note ends with its chapter.
+    /// The element with this name is over; a note ends with its chapter. If
+    /// nothing was in it, what follows is not its text.
     fn close(&mut self, n: usize, chapters: &[Chapter]) {
+        self.pending.retain(|p| *p != n);
         if let Some(a) = &mut self.anchors[n] {
             a.end = chapters
                 .get(a.chapter)
@@ -403,7 +412,7 @@ impl Links {
     /// of which are not notes.
     fn settle(self, chapters: &mut [Chapter], body: usize) -> Result<Vec<Note>, String> {
         let mut leads: Vec<Option<Anchor>> = vec![None; self.told.len()];
-        for (name, n) in &self.wanted {
+        for ((name, _), n) in &self.wanted {
             let anchor = self.places.get(name).and_then(|a| self.anchors[*a]);
             leads[*n as usize] = anchor.map(|a| Anchor {
                 chapter: a.chapter + if a.in_notes { body } else { 0 },
@@ -426,7 +435,8 @@ impl Links {
         let headings: Vec<bool> = (leads.iter())
             .map(|a| a.as_ref().is_some_and(heading))
             .collect();
-        let mut numbers: Vec<Option<u32>> = vec![None; leads.len()];
+        // Two links to one place lead to one note.
+        let mut numbers = HashMap::new();
         let mut notes = Vec::new();
         for (c, chapter) in chapters.iter_mut().enumerate() {
             for (p, paragraph) in chapter.paragraphs.iter_mut().enumerate() {
@@ -446,15 +456,16 @@ impl Links {
                     if !(self.told[n] || a.in_notes || mark) {
                         continue;
                     }
-                    if numbers[n].is_none() {
-                        if notes.len() >= MAX_NOTES {
-                            return Err(TOO_LARGE.into());
-                        }
-                        numbers[n] = Some(notes.len() as u32);
-                        let count = (a.end - a.first) as u32;
-                        notes.push(Note(a.chapter as u32, a.first as u32, count));
+                    let count = (a.end - a.first) as u32;
+                    let note = Note(a.chapter as u32, a.first as u32, count);
+                    let number = *numbers.entry(note).or_insert_with(|| {
+                        notes.push(note);
+                        notes.len() as u32 - 1
+                    });
+                    if notes.len() > MAX_NOTES {
+                        return Err(TOO_LARGE.into());
                     }
-                    span.note = numbers[n];
+                    span.note = Some(number);
                 }
             }
         }

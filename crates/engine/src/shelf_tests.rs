@@ -907,9 +907,38 @@ async fn a_note_opens_with_its_place_and_not_too_long() {
         paragraph: 0,
     };
     assert_eq!(r.note(0).unwrap(), (place, vec![words("1"), words("note")]));
-    assert_eq!(r.note(1).unwrap().1.len(), 2);
+    assert_eq!(r.note(1).unwrap().1.len(), 1, "64 KiB, and no more");
     assert!(r.note(2).is_err());
     assert_eq!(r.lang(), "ru");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pictures have no words: other ones must not pass for the same book.
+#[tokio::test]
+async fn a_copy_with_other_pictures_replaces_nothing() {
+    let (mut e, dir) = offline("shelf-replace-pictures");
+    let with = |first| {
+        let (a, b) = (Paragraph::Picture(Some(1)), Paragraph::Picture(Some(0)));
+        told(vec![vec![words("one"), first, a, b]])
+    };
+    let b = with(Paragraph::Picture(Some(0)));
+    let old = add(&mut e, &b, &[Some(b"cat"), None]);
+    let pictures: [&[Option<&[u8]>]; 3] = [
+        &[Some(b"dog"), None],
+        &[None, None],
+        &[Some(b"cat"), Some(b"cat")],
+    ];
+    for other in pictures {
+        let other = add(&mut e, &b, other);
+        assert!(!e.replace_book(&old, &other).unwrap());
+        assert_eq!(e.books_here().len(), 2);
+        e.remove_book(&other).unwrap();
+    }
+    // An empty line where the other has a picture.
+    let line = add(&mut e, &with(Paragraph::EMPTY), &[Some(b"cat"), None]);
+    assert!(!e.replace_book(&old, &line).unwrap());
+    let new = add(&mut e, &b, &[Some(b"cat"), None]);
+    assert!(e.replace_book(&old, &new).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

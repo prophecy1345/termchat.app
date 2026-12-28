@@ -509,7 +509,7 @@ impl Account {
     }
 
     /// ADR-104: `new` takes the place and the bookmarks of `old`, which goes.
-    /// `false`: their texts differ, both stay.
+    /// `false`: they differ, both stay.
     pub fn replace_book(&self, old: String, new: String) -> Result<bool> {
         let _rt = runtime().enter();
         Ok(self.lock().replace_book(&book_id(&old)?, &book_id(&new)?)?)

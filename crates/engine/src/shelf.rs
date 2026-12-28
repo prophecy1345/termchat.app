@@ -2,6 +2,7 @@
 //! file of sealed records for each book, and `index`, one sealed record with
 //! the list, the places and the bookmarks.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,7 +14,7 @@ use termchat_core::store::{BACKUP_HEAD, backup_main};
 use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 
 use super::*;
-use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, Note, Paragraph, TOO_LARGE};
+use crate::books::{Book, CANNOT, Chapter, MAX_PARAGRAPH, MAX_TITLE, Note, Paragraph, TOO_LARGE};
 use crate::picture::AiImage;
 
 #[path = "book_sync.rs"]
@@ -216,7 +217,7 @@ pub const MAX_FOUND: usize = 500;
 const MAX_QUERY: usize = 200;
 /// A note is shown up to the paragraph that goes over this many bytes; the
 /// rest is in its chapter.
-const MAX_NOTE: usize = 64 << 10;
+const MAX_NOTE: usize = MAX_PARAGRAPH;
 
 /// A place where a book has the words looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -482,9 +483,9 @@ impl BookReader {
         let all = self.chapter(chapter)?.paragraphs.into_iter();
         let mut text: Vec<_> = (all.skip(paragraph as usize).take(count as usize))
             .take_while(|p| {
-                let fits = room > 0;
-                room = room.saturating_sub(p.plain().len());
-                fits
+                let left = room.checked_sub(p.plain().len());
+                room = left.unwrap_or(0);
+                left.is_some()
             })
             .collect();
         // No empty line at the end.
@@ -581,19 +582,30 @@ impl BookReader {
         Ok(found)
     }
 
-    /// Whether both have the same words in the same places.
-    fn same_text(&mut self, other: &mut Self) -> Result<bool, String> {
+    /// Whether both have the same words and pictures in the same places.
+    fn same(&mut self, other: &mut Self) -> Result<bool, String> {
         if self.contents.chars != other.contents.chars {
             return Ok(false);
         }
+        // One picture may be in many places.
+        let mut alike = HashSet::new();
         for n in 0..self.contents.chapters.len() as u32 {
             let (a, b) = (self.chapter(n)?.paragraphs, other.chapter(n)?.paragraphs);
-            if !a
-                .iter()
-                .map(Paragraph::plain)
-                .eq(b.iter().map(Paragraph::plain))
-            {
+            if a.len() != b.len() {
                 return Ok(false);
+            }
+            for (a, b) in a.iter().zip(&b) {
+                let same = match (a, b) {
+                    (Paragraph::Text { .. }, Paragraph::Text { .. }) => a.plain() == b.plain(),
+                    (Paragraph::Picture(None), Paragraph::Picture(None)) => true,
+                    (Paragraph::Picture(Some(a)), Paragraph::Picture(Some(b))) => {
+                        !alike.insert((*a, *b)) || self.picture(*a)? == other.picture(*b)?
+                    }
+                    _ => false,
+                };
+                if !same {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -837,10 +849,10 @@ impl Engine {
     }
 
     /// `new` takes the place and the bookmarks of `old`, which goes, with the
-    /// sync on from all our devices. `false`: their texts differ, both stay.
+    /// sync on from all our devices. `false`: they differ, both stay.
     pub fn replace_book(&mut self, old: &BookId, new: &BookId) -> Result<bool, String> {
-        let mut texts = (self.open_book(old)?, self.open_book(new)?);
-        if old == new || !texts.0.same_text(&mut texts.1)? {
+        let mut books = (self.open_book(old)?, self.open_book(new)?);
+        if old == new || !books.0.same(&mut books.1)? {
             return Ok(false);
         }
         let me = self.me();

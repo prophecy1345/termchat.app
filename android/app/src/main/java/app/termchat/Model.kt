@@ -292,7 +292,7 @@ class Model(private val context: Context) : Listener {
         val a = account ?: return
         slow({ a.replaceBook(b.old, b.new) }) { r ->
             if (account !== a) return@slow
-            r.onSuccess { if (!it) notice = "The text of the two copies differs, so both stay." }.onFailure { notice = it.message ?: "$it" }
+            r.onSuccess { if (!it) notice = "The two copies differ, so both stay." }.onFailure { notice = it.message ?: "$it" }
             changed()
         }
     }

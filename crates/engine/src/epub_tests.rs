@@ -352,3 +352,26 @@ fn footnotes_of_an_epub() {
     // The chapter of the cover is empty, and gone.
     assert_eq!(book.notes, [Note(1, 1, 1), Note(1, 2, 1), Note(0, 2, 2)]);
 }
+
+/// Each link by itself; and a note is only what its own element holds.
+#[test]
+fn a_footnote_is_no_other_link_and_no_other_text() {
+    let one = page(
+        "<p>a<a href=\"#n\">more</a> b<a role=\"doc-noteref\" href=\"#n\">*</a>\
+         c<a role=\"doc-noteref\" href=\"#none\">1</a>\
+         d<a role=\"doc-noteref\" href=\"#line\">2</a>\
+         e<a role=\"doc-noteref\" href=\"#in\">3</a></p>\
+         <aside id=\"none\"></aside><p id=\"n\">Note.</p>\
+         <a id=\"line\"/><hr/><p>After a line.</p>\
+         <aside id=\"in\"><hr/></aside><p>Last.</p>",
+    );
+    let files = [("O E/text/one .xhtml", one.as_bytes())];
+    let items = ITEMS.replace("scripted nav", "");
+    let order = "<spine><itemref idref=\"one\"/></spine>";
+    let book = parse(&epub(&package(&items, order), &files)).unwrap().book;
+    let lines = plain(&book.chapters[0]);
+    assert_eq!(lines[0], "Text:amore b*^0c1d2^1e3");
+    let text = |n: &Note| lines[n.1 as usize].as_str();
+    let notes: Vec<_> = book.notes.iter().map(text).collect();
+    assert_eq!(notes, ["Text:Note.", "Text:After a line."]);
+}
