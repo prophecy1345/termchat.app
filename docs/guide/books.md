@@ -50,7 +50,7 @@ The colours are those of your theme, paper, sepia and night. A book opens where 
 From 0.100.0 you can read a book on the phone and go on in the terminal. This needs a [linked device](devices.md), 0.100.0 or newer on both, and is off until you turn it on, **on each device**: open Books and choose **Sync with my devices** (in the terminal **s**). Without a linked device the switch does not show.
 
 - **By themselves** go the list of books, the place where you stopped and the bookmarks. The place goes when you close the book, lock the app, or stop for about ten seconds.
-- **The book itself goes when you ask.** One that is only on another device is in the list with its size. **Get** (in the terminal **Enter**) brings it, **Stop** (**x**) ends that. One book at a time, and termchat.app must be open on both devices. After a break it goes on from where it was.
+- **The book itself goes when you ask.** One that is only on another device is in the list with its size. **Get** (in the terminal **Enter**) brings it, **Stop** (**x**) ends that. One book at a time, and termchat.app must be open on both devices. After a break it goes on from where it was, from another device if that one has the book too.
 - **An open book does not jump.** If you read it further on another device, a line says "You read on another device", and **Go there** (**g**) takes you to that place. The later place wins, not the further one.
 - **Without a network** you can read and set bookmarks as always: the other devices hear of it once you are connected again.
 - **Remove** asks where from. **This device only**: the book stays on the others and can be had again. **Everywhere**: it is erased from all your devices that sync, with its place and bookmarks.

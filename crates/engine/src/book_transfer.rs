@@ -64,10 +64,15 @@ impl Getting {
 
 struct Get {
     transfer: BookTransfer,
+    /// Who was asked last.
+    asked: Option<Ed25519Key>,
+    /// Those who cannot send it now: they are not asked again.
+    refused: Vec<Ed25519Key>,
     /// Parts below it are on the disk.
     next: u16,
     heard: Instant,
-    wait: Duration,
+    /// How often it was asked for since without an answer.
+    tries: u32,
     /// All parts are here: they are checked on a thread.
     taking: Option<AddingBook>,
     /// It failed, and the list could not be saved without it: nothing more
@@ -79,16 +84,25 @@ impl Get {
     fn new(transfer: BookTransfer, next: u16) -> Self {
         Self {
             transfer,
+            asked: None,
+            refused: Vec::new(),
             next,
             heard: Instant::now(),
-            wait: STALL,
+            tries: 0,
             taking: None,
             stuck: false,
         }
     }
 
     fn heard(&mut self) {
-        (self.heard, self.wait) = (Instant::now(), STALL);
+        (self.heard, self.tries) = (Instant::now(), 0);
+    }
+
+    /// Nothing came for too long. Each of the `givers` gets the same time.
+    fn stalled(&self, givers: usize) -> bool {
+        let rounds = self.tries / givers.max(1) as u32;
+        let wait = STALL.saturating_mul(1 << rounds.min(7)).min(MAX_STALL);
+        self.heard.elapsed() >= wait
     }
 }
 
@@ -209,9 +223,7 @@ impl Engine {
         let book = index.elsewhere.iter().find(|b| b.id == *id);
         let book = book.ok_or(NO_BOOK)?;
         room(index, book.records)?;
-        // The one heard last is the likeliest to be on now.
-        // shortcut: only that one is asked, add the next one on a stall if
-        // people with three devices wait for the wrong one.
+        // The one heard last is the likeliest to be on now; `ask_next` goes on.
         let has = book.on.iter().filter(|(.., here)| *here);
         let from = has.max_by_key(|(_, at, _)| *at).map(|(k, ..)| *k);
         let from = from.ok_or("no other device has this book now")?;
@@ -280,7 +292,8 @@ impl Engine {
     /// lost is asked for again, so this needs no outbox.
     fn ask_book(&mut self) {
         let getting = self.shelf.as_ref().and_then(|index| index.getting.clone());
-        if let (Some(g), Some(get)) = (getting, &self.books_moving.get) {
+        if let (Some(g), Some(get)) = (getting, &mut self.books_moving.get) {
+            get.asked = Some(g.from);
             let want = Body::BookWant {
                 id: g.id,
                 transfer: g.transfer,
@@ -290,11 +303,55 @@ impl Engine {
         }
     }
 
+    /// Who else could send the book on its way here, in a fixed order.
+    fn givers(&self) -> Vec<Ed25519Key> {
+        let index = self.shelf.as_ref();
+        let id = index.and_then(|index| index.getting.as_ref()).map(|g| g.id);
+        let refused = (self.books_moving.get.as_ref()).map_or(&[][..], |g| &g.refused);
+        let book = (self.books_elsewhere().iter()).find(|b| Some(b.id) == id);
+        let mut all = book.map_or_else(Vec::new, BookInfo::holders);
+        all.retain(|k| !refused.contains(k));
+        all.sort_unstable();
+        all
+    }
+
+    /// Asks the next device that has the book, from the first part that is
+    /// not here: the copies are the same, and one that is not says another
+    /// size, or fails the check of the whole. `false`: none is left, or the
+    /// change cannot be saved.
+    fn ask_next(&mut self) -> bool {
+        let getting = self.shelf.as_ref().and_then(|index| index.getting.clone());
+        let (Some(g), givers) = (getting, self.givers()) else {
+            return false;
+        };
+        let after = givers.iter().find(|k| **k > g.from);
+        let Some(&next) = after.or(givers.first()) else {
+            return false;
+        };
+        if next != g.from {
+            let saved = self.change_shelf(|index| {
+                if let Some(g) = &mut index.getting {
+                    g.from = next;
+                }
+                Ok(())
+            });
+            if saved.is_err() {
+                return false;
+            }
+            // Should it be back later: it need not send any more.
+            let transfer = g.transfer;
+            let _ = self.transmit(&g.from, Body::BookStop { transfer });
+        }
+        self.ask_book();
+        true
+    }
+
     /// Goes on with the book on its way here.
     pub(super) fn get_tick(&mut self) {
         let Some(getting) = self.shelf.as_ref().and_then(|index| index.getting.clone()) else {
             return;
         };
+        let givers = self.givers().len();
         let get = match &mut self.books_moving.get {
             Some(get) => get,
             // After a restart: from the parts on the disk.
@@ -328,9 +385,13 @@ impl Engine {
                 }
                 Err(e) => self.fail_book(e),
             }
-        } else if get.heard.elapsed() >= get.wait {
-            (get.heard, get.wait) = (Instant::now(), (get.wait * 2).min(MAX_STALL));
+        } else if get.asked != Some(getting.from) {
+            // The one that was sending has it no more.
+            get.heard();
             self.ask_book();
+        } else if get.stalled(givers) {
+            (get.heard, get.tries) = (Instant::now(), get.tries.saturating_add(1));
+            self.ask_next();
         }
     }
 
@@ -385,7 +446,13 @@ impl Engine {
             Body::BookStop { transfer } => {
                 (self.books_moving.give).retain(|g| g.to != from || g.transfer != transfer);
                 if self.awaited(&from, &transfer).is_some() {
-                    self.fail_book("your other device cannot send this book now".into());
+                    if let Some(get) = &mut self.books_moving.get {
+                        get.refused.push(from);
+                        get.heard();
+                    }
+                    if !self.ask_next() {
+                        self.fail_book("your other device cannot send this book now".into());
+                    }
                 }
             }
             _ => {}

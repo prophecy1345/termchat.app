@@ -240,6 +240,12 @@ impl BookInfo {
         true
     }
 
+    /// Our other devices that have it.
+    pub(super) fn holders(&self) -> Vec<Ed25519Key> {
+        let has = self.on.iter().filter(|(.., here)| *here);
+        has.map(|(k, ..)| *k).collect()
+    }
+
     /// Whether another device of ours has it.
     pub fn is_elsewhere(&self) -> bool {
         self.on.iter().any(|(.., here)| *here)
@@ -305,7 +311,7 @@ impl Index {
                 let news = (self.known(&e.id)).is_some_and(|b| b.held(from, e.at, false));
                 self.elsewhere.retain(BookInfo::is_elsewhere);
                 if news {
-                    self.getting.take_if(|g| g.id == e.id && g.from == from);
+                    self.pass_on(&from);
                 }
                 news
             }
@@ -362,14 +368,31 @@ impl Index {
         }
     }
 
+    /// If device `from` was sending a book it has no more, another one goes
+    /// on with it, or it stops.
+    fn pass_on(&mut self, from: &Ed25519Key) {
+        let Some(g) = self.getting.as_mut().filter(|g| g.from == *from) else {
+            return;
+        };
+        let book = self.elsewhere.iter().find(|b| b.id == g.id);
+        let holders = book.map_or_else(Vec::new, BookInfo::holders);
+        if holders.contains(from) {
+            return;
+        }
+        match holders.first() {
+            Some(next) => g.from = *next,
+            None => self.getting = None,
+        }
+    }
+
     /// Device `key` syncs no more, or is not ours.
     fn drop_device(&mut self, key: &Ed25519Key) {
         self.peers.retain(|p| p.key != *key);
-        self.getting.take_if(|g| g.from == *key);
         for b in self.books.iter_mut().chain(&mut self.elsewhere) {
             b.on.retain(|(k, ..)| k != key);
         }
         self.elsewhere.retain(BookInfo::is_elsewhere);
+        self.pass_on(key);
     }
 }
 

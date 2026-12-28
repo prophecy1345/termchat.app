@@ -279,7 +279,7 @@ async fn only_the_parts_asked_for_are_taken() {
     get.heard = long_ago;
     e.get_tick();
     let get = e.books_moving.get.as_ref().unwrap();
-    assert!(get.wait == STALL * 2 && get.heard > long_ago);
+    assert!(get.tries == 1 && get.heard > long_ago && !get.stalled(1));
 
     // A restart in the middle; the parts are on the disk.
     e.books_moving = Moving::default();
@@ -308,6 +308,80 @@ async fn only_the_parts_asked_for_are_taken() {
     e.shelf = None;
     e.books().unwrap();
     assert!(e.open_book(&ID).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two devices have the book: the other one is asked when nothing comes, when
+/// one cannot send it, and when one has it no more. What is here stays.
+#[tokio::test]
+async fn another_device_goes_on_with_the_book() {
+    const OTHER: Ed25519Key = [3; 32];
+    let (mut e, dir) = offline("book-two");
+    let say = |e: &mut Engine, from, at, here| {
+        let state = match here {
+            false => BookState::NotHere,
+            true => BookState::Here {
+                title: "Far".into(),
+                author: String::new(),
+                size: 1,
+                place: BookPlace::default(),
+            },
+        };
+        let books = vec![BookEntry { id: ID, at, state }];
+        e.book_in(from, Body::BookList { books });
+    };
+    e.book_in(OTHER, on());
+    say(&mut e, OTHER, 6, true);
+    e.get_book(&ID).unwrap();
+    let from = |e: &Engine| getting(e).map(|g| g.from);
+    assert_eq!(from(&e), Some(OTHER), "heard last");
+    let transfer = getting(&e).unwrap().transfer;
+    let start = Body::BookStart {
+        transfer,
+        size: 200_000,
+        list: 9,
+    };
+    e.book_in(OTHER, start.clone());
+    e.book_in(OTHER, part(transfer, 0, &[1; LARGE_CHUNK]));
+
+    // Nothing comes. Each device gets 30 seconds, then each a minute.
+    for (secs, next) in [(30, FROM), (30, OTHER), (60, FROM), (60, OTHER)] {
+        for (ago, asked) in [(secs - 1, from(&e)), (secs, Some(next))] {
+            let get = e.books_moving.get.as_mut().unwrap();
+            let Some(heard) = Instant::now().checked_sub(Duration::from_secs(ago)) else {
+                panic!("this computer has just started");
+            };
+            get.heard = heard;
+            e.get_tick();
+            assert_eq!(from(&e), asked, "after {ago} s");
+        }
+    }
+    // One of them has it no more: the other goes on from the same part.
+    say(&mut e, OTHER, 7, false);
+    e.get_tick();
+    let get = e.books_moving.get.as_ref().unwrap();
+    assert_eq!((from(&e), get.asked, get.next), (Some(FROM), Some(FROM), 1));
+    e.book_in(FROM, start);
+    e.book_in(FROM, part(transfer, 1, &[1; LARGE_CHUNK]));
+    assert_eq!(e.books_moving.get.as_ref().unwrap().next, 2);
+
+    // Each says that it cannot: each is asked once, then it ends.
+    say(&mut e, OTHER, 8, true);
+    e.book_in(FROM, Body::BookStop { transfer });
+    assert_eq!(from(&e), Some(OTHER));
+    e.book_in(FROM, Body::BookStop { transfer });
+    assert_eq!(from(&e), Some(OTHER), "a late word of the first");
+    e.book_in(OTHER, Body::BookStop { transfer });
+    assert_eq!((from(&e), files(&e)), (None, 1));
+
+    // It stops syncing: as with a book that is gone.
+    e.get_book(&ID).unwrap();
+    let off = Body::BookSync {
+        on: false,
+        again: false,
+    };
+    e.book_in(OTHER, off);
+    assert_eq!(from(&e), Some(FROM));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -505,5 +579,21 @@ async fn a_failure_that_cannot_be_saved_is_said_once() {
     std::fs::remove_dir_all(&index).unwrap();
     e.stop_book().unwrap();
     assert!(getting(&e).is_none() && e.books_moving.get.is_none());
+
+    // One cannot send it, and the next one cannot be saved: the first is not
+    // asked again and again.
+    e.book_in([3; 32], on());
+    e.change_shelf(|index| {
+        index.elsewhere[0].on.push(([3; 32], 1, true));
+        Ok(())
+    })
+    .unwrap();
+    e.get_book(&ID).unwrap();
+    let transfer = getting(&e).unwrap().transfer;
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    std::fs::write(index.join("x"), "").unwrap();
+    e.book_in(FROM, Body::BookStop { transfer });
+    assert!(e.books_moving.get.as_ref().unwrap().stuck);
     std::fs::remove_dir_all(&dir).unwrap();
 }

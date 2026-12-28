@@ -261,6 +261,42 @@ async fn a_book_comes_to_another_device_over_restarts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The device that sends a book removes it half-way: another one that has it
+/// goes on from there, and the book is whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_device_finishes_a_book() {
+    let url = start_roomy_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-book-relay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e: Vec<_> = ["phone", "laptop", "tablet"]
+        .map(|name| engine(&dir, name, &url))
+        .into();
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    link(&mut e, 0, 2).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let id = add_big(&mut e[0]);
+    pump(&mut e, |e| elsewhere(&e[1], &id).is_some()).await;
+    e[1].get_book(&id).unwrap();
+    pump(&mut e, |e| e[1].books_here().len() == 1).await;
+    settle(&mut e, 500).await;
+
+    // The laptop was heard last, so it is asked.
+    e[2].get_book(&id).unwrap();
+    let percent = |e: &Engine| e.getting_book().map_or(100, |(_, p)| p);
+    pump(&mut e, |e| percent(&e[2]) >= 10).await;
+    e[1].remove_book(&id).unwrap();
+    assert!(percent(&e[2]) < 90, "too late");
+    pump(&mut e, |e| e[2].books_here().len() == 1).await;
+    let mut a = e[0].open_book(&id).unwrap();
+    let mut b = e[2].open_book(&id).unwrap();
+    for n in 0..60 {
+        assert_eq!(a.chapter(n).unwrap(), b.chapter(n).unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Audit 2026-12-28: what changed here goes to the others, though the book was
 /// then removed from this device, and though the relay out of reach is theirs.
 #[tokio::test(flavor = "multi_thread")]
