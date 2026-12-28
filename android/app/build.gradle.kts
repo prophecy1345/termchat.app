@@ -74,11 +74,11 @@ dependencies {
 }
 
 // One version for the whole project: Cargo.toml. versionCode is
-// major * 10000 + minor * 100 + patch (CONTRIBUTING.md, "Versions").
+// major * 1000000 + minor * 100 + patch (CONTRIBUTING.md, "Versions").
 val cargoVersion = rootDir.resolve("../Cargo.toml").readLines()
     .first { it.startsWith("version = ") }.substringAfter('"').substringBefore('"')
 val (major, minor, patch) = cargoVersion.split('.').map { it.toInt() }
 check(
     android.defaultConfig.versionName == cargoVersion &&
-        android.defaultConfig.versionCode == major * 10000 + minor * 100 + patch,
+        android.defaultConfig.versionCode == major * 1000000 + minor * 100 + patch,
 ) { "android/app/build.gradle.kts disagrees with Cargo.toml ($cargoVersion)" }

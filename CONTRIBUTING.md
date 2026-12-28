@@ -121,4 +121,4 @@ While termchat.app is 0.x, one version covers every part (`Cargo.toml`):
 - **patch** (0.2.1): fixes only, nothing new to learn.
 
 1.0 comes after an independent security audit. The Android `versionCode` is
-`major * 10000 + minor * 100 + patch`, so minor and patch stay below 100.
+`major * 1000000 + minor * 100 + patch`, so patch stays below 100.
