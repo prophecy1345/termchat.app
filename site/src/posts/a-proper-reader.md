@@ -1,9 +1,8 @@
 ---
 title: "I only wanted to open a book. Now it has footnotes"
 description: "termchat.app 0.101 reads books by pages, with footnotes, search, highlights and notes. How a small viewer grew into a proper reader, and what we left out on purpose."
-date: 2026-12-28T21:38:13Z
+date: 2026-12-28T21:53:14Z
 lang: en
-draft: true
 ---
 
 The plan was modest. Someone sends you a book, you open it right there in the messenger, you read. Text on the screen, a bookmark, a night mode. What else does a person need?
