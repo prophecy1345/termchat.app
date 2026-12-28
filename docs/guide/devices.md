@@ -33,6 +33,7 @@ After the update to 0.17, link your other devices again: device lists now carry 
 - **Incognito contacts stay** on the main device: each is an identity of its own.
 - **Groups** reach every device: accept an invite on one, and your other devices join too. New groups are made on the main device. If someone in a group runs an older version, it cannot read what your linked devices write there.
 - **Documents** reach every device of the contact. Your other devices show that you sent one, but the file itself stays on the device that sent it.
+- **Books**, their places and bookmarks move only if you turn that on on both devices ([Books](books.md#on-your-other-devices)).
 
 ## What you see on each device
 
@@ -44,7 +45,7 @@ After the update to 0.17, link your other devices again: device lists now carry 
 
 - **Labels**, like "phone" or "laptop", are set on the main device: in the device list, **r** in the terminal, **Rename** on the desktop and on Android. Only your own devices see them, never your contacts.
 - **Removing a device**: on the main device, in the device list, **x** in the terminal, **Remove** on the desktop and on Android. The removed device keeps what it already had, says so, and reads and sends nothing more. Contacts stop writing to it.
-- **A lost linked device**: remove it from the main one, and link another. Backups are made on the main device only; a linked one does not ask for one. [Books](books.md) added on a linked device are in no backup.
+- **A lost linked device**: remove it from the main one, and link another. Backups are made on the main device only; a linked one does not ask for one. [Books](books.md#books-and-backups) that are only on a linked device are in no backup.
 - **A lost main device**: the linked devices keep working, but devices can no longer be added or removed. Restore the main device from its backup ([Backups, locking, wiping](safety.md)); its sessions with contacts start anew. A restore drops the linked devices, and contacts stop writing to them: link them again.
 - **The duress password** wipes only the device it is typed on.
 

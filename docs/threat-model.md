@@ -436,8 +436,19 @@ that shows when someone was active, for as long as Prometheus keeps it.
   size can point to a known book. A backup with books is much larger than one
   without, so its size says there is more in it than an identity. The file you
   added the book from is outside the app: not encrypted, and no wipe reaches
-  it. The relay and your contacts learn nothing, and whoever sent you the book
-  is not told that you added it.
+  it. Unless you turn on the sync below, the relay learns nothing; your
+  contacts never do, and whoever sent you the book is not told that you added
+  it.
+- **Books on your own devices (ADR-103).** Off by default, and only between
+  linked devices that both have it on. Titles, places, bookmarks and the books
+  themselves go end-to-end encrypted. The relay sees more messages between your
+  own queues: not what they are, but their times may show when you read, and a
+  long run of them shows that something large moves and about how large. A
+  linked device that is stolen while unlocked can remove books from all your
+  devices and change places until you unlink it. What it sends is not trusted:
+  a book is taken only if you asked for it, its text is cleaned and all limits
+  are checked again, and a picture must be a PNG or JPEG within them. A removed
+  device keeps the books it has and gets nothing more. Contacts learn nothing.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

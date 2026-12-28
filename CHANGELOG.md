@@ -8,6 +8,10 @@ the desktop app.
 - **`termchat send` and `send-file`** read what waits on the relay before they
   encrypt. A contact who had restored from a backup never saw what these
   commands sent first, though they reported success.
+- **Books on your own devices** (ADR-103): read on the phone, go on in the
+  terminal. The list, your place and bookmarks go by themselves, a book when you
+  press **Get**. Off until you turn on **Sync with my devices** in Books on each
+  linked device; without a linked device the switch does not show.
 - **Books** show how much of the book you have read, in percent, beside the
   chapter.
 - **Lock after** has **Never** in the terminal and on the desktop, for those who
