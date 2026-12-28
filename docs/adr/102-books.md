@@ -88,7 +88,7 @@ Checked on 2026-12-27 for `zip` 9.10.1: it brings two more new crates, `typed-pa
 - The label of each record starts with the word `book`, then the book's random number and the record's number. Records cannot be swapped or passed off as a document.
 - The list of books, reading positions, bookmarks, font size and colours sit in one sealed file in the same folder. The plain `settings.json` holds only the `books` flag, as for other features.
 - The position is saved when the chapter changes, when the book closes and when the app locks.
-- Books do not sync between a person's own devices.
+- Books do not sync between a person's own devices. Changed by [ADR-103](103-books-on-your-devices.md).
 - Erasing the account, `MOVED`, the panic button and the duress password erase this folder too.
 
 ### 8. Backup

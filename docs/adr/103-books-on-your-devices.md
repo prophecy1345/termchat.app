@@ -1,0 +1,118 @@
+# ADR-103: Books on your own devices
+
+Status: **accepted** 2026-12-28 (owner; the answers are at the end). Русская версия: [103-books-on-your-devices.ru.md](103-books-on-your-devices.ru.md). PLAN.md X3. Changes [ADR-102](102-books.md) section 7 ("Books do not sync"), builds on [ADR-028](028-second-device.md), [ADR-043](043-large-documents.md) and [ADR-046](046-notes-to-self.md). New `Body` kinds; the relay does not change.
+
+## Context
+
+The owner, 2026-12-28: I read on the phone; while something runs in the terminal I go on reading there, set a bookmark, and return to the phone. Today each device has a shelf of its own, and a book, its place and its bookmarks stay where they are.
+
+What the code gives us:
+
+- The original file is not kept (ADR-102 section 3). Only the parsed book can be sent: up to 16 MiB of text and 64 MiB of pictures.
+- A book has a random id. The same file added on two devices makes two books.
+- A place is a chapter and a paragraph. It is exact only in the same parsed copy, so the copy has to travel, not the file.
+
+## Decision
+
+### 1. A switch of its own, off by default
+
+- **Sync with my devices**, in the Books section, shown only when there is a linked device. ADR-102 promises that books make no traffic; an update does not change that for anyone who did not ask.
+- It works between devices that both have it on. A device with Books or the switch off gets nothing and shows nothing.
+- Only between devices of the main identity. A `Book…` body from anyone who is not on our own device list is dropped.
+
+### 2. What goes by itself, and what on a press
+
+- **By itself:** the list (title, author, size), places, bookmarks, removals.
+- **On a press:** the book. A book that is only on another device is in the list with **Get** and its size. After that it is here and opens without a network.
+
+So a shelf of 256 MiB does not go over mobile data without a word, and nothing foreign is parsed on the second device.
+
+### 3. The place
+
+- **The later one wins**, not the further one: going back to an earlier chapter is a move too.
+- Each change has a version: the larger of the clock in milliseconds and the last version seen plus one, then the device key when two are equal. All devices end with the same place, also after changes made apart and with a wrong clock.
+- It goes out when the book closes, the app locks or leaves the screen, and 10 seconds after the reader stops moving; at most once in 30 seconds while reading, only the last place.
+- A closed book opens at the newest place. **An open book never jumps:** a line says "You read on another device" with **Go there**.
+
+### 4. Bookmarks
+
+- Each bookmark has its own version, by the same rule. A removed one leaves a mark without its words, or another device would bring it back.
+- Bookmarks set apart on two devices are all kept. The limit of 200 a book stops only adding by hand. A device takes at most 800 for a book (four devices of 200).
+- At most 400 marks of removed bookmarks for a book; the oldest go first.
+
+### 5. Removing a book
+
+- **Remove from this device:** the file goes, the book stays in the list with **Get** while another device has it.
+- **Remove everywhere:** goes to all devices, with a confirmation that says so. At most 400 marks of removed books are kept.
+- Turning Books off with **Erase books**, a wipe and the duress password erase **this device only** and send nothing.
+
+### 6. On the wire
+
+Appended to `Body`, `Understands` level 32, over Olm straight to each of our devices, as `Note`:
+
+```rust
+Body::BookSync  { on: bool, again: bool }  // this device's switch; `again`: send me everything
+Body::BookEntry { id, title, author, size, here: bool, removed: bool, version }
+Body::BookPlace { id, chapter, paragraph, version }
+Body::BookMarks { id, marks: Vec<BookMark> } // in parts that fit the 16 KiB bucket
+Body::BookWant  { id, transfer: u32 }
+Body::BookPart  { transfer: u32, index: u16, data }
+Body::BookAck   { transfer: u32, next: u16 }
+Body::BookStop  { transfer: u32 }
+```
+
+- Every state message can come twice or late: the version decides, so there is no order to keep.
+- A device that was away longer than the relay keeps messages (14 days), was just linked or just turned the switch on sends `again`, and the others send their whole list.
+- The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
+- By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. To be measured before the release.
+
+### 7. Taking a book in
+
+Our own device is not trusted blindly: it may be stolen or broken.
+
+- A part is taken only for a transfer we asked for, from the device we asked, in order.
+- All limits of ADR-102 section 5 are checked again, on real bytes. Text is cleaned again. A picture must be a PNG or JPEG of up to 2,048 pixels and 2 MiB; the ADR-044 decoder shows it, with its limits.
+- The book is sealed with this device's key into a temporary file and joins the shelf when it is whole. It keeps its id.
+- Over the limit of 200 books or 256 MiB, **Get** says so and asks for nothing.
+
+### 8. Backup
+
+- A backup holds the books that are on the main device, now also those it got from others. The backup screen says how many books are only on other devices and so not in it.
+- After a restore linked devices are gone (ADR-087), so entries without a file leave the list. Once a device is linked again, versions decide: a place from the old backup does not win over a newer one.
+
+## Threat model
+
+- **The relay** sees more messages between our own queues. It cannot tell them from notes or copies by their contents, but **the times may show when you read**, and a large transfer shows that something big moves and its rough size.
+- **A stolen, unlocked device** can remove books everywhere and change places until it is unlinked. It can already do as much to notes.
+- **A removed device** keeps the books it has and gets nothing more.
+- **Contacts** learn nothing.
+
+## Not included
+
+- Joining two copies of one file added on two devices: they stay two books, and one can be removed.
+- Text size and colours: screens differ.
+- Getting books over Nearby or LoRa; getting all books by themselves.
+
+## Checks
+
+- Three engines: a place and bookmarks changed apart, crossed, twice, out of order, with a clock a year ahead: all end the same.
+- A device linked later; the switch turned on later; 14 days away; an older version on one device.
+- `Book…` from a contact, from a removed device, a part nobody asked for, a wrong size, a hostile picture.
+- Each limit at the limit and one past it. A failed save changes nothing. **Erase books** and a wipe send nothing.
+- The same backup restored twice. Fuzzing of the new bodies and of a received book.
+- By hand: phone, terminal, phone, as in the owner's story.
+
+## Stages
+
+1. **X3a.** Bodies, versions and merging in `proto` and the engine.
+2. **X3b.** The transfer of a book.
+3. **X3c.** Terminal, desktop, Android; docs in both languages, the threat model.
+
+One release.
+
+## The owner's answers (2026-12-28)
+
+1. The list, places and bookmarks go by themselves, the book on **Get**: yes.
+2. The switch is off by default: yes.
+3. Two ways to remove, from this device and everywhere: yes.
+4. The later place wins, and an open book does not jump: yes.
