@@ -19,6 +19,7 @@ fn bytes(pictures: &[&[u8]], chapters: &[Chapter]) -> (Vec<u8>, u32) {
             .iter()
             .map(|c| (c.title.clone(), put(&serde_json::to_vec(c).unwrap())))
             .collect(),
+        ..Contents::default()
     };
     let json = serde_json::to_vec(&contents).unwrap();
     out.extend_from_slice(&json);
@@ -30,6 +31,7 @@ fn text(text: &str) -> Paragraph {
         text: text.into(),
         bold: false,
         italic: false,
+        note: None,
     };
     Paragraph::Text {
         kind: Kind::Text,
@@ -46,7 +48,7 @@ fn chapter(paragraphs: Vec<Paragraph>) -> Chapter {
 
 fn check(pictures: &[&[u8]], chapters: &[Chapter]) -> Result<Vec<Chapter>, String> {
     let (bytes, list) = bytes(pictures, chapters);
-    check_received(&bytes, list)
+    check_received(&bytes, list).map(|b| b.chapters)
 }
 
 #[test]
@@ -102,6 +104,7 @@ fn a_book_that_lies_about_itself_is_refused() {
         let contents = Contents {
             chapters: vec![(String::new(), piece)],
             pictures: Vec::new(),
+            ..Contents::default()
         };
         let json = serde_json::to_vec(&contents).unwrap();
         assert!(check_received(&json, json.len() as u32).is_err());
@@ -109,6 +112,7 @@ fn a_book_that_lies_about_itself_is_refused() {
         let contents = Contents {
             chapters: Vec::new(),
             pictures: vec![Some(piece)],
+            ..Contents::default()
         };
         let json = serde_json::to_vec(&contents).unwrap();
         assert!(check_received(&json, json.len() as u32).is_err());
@@ -124,6 +128,7 @@ fn a_book_that_lies_about_itself_is_refused() {
     let named = |n| Contents {
         chapters: vec![(String::new(), Piece(at, c.len() as u32))],
         pictures: vec![Some(Piece(0, at as u32)); n],
+        ..Contents::default()
     };
     for (n, ok) in [(32, true), (33, false)] {
         let json = serde_json::to_vec(&named(n)).unwrap();
@@ -539,12 +544,13 @@ async fn only_a_book_that_is_here_is_sent() {
         title: "T".into(),
         author: String::new(),
         chapters: chapters.clone(),
+        ..Book::default()
     };
     let id = e.add_book(w.finish(&made).unwrap()).unwrap();
     let (size, list) = e.give_book(FROM, id, [1; 16], 1).unwrap();
     let mut give = e.books_moving.give.pop().unwrap();
     let sent = give.book.get(Piece(0, size)).unwrap();
-    assert_eq!(check_received(&sent, list).unwrap(), chapters);
+    assert_eq!(check_received(&sent, list).unwrap().chapters, chapters);
     assert!(e.give_book(FROM, id, [1; 16], 2).is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -596,4 +602,39 @@ async fn a_failure_that_cannot_be_saved_is_said_once() {
     e.book_in(FROM, Body::BookStop { transfer });
     assert!(e.books_moving.get.as_ref().unwrap().stuck);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ADR-104: a note from another device leads to paragraphs that are there.
+#[test]
+fn notes_that_lead_nowhere_are_refused() {
+    let mut marked = text("a");
+    let Paragraph::Text { spans, .. } = &mut marked else {
+        unreachable!()
+    };
+    spans[0].note = Some(1);
+    let json = serde_json::to_vec(&chapter(vec![marked, text("b")])).unwrap();
+    let sent = |notes: Vec<Note>| {
+        let contents = Contents {
+            chapters: vec![(String::new(), Piece(0, json.len() as u32))],
+            notes,
+            lang: "ru\u{202e} <b>".into(),
+            ..Contents::default()
+        };
+        let list = serde_json::to_vec(&contents).unwrap();
+        check_received(&[&json[..], &list].concat(), list.len() as u32)
+    };
+    let mark = |b: &Book| match &b.chapters[0].paragraphs[0] {
+        Paragraph::Text { spans, .. } => spans[0].note,
+        Paragraph::Picture(_) => None,
+    };
+    let two = sent(vec![Note(0, 1, 1); 2]).unwrap();
+    assert_eq!((mark(&two), &*two.lang), (Some(1), "rub"));
+    // A mark with no note behind it is plain text.
+    assert_eq!(mark(&sent(vec![Note(0, 1, 1)]).unwrap()), None);
+    for bad in [Note(0, 1, 2), Note(1, 0, 1), Note(0, 0, 0)] {
+        assert!(sent(vec![bad]).is_err());
+    }
+    let max = crate::books::MAX_NOTES;
+    assert!(sent(vec![Note(0, 0, 1); max]).is_ok());
+    assert!(sent(vec![Note(0, 0, 1); max + 1]).is_err());
 }

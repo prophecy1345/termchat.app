@@ -122,6 +122,12 @@ fn lists(books: Vec<BookEntry>) -> impl Iterator<Item = Body> {
     lists.into_iter().map(|books| Body::BookList { books })
 }
 
+fn marks(marks: Vec<BookMark>) -> impl Iterator<Item = Body> {
+    let size = |m: &BookMark| m.words.as_ref().map_or(0, String::len) + 80;
+    let marks = packed(marks, MAX_MARKS_SENT, size);
+    marks.into_iter().map(|marks| Body::BookMarks { marks })
+}
+
 impl BookInfo {
     pub(super) fn place_it(&mut self, place: Place, device: Ed25519Key) {
         (self.place, self.version) = (place, later(self.version, device));
@@ -554,6 +560,15 @@ impl Engine {
         }
     }
 
+    /// ADR-104: its place and bookmarks came from the copy it replaces.
+    pub(super) fn book_replaced(&mut self, id: &BookId) {
+        self.book_added(id);
+        let book = self.books_here().iter().find(|b| b.id == *id);
+        for body in marks(book.map_or_else(Vec::new, BookInfo::marks)) {
+            self.share(&body);
+        }
+    }
+
     pub(super) fn book_added(&mut self, id: &BookId) {
         let books = self.books_here().iter().filter(|b| b.id == *id);
         let entries = books.map(BookInfo::entry).collect();
@@ -713,20 +728,18 @@ impl Engine {
         });
         let here = index.books.iter().map(BookInfo::entry);
         let entries = left.chain(here).chain(gone);
-        let mut marks: Vec<_> = index.books.iter().flat_map(BookInfo::marks).collect();
+        let mut all_marks: Vec<_> = index.books.iter().flat_map(BookInfo::marks).collect();
         // Changed here, then removed from this device only.
         let mut places = Vec::new();
         for b in &index.elsewhere {
             let (place, ours) = b.ours(self.me());
             places.extend(place.map(|place| Body::BookPlace { id: b.id, place }));
-            marks.extend(ours);
+            all_marks.extend(ours);
         }
-        let size = |m: &BookMark| m.words.as_ref().map_or(0, String::len) + 80;
-        let marks = packed(marks, MAX_MARKS_SENT, size);
         // The books first: a mark of a book not heard of is dropped.
         let bodies: Vec<_> = lists(entries.collect())
             .chain(places)
-            .chain(marks.into_iter().map(|marks| Body::BookMarks { marks }))
+            .chain(marks(all_marks))
             .collect();
         for body in bodies {
             self.book_send(key, body);

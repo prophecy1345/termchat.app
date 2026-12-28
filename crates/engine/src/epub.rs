@@ -119,6 +119,7 @@ struct Lists {
     encrypted: HashSet<String>,
     title: String,
     author: String,
+    lang: String,
     /// The package: id, address, type and properties of each file.
     files: HashMap<String, (String, String, String)>,
     order: Vec<String>,
@@ -133,6 +134,7 @@ enum In {
     Other,
     Title,
     Creator,
+    Language,
     /// The part of the contents file that is the contents.
     Contents,
     Label,
@@ -154,6 +156,7 @@ impl<'a> Sink<'a> for Lists {
                 }
                 inside = In::Creator;
             }
+            b"language" if self.lang.is_empty() => inside = In::Language,
             b"item" => {
                 let about = (get("href"), get("media-type"), get("properties"));
                 self.files.insert(get("id"), about);
@@ -191,6 +194,7 @@ impl<'a> Sink<'a> for Lists {
         match o {
             In::Title => add_short(&mut self.title, &text),
             In::Creator => add_short(&mut self.author, &text),
+            In::Language => add_short(&mut self.lang, &text),
             In::Label => {
                 if let Some(last) = self.contents.last_mut() {
                     add_short(&mut last.1, &text);
@@ -208,8 +212,9 @@ struct Part {
     /// Nothing inside is read.
     skip: bool,
     kind: Kind,
-    bold: bool,
-    italic: bool,
+    face: Face,
+    /// The place in the book this element names.
+    anchor: Option<usize>,
     block: bool,
     gap: bool,
     /// Its text names the chapter.
@@ -232,6 +237,7 @@ impl<'a> Sink<'a> for Page<'_> {
     fn start(&mut self, up: Part, e: &BytesStart) -> Result<Part, String> {
         let name = e.local_name();
         let mut o = Part {
+            anchor: None,
             block: true,
             gap: false,
             ..up
@@ -241,8 +247,8 @@ impl<'a> Sink<'a> for Page<'_> {
             b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => o.kind = Kind::Heading,
             b"blockquote" => o.kind = Kind::Quote,
             b"hr" => o.gap = true,
-            b"b" | b"strong" => (o.block, o.bold) = (false, true),
-            b"i" | b"em" | b"cite" => (o.block, o.italic) = (false, true),
+            b"b" | b"strong" => (o.block, o.face.bold) = (false, true),
+            b"i" | b"em" | b"cite" => (o.block, o.face.italic) = (false, true),
             b"body" | b"p" | b"div" | b"br" | b"li" | b"ul" | b"ol" | b"dl" | b"dt" | b"dd"
             | b"tr" | b"table" | b"caption" | b"pre" | b"section" | b"article" | b"aside"
             | b"header" | b"footer" | b"nav" | b"figure" | b"figcaption" | b"address"
@@ -271,7 +277,19 @@ impl<'a> Sink<'a> for Page<'_> {
             && (self.pages.chapters.last())
                 .is_some_and(|c| c.title.is_empty() && c.paragraphs.is_empty());
         match name.as_ref() {
-            b"td" | b"th" => self.pages.text(" ", o.kind, false, false)?,
+            b"td" | b"th" => self.pages.text(" ", o.kind, Face::default())?,
+            b"a" => {
+                let to = attribute(e, "href").and_then(|t| follow(self.path, &t));
+                let named = |name, what| {
+                    attribute(e, name).is_some_and(|t| t.split(' ').any(|t| t == what))
+                };
+                let told = named("type", "noteref") || named("role", "doc-noteref");
+                o.face.link =
+                    to.filter(|(_, place)| !place.is_empty())
+                        .and_then(|(path, place)| {
+                            self.pages.links.link(format!("{path}#{place}"), told)
+                        });
+            }
             b"img" | b"image" => {
                 self.pages.end(up.kind)?;
                 let to = attribute(e, "src").or_else(|| attribute(e, "href"));
@@ -280,12 +298,19 @@ impl<'a> Sink<'a> for Page<'_> {
             }
             _ => {}
         }
+        if let Some(id) = attribute(e, "id") {
+            let name = format!("{}#{id}", self.path);
+            o.anchor = self.pages.links.anchor(name).filter(|_| o.block);
+        }
         Ok(o)
     }
 
     fn end(&mut self, o: Part) -> Result<(), String> {
         if o.block {
             self.pages.end(o.kind)?;
+        }
+        if let Some(n) = o.anchor {
+            self.pages.links.close(n, &self.pages.chapters);
         }
         if o.gap {
             self.pages.blank()?;
@@ -302,7 +327,7 @@ impl<'a> Sink<'a> for Page<'_> {
         {
             add_short(&mut c.title, &text);
         }
-        self.pages.text(&text, o.kind, o.bold, o.italic)
+        self.pages.text(&text, o.kind, o.face)
     }
 }
 
@@ -335,7 +360,7 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
         ("package", In::Other),
         &mut lists,
     )?;
-    let (title, author) = (lists.title.clone(), lists.author.clone());
+    let names = [&lists.title, &lists.author, &lists.lang].map(String::clone);
 
     // The contents: the new kind, else the old one.
     let new = (lists.files.values()).find(|f| f.2.split(' ').any(|p| p == "nav"));
@@ -361,6 +386,7 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
     }
 
     let mut pages = Pages::default();
+    pages.links.marks = true;
     for id in &lists.order {
         let (href, kind, _) = lists.files.get(id).ok_or(CANNOT)?;
         if !matches!(&**kind, "application/xhtml+xml" | "text/html") {
@@ -381,8 +407,8 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
         let part = Part {
             skip: false,
             kind: Kind::Text,
-            bold: false,
-            italic: false,
+            face: Face::default(),
+            anchor: None,
             block: false,
             gap: false,
             names: false,
@@ -404,7 +430,10 @@ pub(super) fn read(bytes: &[u8], cancel: &AtomicBool) -> Result<Parsed, String> 
                 .filter(|p| p.len() <= MAX_FILE && crate::picture::is_image(p));
         }
     }
-    whole(pages.chapters, &title, &author, pictures)
+    let mut chapters = pages.chapters;
+    let body = chapters.len();
+    let notes = pages.links.settle(&mut chapters, body)?;
+    whole(chapters, notes, names.each_ref().map(|n| &**n), pictures)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use termchat_core::store::{BACKUP_HEAD, backup_main};
 use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 
 use super::*;
-use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, TOO_LARGE};
+use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, Note, Paragraph, TOO_LARGE};
 use crate::picture::AiImage;
 
 #[path = "book_sync.rs"]
@@ -189,6 +189,44 @@ struct Contents {
     chapters: Vec<(String, Piece)>,
     /// `None`: a picture that cannot be shown.
     pictures: Vec<Option<Piece>>,
+    /// ADR-104. Books of 0.100.1 and before have none of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    lang: String,
+    /// Characters of text in each chapter.
+    #[serde(default)]
+    chars: Vec<u32>,
+}
+
+/// ADR-104: characters on a page of the book, the same on every screen.
+pub const BOOK_PAGE: u64 = 1_800;
+/// What a search in a book finds, and the most of a query it looks at.
+pub const MAX_FOUND: usize = 500;
+const MAX_QUERY: usize = 200;
+/// A note is shown up to the paragraph that goes over this many bytes; the
+/// rest is in its chapter.
+const MAX_NOTE: usize = 64 << 10;
+
+/// A place where a book has the words looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub place: Place,
+    /// The first character in that paragraph, and how many.
+    pub at: u32,
+    pub len: u32,
+    /// The words around, and where in them the found ones begin.
+    pub around: String,
+    pub begins: u32,
+}
+
+/// As letters are compared: one for one, so that places stay.
+fn fold(c: char) -> char {
+    match c.to_lowercase().next().unwrap_or(c) {
+        'ё' => 'е',
+        '\u{a0}' => ' ',
+        c => c,
+    }
 }
 
 fn aad(id: &BookId, record: u32) -> Vec<u8> {
@@ -257,6 +295,9 @@ impl BookWriter {
         let mut contents = Contents {
             chapters: Vec::with_capacity(book.chapters.len()),
             pictures: std::mem::take(&mut self.pictures),
+            notes: book.notes.clone(),
+            lang: book.lang.clone(),
+            chars: book.chapters.iter().map(Chapter::chars).collect(),
         };
         for c in &book.chapters {
             let json = Zeroizing::new(serde_json::to_vec(c).map_err(cannot_keep)?);
@@ -417,6 +458,140 @@ impl BookReader {
         let of = paragraphs.max(1) as u64;
         let here = chapters.get(at).map_or(0, size) * u64::from(place.paragraph).min(of) / of;
         ((before + here) * 100 / all.max(1)).min(99) as u8
+    }
+
+    pub fn lang(&self) -> &str {
+        &self.contents.lang
+    }
+
+    /// Footnote `n`: where it is, and its text.
+    pub fn note(&mut self, n: u32) -> Result<(Place, Vec<Paragraph>), String> {
+        let note = self.contents.notes.get(n as usize);
+        let &Note(chapter, paragraph, count) = note.ok_or(DAMAGED)?;
+        let mut room = MAX_NOTE;
+        let all = self.chapter(chapter)?.paragraphs.into_iter();
+        let mut text: Vec<_> = (all.skip(paragraph as usize).take(count as usize))
+            .take_while(|p| {
+                let fits = room > 0;
+                room = room.saturating_sub(p.plain().len());
+                fits
+            })
+            .collect();
+        // No empty line at the end.
+        while text.last().is_some_and(|p| *p == Paragraph::EMPTY) {
+            text.pop();
+        }
+        match text.is_empty() {
+            true => Err(DAMAGED.into()),
+            false => Ok((Place { chapter, paragraph }, text)),
+        }
+    }
+
+    /// Pages of the book: `BOOK_PAGE` characters each, whatever the screen.
+    pub fn pages(&self) -> u32 {
+        let all: u64 = self.contents.chars.iter().map(|n| u64::from(*n)).sum();
+        u32::try_from(all.div_ceil(BOOK_PAGE).max(1)).unwrap_or(u32::MAX)
+    }
+
+    /// The page of the book, from 1, with character `into` of the paragraph
+    /// at `place`; `chapter` is the one there.
+    pub fn page(&self, place: Place, into: usize, chapter: &Chapter) -> u32 {
+        let before = self.contents.chars.iter().take(place.chapter as usize);
+        let before: u64 = before.map(|n| u64::from(*n)).sum();
+        let here = chapter.paragraphs.iter().take(place.paragraph as usize);
+        let here: usize = here.map(Paragraph::chars).sum();
+        let page = (before + (here + into) as u64) / BOOK_PAGE + 1;
+        u32::try_from(page).unwrap_or(u32::MAX).min(self.pages())
+    }
+
+    /// The first paragraph that begins on page `page` of the book, or the one
+    /// that fills it.
+    pub fn page_start(&mut self, page: u32) -> Result<Place, String> {
+        let from = u64::from(page.clamp(1, self.pages()) - 1) * BOOK_PAGE;
+        let mut at = 0;
+        let mut fills = Place::default();
+        for chapter in 0..self.contents.chars.len() {
+            let len = u64::from(self.contents.chars[chapter]);
+            if at + len <= from {
+                at += len;
+                continue;
+            }
+            let chapter = chapter as u32;
+            for (n, p) in self.chapter(chapter)?.paragraphs.iter().enumerate() {
+                let place = Place {
+                    chapter,
+                    paragraph: n as u32,
+                };
+                if at >= from + BOOK_PAGE {
+                    return Ok(fills);
+                }
+                if at >= from {
+                    return Ok(place);
+                }
+                fills = place;
+                at += p.chars() as u64;
+            }
+        }
+        Ok(fills)
+    }
+
+    /// Every place with these words, whatever their case, up to `MAX_FOUND`.
+    /// Slow in a long book: on a reader of its own, off the interface thread.
+    pub fn search(&mut self, words: &str, stop: &AtomicBool) -> Result<Vec<Found>, String> {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let words: String = (words.join(" ").chars().map(fold).take(MAX_QUERY)).collect();
+        let len = words.chars().count();
+        let mut found = Vec::new();
+        if len == 0 {
+            return Ok(found);
+        }
+        for chapter in 0..self.contents.chapters.len() as u32 {
+            for (n, p) in self.chapter(chapter)?.paragraphs.iter().enumerate() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("stopped".into());
+                }
+                let text = p.plain();
+                let folded: String = text.chars().map(fold).collect();
+                let (mut bytes, mut at) = (0, 0);
+                for (byte, _) in folded.match_indices(&words) {
+                    at += folded[bytes..byte].chars().count();
+                    bytes = byte;
+                    let begins = at.min(40);
+                    found.push(Found {
+                        place: Place {
+                            chapter,
+                            paragraph: n as u32,
+                        },
+                        at: at as u32,
+                        len: len as u32,
+                        around: (text.chars().skip(at - begins).take(begins + len + 80)).collect(),
+                        begins: begins as u32,
+                    });
+                    if found.len() >= MAX_FOUND {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether both have the same words in the same places.
+    fn same_text(&mut self, other: &mut Self) -> Result<bool, String> {
+        if self.contents.chars != other.contents.chars {
+            return Ok(false);
+        }
+        for n in 0..self.contents.chapters.len() as u32 {
+            let (a, b) = (self.chapter(n)?.paragraphs, other.chapter(n)?.paragraphs);
+            if !a
+                .iter()
+                .map(Paragraph::plain)
+                .eq(b.iter().map(Paragraph::plain))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// A picture made by our own encoder; `None`: it cannot be shown.
@@ -632,12 +807,54 @@ impl Engine {
         };
         let json = reader.get(contents)?;
         reader.contents = serde_json::from_slice(&json).map_err(|_| DAMAGED)?;
+        let chapters = reader.contents.chapters.len();
+        if reader.contents.chars.len() != chapters {
+            // shortcut: counted at each opening, about 0.1 s for the longest
+            // book; keep the count in the list if old books open slowly.
+            reader.contents.chars = (0..chapters as u32)
+                .map(|n| Ok(reader.chapter(n)?.chars()))
+                .collect::<Result<_, String>>()?;
+        }
         // ADR-103: a place from another device may be past the end.
         let book = find(self.shelf()?, id)?;
         if book.place.chapter as usize >= reader.contents.chapters.len() {
             book.place = Place::default();
         }
         Ok(reader)
+    }
+
+    /// ADR-104: another book here with the title and the author of `id`.
+    pub fn book_twin(&self, id: &BookId) -> Option<BookId> {
+        let all = self.books_here();
+        let new = all.iter().find(|b| b.id == *id)?;
+        let twin = |b: &&BookInfo| b.id != *id && b.title == new.title && b.author == new.author;
+        all.iter().find(twin).map(|b| b.id)
+    }
+
+    /// `new` takes the place and the bookmarks of `old`, which goes, with the
+    /// sync on from all our devices. `false`: their texts differ, both stay.
+    pub fn replace_book(&mut self, old: &BookId, new: &BookId) -> Result<bool, String> {
+        let mut texts = (self.open_book(old)?, self.open_book(new)?);
+        if old == new || !texts.0.same_text(&mut texts.1)? {
+            return Ok(false);
+        }
+        let me = self.me();
+        let sync = self.change_shelf(|index| {
+            let from = find(index, old)?.clone();
+            let to = find(index, new)?;
+            to.place_it(from.place, me);
+            for m in from.bookmarks {
+                to.mark(m.place, Some(m.words), me);
+            }
+            Ok(index.sync)
+        })?;
+        // Its new state goes before the old one is gone.
+        self.book_replaced(new);
+        match sync {
+            true => self.remove_book_everywhere(old)?,
+            false => self.remove_book(old)?,
+        }
+        Ok(true)
     }
 
     pub fn remove_book(&mut self, id: &BookId) -> Result<(), String> {

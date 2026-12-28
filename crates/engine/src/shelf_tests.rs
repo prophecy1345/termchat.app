@@ -18,6 +18,7 @@ fn book(chapters: u32) -> Book {
                     text: format!("{n} secretword ").repeat(3000),
                     bold: n % 2 == 0,
                     italic: false,
+                    note: None,
                 }],
             },
             Paragraph::Picture(Some(0)),
@@ -27,6 +28,7 @@ fn book(chapters: u32) -> Book {
         title: "Secret title".into(),
         author: "Someone".into(),
         chapters: (0..chapters).map(chapter).collect(),
+        ..Book::default()
     }
 }
 
@@ -772,4 +774,173 @@ async fn a_received_book_is_told_from_other_documents() {
     e.data.contacts[i].messages[0].file.as_mut().unwrap().done = 0;
     assert!(!e.has_book(i, 0));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn words(text: &str) -> Paragraph {
+    Paragraph::Text {
+        kind: Kind::Text,
+        spans: vec![Span {
+            text: text.into(),
+            bold: false,
+            italic: false,
+            note: None,
+        }],
+    }
+}
+
+fn told(chapters: Vec<Vec<Paragraph>>) -> Book {
+    let chapters = chapters.into_iter().map(|paragraphs| Chapter {
+        title: String::new(),
+        paragraphs,
+    });
+    Book {
+        title: "Same".into(),
+        author: "Ann".into(),
+        chapters: chapters.collect(),
+        ..Book::default()
+    }
+}
+
+/// ADR-104: a page of the book is 1,800 characters, not bytes.
+#[tokio::test]
+async fn pages_of_the_book_follow_its_characters() {
+    let (mut e, dir) = offline("shelf-pages");
+    let b = told(vec![
+        vec![words(&"ж".repeat(900)); 3],
+        vec![Paragraph::Picture(None), words(&"b".repeat(5_000))],
+    ]);
+    let id = add(&mut e, &b, &[]);
+    let mut r = e.open_book(&id).unwrap();
+    assert_eq!(r.contents.chars, [2_700, 5_000]);
+    assert_eq!(r.pages(), 5);
+    let at = |chapter, paragraph| Place { chapter, paragraph };
+    let page = |place: Place, into| r.page(place, into, &b.chapters[place.chapter as usize]);
+    assert_eq!((page(at(0, 0), 0), page(at(0, 1), 899)), (1, 1));
+    assert_eq!((page(at(0, 1), 900), page(at(0, 2), 0)), (2, 2));
+    assert_eq!((page(at(1, 1), 899), page(at(1, 1), 900)), (2, 3));
+    // The end of the book, and past it.
+    assert_eq!((page(at(1, 1), 5_000), page(at(1, 9), 9_999)), (5, 5));
+    let starts: Vec<_> = (0..=6).map(|n| r.page_start(n).unwrap()).collect();
+    let long = at(1, 1);
+    assert_eq!(
+        starts,
+        [at(0, 0), at(0, 0), at(0, 2), long, long, long, long]
+    );
+    // One that was added before has no count: it is made at each opening.
+    r.contents.chars.clear();
+    let json = serde_json::to_vec(&r.contents).unwrap();
+    let old: Contents = serde_json::from_slice(&json).unwrap();
+    assert!(old.chars.is_empty());
+    let empty = add(&mut e, &told(vec![vec![Paragraph::Picture(None)]]), &[]);
+    let mut r = e.open_book(&empty).unwrap();
+    assert_eq!((r.pages(), r.page_start(1).unwrap()), (1, at(0, 0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_search_finds_words_in_any_case() {
+    let (mut e, dir) = offline("shelf-search");
+    let long = format!(
+        "{}Ёлка\u{a0}НА холме, ёлка на {}",
+        "ж ".repeat(50),
+        "я".repeat(200)
+    );
+    let b = told(vec![
+        vec![words("ёлка")],
+        vec![Paragraph::EMPTY, words(&long)],
+    ]);
+    let id = add(&mut e, &b, &[]);
+    let mut r = e.open_book(&id).unwrap();
+    let go = AtomicBool::new(false);
+    let found = r.search("  елКА   на ", &go).unwrap();
+    let at: Vec<_> = found.iter().map(|f| (f.place, f.at, f.len)).collect();
+    let place = Place {
+        chapter: 1,
+        paragraph: 1,
+    };
+    assert_eq!(at, [(place, 100, 7), (place, 115, 7)]);
+    for f in &found {
+        let around: Vec<char> = f.around.chars().collect();
+        assert!(around.len() <= 127);
+        let hit: String = around[f.begins as usize..][..7]
+            .iter()
+            .copied()
+            .map(fold)
+            .collect();
+        assert_eq!(hit, "елка на");
+    }
+    assert_eq!(r.search("ёлка", &go).unwrap().len(), 3);
+    for none in ["", " \n ", "нет такого", &"ж ".repeat(500)] {
+        assert!(r.search(none, &go).unwrap().is_empty(), "{none}");
+    }
+    assert!(r.search("ёлка", &AtomicBool::new(true)).is_err());
+    let many = add(&mut e, &told(vec![vec![words(&"ab ".repeat(2_000))]]), &[]);
+    let mut r = e.open_book(&many).unwrap();
+    assert_eq!(r.search("ab", &go).unwrap().len(), MAX_FOUND);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_note_opens_with_its_place_and_not_too_long() {
+    let (mut e, dir) = offline("shelf-note");
+    let mut b = told(vec![
+        vec![words("a")],
+        vec![words("1"), words("note"), Paragraph::EMPTY],
+        vec![words(&"x".repeat(40 << 10)); 9],
+    ]);
+    b.notes = vec![Note(1, 0, 3), Note(2, 0, 9)];
+    b.lang = "ru".into();
+    let id = add(&mut e, &b, &[]);
+    let mut r = e.open_book(&id).unwrap();
+    let place = Place {
+        chapter: 1,
+        paragraph: 0,
+    };
+    assert_eq!(r.note(0).unwrap(), (place, vec![words("1"), words("note")]));
+    assert_eq!(r.note(1).unwrap().1.len(), 2);
+    assert!(r.note(2).is_err());
+    assert_eq!(r.lang(), "ru");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR-104: added again for its footnotes, a book keeps the reader's place.
+#[tokio::test]
+async fn a_book_added_again_replaces_the_old_copy() {
+    let (mut e, dir) = offline("shelf-replace");
+    let text = || told(vec![vec![words("one"), words("two")], vec![words("three")]]);
+    let at = |chapter, paragraph| Place { chapter, paragraph };
+    let old = add(&mut e, &text(), &[]);
+    assert_eq!(e.book_twin(&old), None);
+    e.set_place(&old, at(1, 0)).unwrap();
+    e.switch_bookmark(&old, at(0, 1), "two").unwrap();
+
+    // Another text under the same name: both stay as they are.
+    let mut other = text();
+    other.chapters[1].paragraphs[0] = words("throe");
+    let other = add(&mut e, &other, &[]);
+    assert_eq!(e.book_twin(&other), Some(old));
+    assert!(!e.replace_book(&old, &other).unwrap());
+    assert!(!e.replace_book(&old, &old).unwrap());
+    assert_eq!(e.books_here().len(), 2);
+    e.remove_book(&other).unwrap();
+
+    let mut noted = text();
+    noted.notes = vec![Note(1, 0, 1)];
+    let Paragraph::Text { spans, .. } = &mut noted.chapters[0].paragraphs[0] else {
+        unreachable!()
+    };
+    spans[0].note = Some(0);
+    let new = add(&mut e, &noted, &[]);
+    assert!(e.replace_book(&old, &new).unwrap());
+    let [b] = e.books_here() else {
+        panic!("one book")
+    };
+    assert_eq!((b.id, b.place), (new, at(1, 0)));
+    assert_eq!(
+        (b.bookmarks[0].place, &*b.bookmarks[0].words),
+        (at(0, 1), "two")
+    );
+    assert_eq!(files(&e).len(), 2, "the list and one book");
+    assert!(e.open_book(&new).unwrap().note(0).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }

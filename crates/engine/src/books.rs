@@ -32,6 +32,12 @@ pub const MAX_PIECES: usize = 300_000;
 pub const MAX_CHAPTER: usize = 256 << 10;
 /// Characters in a book's or a chapter's title, and in the authors.
 pub const MAX_TITLE: usize = 200;
+/// Footnotes in a book.
+pub const MAX_NOTES: usize = 20_000;
+/// Names of places, and links to them; of a longer name, or past that many,
+/// there is no footnote. An EPUB puts the file's name before each.
+const MAX_LINKS: usize = 100_000;
+const MAX_NAME: usize = 200;
 const MAX_DEPTH: usize = 64;
 const MAX_BINARIES: usize = 10_000;
 
@@ -55,7 +61,15 @@ pub struct Span {
     pub bold: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
+    /// ADR-104: a footnote's mark: its number in the book's notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<u32>,
 }
+
+/// ADR-104: where a footnote's text is: the chapter, the first paragraph, and
+/// how many, at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note(pub u32, pub u32, pub u32);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Paragraph {
@@ -72,6 +86,26 @@ pub struct Chapter {
 }
 
 impl Paragraph {
+    pub(crate) const EMPTY: Self = Self::Text {
+        kind: Kind::Text,
+        spans: Vec::new(),
+    };
+
+    /// Its words alone.
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
+            Self::Picture(_) => String::new(),
+        }
+    }
+
+    pub fn chars(&self) -> usize {
+        match self {
+            Self::Text { spans, .. } => spans.iter().map(|s| s.text.chars().count()).sum(),
+            Self::Picture(_) => 0,
+        }
+    }
+
     /// Whether space follows it.
     pub fn spaced(&self) -> bool {
         match self {
@@ -82,14 +116,16 @@ impl Paragraph {
 }
 
 impl Chapter {
+    /// Characters of text in it.
+    pub(crate) fn chars(&self) -> u32 {
+        let all: usize = self.paragraphs.iter().map(Paragraph::chars).sum();
+        u32::try_from(all).unwrap_or(u32::MAX)
+    }
+
     /// The first words from paragraph `n` on, or the title: a bookmark's name.
     pub fn words(&self, n: usize) -> String {
-        let texts = self.paragraphs.iter().skip(n).map(|p| match p {
-            Paragraph::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
-            Paragraph::Picture(_) => String::new(),
-        });
-        (texts.into_iter().find(|t: &String| !t.trim().is_empty()))
-            .unwrap_or_else(|| self.title.clone())
+        let mut texts = self.paragraphs.iter().skip(n).map(Paragraph::plain);
+        (texts.find(|t: &String| !t.trim().is_empty())).unwrap_or_else(|| self.title.clone())
     }
 }
 
@@ -98,6 +134,9 @@ pub struct Book {
     pub title: String,
     pub author: String,
     pub chapters: Vec<Chapter>,
+    pub notes: Vec<Note>,
+    /// As the book names it, `ru` or `en-GB`; empty: it does not.
+    pub lang: String,
 }
 
 /// A parsed book and the pictures it shows, still as they came: they go
@@ -202,16 +241,18 @@ fn add_short(to: &mut String, text: &str) {
 #[derive(Default)]
 pub(crate) struct Recheck {
     pictures: usize,
+    notes: usize,
     chapters: usize,
     text: usize,
     pieces: usize,
 }
 
 impl Recheck {
-    /// `pictures`: how many the book has.
-    pub(crate) fn new(pictures: usize) -> Self {
+    /// How many pictures and notes the book has.
+    pub(crate) fn new(pictures: usize, notes: usize) -> Self {
         Self {
             pictures,
+            notes,
             ..Self::default()
         }
     }
@@ -234,6 +275,7 @@ impl Recheck {
                     for s in spans.iter_mut() {
                         s.text.retain(|c| !is_unsafe_char(c));
                         long += s.text.len();
+                        s.note = s.note.filter(|n| (*n as usize) < self.notes);
                     }
                     spans.retain(|s| !s.text.is_empty());
                     if long > MAX_PARAGRAPH {
@@ -257,6 +299,178 @@ impl Recheck {
     }
 }
 
+/// Whether each note leads to paragraphs that are there.
+pub(crate) fn notes_lead(notes: &[Note], chapters: &[Chapter]) -> bool {
+    notes.len() <= MAX_NOTES
+        && notes.iter().all(|&Note(chapter, first, count)| {
+            let there = (chapters.get(chapter as usize)).map_or(0, |c| c.paragraphs.len());
+            count > 0 && u64::from(first) + u64::from(count) <= there as u64
+        })
+}
+
+/// A language as a book names it: letters, digits and hyphens only.
+pub(crate) fn language(s: &str) -> String {
+    let plain = |c: &char| c.is_ascii_alphanumeric() || *c == '-';
+    s.chars().filter(plain).take(16).collect()
+}
+
+/// A place in the book that has a name.
+#[derive(Clone, Copy)]
+struct Anchor {
+    chapter: usize,
+    first: usize,
+    end: usize,
+    /// Among an FB2 book's notes: those chapters go after all others.
+    in_notes: bool,
+}
+
+/// ADR-104: links inside the book, until it is known which are footnotes.
+#[derive(Default)]
+struct Links {
+    /// Names that links lead to, by number.
+    wanted: HashMap<String, u32>,
+    /// By that number: the book itself calls it a footnote.
+    told: Vec<bool>,
+    /// EPUB: a number or a sign may be a footnote though the book is silent.
+    marks: bool,
+    places: HashMap<String, usize>,
+    anchors: Vec<Option<Anchor>>,
+    /// Anchors of the paragraph that comes next.
+    pending: Vec<usize>,
+    in_notes: bool,
+}
+
+/// `[12]`, `*`: what stands for a footnote.
+fn is_mark(text: &str) -> bool {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || "[](){}.".contains(c));
+    let sign = |c: char| c.is_ascii_digit() || "*†‡§¹²³⁰⁴⁵⁶⁷⁸⁹".contains(c);
+    (1..=4).contains(&text.chars().count()) && text.chars().all(sign)
+}
+
+impl Links {
+    /// A link to the place named `to`, and its number.
+    fn link(&mut self, to: String, told: bool) -> Option<u32> {
+        let next = self.told.len();
+        let n = match self.wanted.get(&to) {
+            Some(&n) => n,
+            None if next >= MAX_LINKS || to.len() > MAX_NAME => return None,
+            None => {
+                self.told.push(false);
+                self.wanted.insert(to, next as u32);
+                next as u32
+            }
+        };
+        self.told[n as usize] |= told;
+        Some(n)
+    }
+
+    /// What follows has this name; the first of two keeps it.
+    fn anchor(&mut self, name: String) -> Option<usize> {
+        let n = self.anchors.len();
+        if n >= MAX_LINKS || name.len() > MAX_NAME || self.places.contains_key(&name) {
+            return None;
+        }
+        self.places.insert(name, n);
+        self.anchors.push(None);
+        self.pending.push(n);
+        Some(n)
+    }
+
+    /// A paragraph was added: the last one of the last of `chapters`.
+    fn added(&mut self, chapters: &[Chapter]) {
+        for n in self.pending.drain(..) {
+            let chapter = chapters.len().saturating_sub(1);
+            let end = chapters.last().map_or(0, |c| c.paragraphs.len());
+            self.anchors[n] = Some(Anchor {
+                chapter,
+                first: end.saturating_sub(1),
+                end,
+                in_notes: self.in_notes,
+            });
+        }
+    }
+
+    /// The element with this name is over; a note ends with its chapter.
+    fn close(&mut self, n: usize, chapters: &[Chapter]) {
+        if let Some(a) = &mut self.anchors[n] {
+            a.end = chapters
+                .get(a.chapter)
+                .map_or(a.end, |c| c.paragraphs.len());
+        }
+    }
+
+    /// Leaves the numbers of real footnotes in `chapters`, the first `body`
+    /// of which are not notes.
+    fn settle(self, chapters: &mut [Chapter], body: usize) -> Result<Vec<Note>, String> {
+        let mut leads: Vec<Option<Anchor>> = vec![None; self.told.len()];
+        for (name, n) in &self.wanted {
+            let anchor = self.places.get(name).and_then(|a| self.anchors[*a]);
+            leads[*n as usize] = anchor.map(|a| Anchor {
+                chapter: a.chapter + if a.in_notes { body } else { 0 },
+                ..a
+            });
+        }
+        // Not a chapter that a page of contents leads to.
+        let heading = |a: &Anchor| {
+            let there = chapters
+                .get(a.chapter)
+                .and_then(|c| c.paragraphs.get(a.first));
+            matches!(
+                there,
+                Some(Paragraph::Text {
+                    kind: Kind::Heading,
+                    ..
+                })
+            )
+        };
+        let headings: Vec<bool> = (leads.iter())
+            .map(|a| a.as_ref().is_some_and(heading))
+            .collect();
+        let mut numbers: Vec<Option<u32>> = vec![None; leads.len()];
+        let mut notes = Vec::new();
+        for (c, chapter) in chapters.iter_mut().enumerate() {
+            for (p, paragraph) in chapter.paragraphs.iter_mut().enumerate() {
+                let Paragraph::Text { spans, .. } = paragraph else {
+                    continue;
+                };
+                for span in spans {
+                    let Some(n) = span.note.take().map(|n| n as usize) else {
+                        continue;
+                    };
+                    let Some(a) = leads[n] else { continue };
+                    // A link back from a note leads up.
+                    let mark = self.marks
+                        && !headings[n]
+                        && (a.chapter, a.first) > (c, p)
+                        && is_mark(&span.text);
+                    if !(self.told[n] || a.in_notes || mark) {
+                        continue;
+                    }
+                    if numbers[n].is_none() {
+                        if notes.len() >= MAX_NOTES {
+                            return Err(TOO_LARGE.into());
+                        }
+                        numbers[n] = Some(notes.len() as u32);
+                        let count = (a.end - a.first) as u32;
+                        notes.push(Note(a.chapter as u32, a.first as u32, count));
+                    }
+                    span.note = numbers[n];
+                }
+            }
+        }
+        Ok(notes)
+    }
+}
+
+/// What a piece of text looks like.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Face {
+    bold: bool,
+    italic: bool,
+    /// The number of the link it is, in `Links`.
+    link: Option<u32>,
+}
+
 /// Collects paragraphs and chapters, and keeps the limits.
 #[derive(Default)]
 struct Pages {
@@ -269,6 +483,7 @@ struct Pages {
     pieces: usize,
     /// Pictures by the name the book gives them.
     names: HashMap<String, u32>,
+    links: Links,
 }
 
 impl Pages {
@@ -308,10 +523,12 @@ impl Pages {
     fn push(&mut self, p: Paragraph) -> Result<(), String> {
         self.piece()?;
         self.last()?.paragraphs.push(p);
+        self.links.added(&self.chapters);
         Ok(())
     }
 
-    fn text(&mut self, text: &str, kind: Kind, bold: bool, italic: bool) -> Result<(), String> {
+    fn text(&mut self, text: &str, kind: Kind, face: Face) -> Result<(), String> {
+        let Face { bold, italic, link } = face;
         for c in text.chars() {
             let space = matches!(c, ' ' | '\n' | '\t' | '\r');
             let after_space = (self.spans.last()).is_none_or(|s| s.text.ends_with(' '));
@@ -321,12 +538,15 @@ impl Pages {
             if self.paragraph + c.len_utf8() > MAX_PARAGRAPH {
                 self.end(kind)?;
             }
-            if (self.spans.last()).is_none_or(|s| (s.bold, s.italic) != (bold, italic)) {
+            if (self.spans.last())
+                .is_none_or(|s| (s.bold, s.italic, s.note) != (bold, italic, link))
+            {
                 self.piece()?;
                 self.spans.push(Span {
                     text: String::new(),
                     bold,
                     italic,
+                    note: link,
                 });
             }
             if let Some(span) = self.spans.last_mut() {
@@ -368,10 +588,7 @@ impl Pages {
         match last {
             None => Ok(()),
             Some(Paragraph::Text { spans, .. }) if spans.is_empty() => Ok(()),
-            Some(_) => self.push(Paragraph::Text {
-                kind: Kind::Text,
-                spans: Vec::new(),
-            }),
+            Some(_) => self.push(Paragraph::EMPTY),
         }
     }
 
@@ -403,6 +620,7 @@ enum Area {
     TitleInfo,
     Cover,
     BookTitle,
+    Lang,
     Author,
     AuthorName,
     Body,
@@ -414,8 +632,9 @@ enum Area {
 struct Open {
     area: Area,
     kind: Kind,
-    bold: bool,
-    italic: bool,
+    face: Face,
+    /// The place in the book this element names.
+    anchor: Option<usize>,
     /// Starts and ends a paragraph.
     block: bool,
     /// An empty line follows it.
@@ -435,6 +654,7 @@ struct Fb2<'a> {
     in_notes: bool,
     title: String,
     author: String,
+    lang: String,
     binary: Option<String>,
     binaries: HashMap<String, &'a str>,
 }
@@ -534,10 +754,21 @@ fn walk<'a, S: Sink<'a>>(
 /// The book, once its chapters are read; `pictures` in the order of `names`.
 fn whole(
     mut chapters: Vec<Chapter>,
-    title: &str,
-    author: &str,
+    mut notes: Vec<Note>,
+    [title, author, lang]: [&str; 3],
     pictures: Vec<Option<Vec<u8>>>,
 ) -> Result<Parsed, String> {
+    // Chapters with nothing in them go; notes keep leading where they did.
+    let mut kept = 0;
+    let numbers: Vec<u32> = (chapters.iter())
+        .map(|c| {
+            kept += u32::from(!c.paragraphs.is_empty());
+            kept.saturating_sub(1)
+        })
+        .collect();
+    for Note(chapter, ..) in &mut notes {
+        *chapter = numbers[*chapter as usize];
+    }
     chapters.retain(|c| !c.paragraphs.is_empty());
     for c in &mut chapters {
         c.title.truncate(c.title.trim_end().len());
@@ -553,6 +784,8 @@ fn whole(
             title: title.trim_end().into(),
             author: author.trim_end_matches([' ', ',']).into(),
             chapters,
+            notes,
+            lang: language(lang),
         },
         pictures,
     })
@@ -563,8 +796,8 @@ impl<'a> Fb2<'a> {
         let root = Open {
             area: Area::Root,
             kind: Kind::Text,
-            bold: false,
-            italic: false,
+            face: Face::default(),
+            anchor: None,
             block: false,
             gap: false,
             section: false,
@@ -588,8 +821,8 @@ impl<'a> Fb2<'a> {
             b"poem" | b"stanza" => (o.kind, o.gap) = (Kind::Verse, true),
             b"p" | b"v" | b"text-author" | b"date" | b"tr" => {}
             b"empty-line" => o.gap = true,
-            b"strong" => (o.block, o.bold) = (false, true),
-            b"emphasis" => (o.block, o.italic) = (false, true),
+            b"strong" => (o.block, o.face.bold) = (false, true),
+            b"emphasis" => (o.block, o.face.italic) = (false, true),
             _ => o.block = false,
         }
         if o.block {
@@ -600,7 +833,7 @@ impl<'a> Fb2<'a> {
         }
         // Cells of a table row, and lines of a chapter's title.
         if matches!(name, b"td" | b"th") {
-            self.pages.text(" ", o.kind, false, false)?;
+            self.pages.text(" ", o.kind, Face::default())?;
         }
         if o.names
             && o.block
@@ -615,6 +848,7 @@ impl<'a> Fb2<'a> {
     fn notes_from(&mut self, notes: bool) -> Result<(), String> {
         if notes != self.in_notes {
             self.in_notes = notes;
+            self.pages.links.in_notes = notes;
             let (from, to) = match notes {
                 true => (&mut self.body, &mut self.notes),
                 false => (&mut self.notes, &mut self.body),
@@ -630,7 +864,9 @@ impl<'a> Fb2<'a> {
     fn finish(mut self) -> Result<Parsed, String> {
         self.notes_from(false)?;
         let mut chapters = std::mem::take(&mut self.pages.chapters);
+        let body = chapters.len();
         chapters.append(&mut self.notes);
+        let notes = std::mem::take(&mut self.pages.links).settle(&mut chapters, body)?;
         let mut pictures = vec![None; self.pages.names.len()];
         for (name, &n) in &self.pages.names {
             pictures[n as usize] = self.binaries.get(name).and_then(|b| {
@@ -639,7 +875,8 @@ impl<'a> Fb2<'a> {
                 crate::picture::is_image(&picture).then_some(picture)
             });
         }
-        whole(chapters, &self.title, &self.author, pictures)
+        let names = [&*self.title, &*self.author, &*self.lang];
+        whole(chapters, notes, names, pictures)
     }
 }
 
@@ -656,6 +893,7 @@ impl<'a> Sink<'a> for Fb2<'a> {
             (Area::Description, b"title-info") => Area::TitleInfo,
             (Area::TitleInfo, b"book-title") => Area::BookTitle,
             (Area::TitleInfo, b"author") => Area::Author,
+            (Area::TitleInfo, b"lang") => Area::Lang,
             (Area::TitleInfo, b"coverpage") => Area::Cover,
             (Area::Author, b"first-name" | b"middle-name" | b"last-name" | b"nickname") => {
                 Area::AuthorName
@@ -666,6 +904,7 @@ impl<'a> Sink<'a> for Fb2<'a> {
         };
         let mut o = Open {
             area,
+            anchor: None,
             block: false,
             gap: false,
             section: false,
@@ -692,6 +931,15 @@ impl<'a> Sink<'a> for Fb2<'a> {
                     self.notes_from(matches!(&*name, "notes" | "comments" | "footnotes"))?;
                 }
                 self.element(up, &mut o, name)?;
+                if name == b"a" {
+                    let to = attribute(e, "href");
+                    let to = to.and_then(|t| t.strip_prefix('#').map(String::from));
+                    let told = attribute(e, "type").is_some_and(|t| t == "note");
+                    o.face.link = to.and_then(|t| self.pages.links.link(t, told));
+                }
+                if let Some(id) = attribute(e, "id") {
+                    o.anchor = self.pages.links.anchor(id).filter(|_| o.block);
+                }
             }
             _ => {}
         }
@@ -704,6 +952,9 @@ impl<'a> Sink<'a> for Fb2<'a> {
         }
         if o.block {
             self.pages.end(o.kind)?;
+        }
+        if let Some(n) = o.anchor {
+            self.pages.links.close(n, &self.pages.chapters);
         }
         if o.gap {
             self.pages.blank()?;
@@ -719,6 +970,7 @@ impl<'a> Sink<'a> for Fb2<'a> {
                 }
             }
             Area::BookTitle => add_short(&mut self.title, &text),
+            Area::Lang => add_short(&mut self.lang, &text),
             Area::AuthorName => add_short(&mut self.author, &text),
             Area::Body => {
                 if o.names
@@ -726,7 +978,7 @@ impl<'a> Sink<'a> for Fb2<'a> {
                 {
                     add_short(&mut c.title, &text);
                 }
-                self.pages.text(&text, o.kind, o.bold, o.italic)?;
+                self.pages.text(&text, o.kind, o.face)?;
             }
             _ => {}
         }

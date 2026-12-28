@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
 use termchat_engine::books::{
-    read, Book, Chapter, Paragraph, Parsed, MAX_CHAPTER, MAX_CHAPTERS, MAX_PARAGRAPH, MAX_PICTURES, MAX_PIECES,
+    read, Book, Note, Paragraph, Parsed, MAX_CHAPTER, MAX_CHAPTERS, MAX_NOTES, MAX_PARAGRAPH, MAX_PICTURES, MAX_PIECES,
     MAX_TEXT, MAX_TITLE,
 };
 use termchat_engine::clean;
@@ -27,7 +27,7 @@ fn epub(data: &[u8]) -> Vec<u8> {
 
 /// ADR-103: a book another device of ours sent: chapters as JSON, cut at zero
 /// bytes, with contents that name them; `RAW`: the contents, too, are the data.
-fn sent(data: &[u8]) -> Option<Vec<Chapter>> {
+fn sent(data: &[u8]) -> Option<Book> {
     if let Some(raw) = data.strip_prefix(b"RAW") {
         let list = u32::try_from(raw.len()).ok()?;
         return check_received(raw, list).ok();
@@ -39,7 +39,7 @@ fn sent(data: &[u8]) -> Option<Vec<Chapter>> {
         piece
     });
     let pieces = pieces.collect::<Vec<_>>().join(",");
-    let list = format!("{{\"chapters\":[{pieces}],\"pictures\":[[0,9],null]}}");
+    let list = format!("{{\"chapters\":[{pieces}],\"pictures\":[[0,9],null],\"notes\":[[0,0,1]]}}");
     let whole = [data, list.as_bytes()].concat();
     check_received(&whole, list.len() as u32).ok()
 }
@@ -49,11 +49,8 @@ fuzz_target!(|data: &[u8]| {
     let made = data.strip_prefix(b"EPUB").map(epub);
     let data = made.as_deref().unwrap_or(data);
     let parsed = match data.strip_prefix(b"SENT") {
-        Some(data) => sent(data).map(|chapters| Parsed {
-            book: Book {
-                chapters,
-                ..Book::default()
-            },
+        Some(data) => sent(data).map(|book| Parsed {
+            book,
             // As many as `sent` names; `RAW` may name any number.
             pictures: vec![None; if data.starts_with(b"RAW") { MAX_PICTURES } else { 2 }],
         }),
@@ -66,6 +63,11 @@ fuzz_target!(|data: &[u8]| {
     let short = |s: &str| assert!(s.chars().count() <= MAX_TITLE && clean(s) == s);
     short(&book.title);
     short(&book.author);
+    assert!(book.notes.len() <= MAX_NOTES && book.lang.len() <= 16);
+    for Note(chapter, first, count) in &book.notes {
+        let there = book.chapters[*chapter as usize].paragraphs.len();
+        assert!(*count > 0 && (*first + *count) as usize <= there);
+    }
     let (mut text, mut pieces) = (0, 0);
     for c in &book.chapters {
         short(&c.title);
@@ -80,6 +82,8 @@ fuzz_target!(|data: &[u8]| {
                     let size: usize = spans.iter().map(|s| s.text.len()).sum();
                     assert!(size <= MAX_PARAGRAPH);
                     assert!(spans.iter().all(|s| !s.text.is_empty() && clean(&s.text) == s.text));
+                    let notes = book.notes.len();
+                    assert!(spans.iter().all(|s| s.note.is_none_or(|n| (n as usize) < notes)));
                     pieces += spans.len();
                     chapter += size;
                 }

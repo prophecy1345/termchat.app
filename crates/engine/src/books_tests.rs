@@ -31,7 +31,8 @@ pub(crate) fn plain(c: &Chapter) -> Vec<String> {
                     ["", "*"][s.bold as usize],
                     ["", "/"][s.italic as usize]
                 );
-                out += &format!("{mark}{}{mark}", s.text);
+                let note = s.note.map_or(String::new(), |n| format!("^{n}"));
+                out += &format!("{mark}{}{note}{mark}", s.text);
             }
             out
         }
@@ -89,6 +90,83 @@ fn a_book_becomes_chapters_and_paragraphs() {
     );
     assert_eq!(plain(&book.chapters[3]), ["Heading:1", "Text:A note."]);
     assert_eq!(pictures, [Some(png()), None]);
+}
+
+fn note(book: &Book, n: usize) -> Vec<String> {
+    let Note(chapter, first, count) = book.notes[n];
+    let all = plain(&book.chapters[chapter as usize]);
+    all[first as usize..(first + count) as usize].to_vec()
+}
+
+/// ADR-104: only links inside the book, only to notes that are there.
+#[test]
+fn footnotes_lead_to_their_text() {
+    let text = fb2(
+        "<body><section><title><p>One</p></title><p>a<a l:href=\"#n2\" type=\"note\">[2]</a> b\
+         <a l:href=\"#n1\"><sup>1</sup></a> <a l:href=\"#n2\">again</a>\
+         <a l:href=\"#none\" type=\"note\">[3]</a><a l:href=\"#far\">4</a>\
+         <a l:href=\"https://evil.example#n1\" type=\"note\">[5]</a>\
+         <a l:href=\"#told\" type=\"note\">*</a></p></section><section/>\
+         <section id=\"far\"><title><p>Two</p></title><p>x</p><p id=\"told\">Told.</p><p>y</p></section></body>\
+         <body name=\"notes\"><title><p>Notes</p></title>\
+         <section id=\"n1\"><title><p>1</p></title><p>First.</p><p>More.</p></section>\
+         <section id=\"n2\"><p>Second.<a l:href=\"#n2\">self</a></p></section>\
+         <section id=\"n2\"><p>Twice.</p></section></body>",
+    )
+    .replace("<book-title>", "<lang>r\u{202e}u-RU!</lang><book-title>");
+    let book = parse(&text).unwrap().book;
+    assert_eq!(book.lang, "ru-RU");
+    assert_eq!(
+        plain(&book.chapters[0])[1],
+        "Text:a[2]^0 b1^1 again^0[3]4[5]*^2"
+    );
+    assert_eq!(note(&book, 0), ["Text:Second.self^0"]);
+    assert_eq!(note(&book, 1), ["Heading:1", "Text:First.", "Text:More."]);
+    assert_eq!(note(&book, 2), ["Text:Told."]);
+    assert!(notes_lead(&book.notes, &book.chapters));
+    assert_eq!(book.notes.len(), 3);
+}
+
+#[test]
+fn notes_have_a_limit() {
+    let many = |n: usize| {
+        let mut text = String::from("<body><p>");
+        for i in 0..n {
+            text += &format!("<a l:href=\"#{i}\">{}</a>", i % 10);
+        }
+        text += "</p></body><body name=\"notes\">";
+        for i in 0..n {
+            text += &format!("<p id=\"{i}\">x</p>");
+        }
+        fb2(&(text + "</body>"))
+    };
+    assert_eq!(parse(&many(MAX_NOTES)).unwrap().book.notes.len(), MAX_NOTES);
+    assert_eq!(failed(&many(MAX_NOTES + 1)), TOO_LARGE);
+    // Names are kept, so long ones are not, and not too many.
+    let mut links = Links::default();
+    let long = |n| "x".repeat(n);
+    assert!(links.link(long(MAX_NAME), true).is_some() && links.anchor(long(MAX_NAME)).is_some());
+    assert!(links.link(long(MAX_NAME + 1), true).is_none());
+    assert!(links.anchor(long(MAX_NAME + 1)).is_none());
+    for n in 1..MAX_LINKS {
+        assert!(links.link(n.to_string(), true).is_some() && links.anchor(n.to_string()).is_some());
+    }
+    assert!(links.link("a".into(), true).is_none() && links.anchor("a".into()).is_none());
+    assert_eq!(links.link("7".into(), true), Some(7));
+    let there = [Chapter {
+        title: String::new(),
+        paragraphs: vec![Paragraph::EMPTY; 3],
+    }];
+    assert!(notes_lead(&[Note(0, 0, 3), Note(0, 2, 1)], &there));
+    for bad in [
+        Note(0, 0, 0),
+        Note(0, 3, 1),
+        Note(0, 1, 3),
+        Note(1, 0, 1),
+        Note(0, u32::MAX, u32::MAX),
+    ] {
+        assert!(!notes_lead(&[bad], &there), "{bad:?}");
+    }
 }
 
 /// Only the notes go to the end; another name says nothing.

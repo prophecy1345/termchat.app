@@ -131,7 +131,7 @@ fn received(
     (size, list): (u32, u32),
     mut get: impl FnMut(Piece) -> Result<Zeroizing<Vec<u8>>, String>,
     mut picture: impl FnMut(Option<&[u8]>) -> Result<(), String>,
-) -> Result<Vec<Chapter>, String> {
+) -> Result<Book, String> {
     let at = size.checked_sub(list).ok_or(BROKEN)?;
     if list > MAX_LIST {
         return Err(TOO_LARGE.into());
@@ -153,7 +153,7 @@ fn received(
     if json > MAX_CHAPTERS_JSON {
         return Err(TOO_LARGE.into());
     }
-    let mut check = Recheck::new(contents.pictures.len());
+    let mut check = Recheck::new(contents.pictures.len(), contents.notes.len());
     let mut chapters = Vec::new();
     for (_, piece) in contents.chapters {
         if piece.1 > MAX_CHAPTER_JSON {
@@ -163,15 +163,20 @@ fn received(
         check.chapter(&mut chapter)?;
         chapters.push(chapter);
     }
-    match chapters.is_empty() {
-        true => Err(BROKEN.into()),
-        false => Ok(chapters),
+    if chapters.is_empty() || !crate::books::notes_lead(&contents.notes, &chapters) {
+        return Err(BROKEN.into());
     }
+    Ok(Book {
+        chapters,
+        notes: contents.notes,
+        lang: crate::books::language(&contents.lang),
+        ..Book::default()
+    })
 }
 
 /// For the fuzz target: `received` over bytes in memory.
 #[doc(hidden)]
-pub fn check_received(bytes: &[u8], list: u32) -> Result<Vec<Chapter>, String> {
+pub fn check_received(bytes: &[u8], list: u32) -> Result<Book, String> {
     let size = u32::try_from(bytes.len()).map_err(|_| TOO_LARGE)?;
     let get = |Piece(at, len): Piece| {
         let at = usize::try_from(at).map_err(|_| BROKEN)?;
@@ -199,11 +204,11 @@ impl AddingBook {
                 true => Err(CANNOT.into()),
                 false => waits.get(p),
             };
-            let chapters = received(size, go, |p| writer.picture(p))?;
+            let book = received(size, go, |p| writer.picture(p))?;
             writer.finish(&Book {
                 title,
                 author,
-                chapters,
+                ..book
             })
         })
     }

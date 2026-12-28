@@ -103,7 +103,7 @@ pub use search::{Hit, HitChat, hit_row, search_rows};
 pub use shelf::check_received;
 pub use shelf::{
     AddingBook, BOOK_SIZES, BOOK_THREAD, BackupWriter, BookColours, BookId, BookInfo, BookReader,
-    BookWriter, Bookmark, Follow, Place, WrittenBackup, WrittenBook,
+    BookWriter, Bookmark, Follow, Found, Place, WrittenBackup, WrittenBook,
 };
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};

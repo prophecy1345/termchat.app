@@ -66,6 +66,7 @@ fn add(e: &mut Engine) -> BookId {
         title: "Secret title".into(),
         author: "Someone".into(),
         chapters: vec![chapter],
+        ..Book::default()
     };
     let written = e.begin_book().unwrap().finish(&book).unwrap();
     e.add_book(written).unwrap()

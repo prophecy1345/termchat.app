@@ -321,3 +321,34 @@ fn an_address_stays_in_the_book() {
     assert_eq!(unquote("%d0%b6%"), "ж%");
     assert_eq!(unquote("%zz%4"), "%zz%4");
 }
+
+/// ADR-104: told by the book, or a sign that leads down to plain text.
+#[test]
+fn footnotes_of_an_epub() {
+    let one = page(
+        "<h1 id=\"h\">First</h1><p id=\"r\">a<a epub:type=\"x noteref\" href=\"two.xhtml#n1\">1</a>\
+         b<a href=\"two.xhtml#n2\"><sup>[2]</sup></a> c<a href=\"two.xhtml#n2\">words</a>\
+         d<a href=\"two.xhtml#h\">3</a> e<a href=\"https://evil.example/#n1\">4</a>\
+         f<a role=\"doc-noteref\" href=\"#s\">5</a> g<a href=\"two.xhtml\">6</a></p>\
+         <aside id=\"s\"><p>Aside.</p><p>More.</p></aside><p>goes on</p>",
+    );
+    let two = page(
+        "<h1 id=\"h\">Notes</h1><p id=\"n1\">One.</p>\
+         <p><a id=\"n2\" href=\"text/../one%20.xhtml#r\">2</a> Two.</p>",
+    );
+    let files = [
+        ("O E/cover.xhtml", page("")),
+        ("O E/text/one .xhtml", one),
+        ("O E/text/two.xhtml", two),
+    ];
+    let files: Vec<_> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
+    let items = ITEMS.replace("scripted nav", "");
+    let book = parse(&epub(&package(&items, ORDER), &files)).unwrap().book;
+    assert_eq!(
+        plain(&book.chapters[0])[1],
+        "Text:a1^0b[2]^1 cwordsd3 e4f5^2 g6"
+    );
+    assert_eq!(plain(&book.chapters[1])[2], "Text:2 Two.");
+    // The chapter of the cover is empty, and gone.
+    assert_eq!(book.notes, [Note(1, 1, 1), Note(1, 2, 1), Note(0, 2, 2)]);
+}

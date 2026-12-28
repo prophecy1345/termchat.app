@@ -261,6 +261,44 @@ async fn a_book_comes_to_another_device_over_restarts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ADR-104: a book added again takes over from the old copy on every device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_book_is_replaced_on_our_devices() {
+    let url = start_roomy_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-book-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e: Vec<_> = ["phone", "laptop"]
+        .map(|name| engine(&dir, name, &url))
+        .into();
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link(&mut e, 0, 1).await;
+    e.iter_mut().for_each(|e| sync(e));
+    let old = add(&mut e[0], "War");
+    e[0].set_place(&old, at(9)).unwrap();
+    for n in 0..45 {
+        assert!(e[0].switch_bookmark(&old, at(n), "here").unwrap());
+    }
+    pump(&mut e, |e| {
+        elsewhere(&e[1], &old).is_some_and(|b| b.bookmarks.len() == 45)
+    })
+    .await;
+    e[1].get_book(&old).unwrap();
+    pump(&mut e, |e| e[1].books_here().len() == 1).await;
+
+    let new = add(&mut e[0], "War");
+    assert_eq!(e[0].book_twin(&new), Some(old));
+    assert!(e[0].replace_book(&old, &new).unwrap());
+    pump(&mut e, |e| {
+        e[1].books_here().is_empty()
+            && elsewhere(&e[1], &old).is_none()
+            && elsewhere(&e[1], &new).is_some_and(|b| b.place == at(9) && b.bookmarks.len() == 45)
+    })
+    .await;
+    assert_eq!(e[0].books_here().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The device that sends a book removes it half-way: another one that has it
 /// goes on from there, and the book is whole.
 #[tokio::test(flavor = "multi_thread")]
