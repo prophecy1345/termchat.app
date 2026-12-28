@@ -193,6 +193,15 @@ impl Reading {
         }
     }
 
+    /// How much of the book is read.
+    fn percent(&self) -> u8 {
+        let page = &self.page;
+        let end =
+            page.laid.is_some() && page.want.is_none() && page.y + page.view + 1.0 >= page.end();
+        let paragraphs = self.chapter.paragraphs.len();
+        self.reader.percent(self.place(), paragraphs, end)
+    }
+
     fn go(&mut self, to: Place) -> Result<(), String> {
         if to.chapter != self.at {
             self.chapter = self.reader.chapter(to.chapter)?;
@@ -580,7 +589,7 @@ impl Chat {
                     if ui.button("Close book").raised().clicked() {
                         press = Some(Press::Close);
                     }
-                    let title = format!("{} · {}/{chapters}", r.title, r.at + 1);
+                    let title = format!("{} · {}/{chapters} · {}%", r.title, r.at + 1, r.percent());
                     ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -962,7 +971,7 @@ mod tests {
         w.click("Long Way — Ann");
         let shown = w.shown();
         assert!(
-            shown.contains("Long Way · 1/2") && shown.contains("chapter 1 line 0"),
+            shown.contains("Long Way · 1/2 · 0%") && shown.contains("chapter 1 line 0"),
             "{shown}"
         );
         assert!(!shown.contains("chapter 1 line 79"), "only what is in view");

@@ -113,6 +113,13 @@ impl OpenBook {
         Ok(paragraphs.collect())
     }
 
+    /// How much of the book is before this place; `paragraphs`: in the
+    /// chapter, `end`: its last line is in view.
+    pub fn percent(&self, chapter: u32, paragraph: u32, paragraphs: u32, end: bool) -> u8 {
+        let place = Place { chapter, paragraph };
+        self.read(|r| r.percent(place, paragraphs as usize, end))
+    }
+
     /// Our own copy of picture `n`, for the decoder.
     pub fn picture(&self, n: u32) -> Result<Option<Vec<u8>>> {
         Ok(self

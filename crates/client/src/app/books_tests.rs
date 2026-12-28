@@ -157,7 +157,7 @@ async fn a_book_is_added_read_and_opens_where_it_was_left() {
     press(&mut app, KeyCode::Enter);
     let shot = draw(&app, BIG).all();
     assert!(
-        shot.contains("Long Way · 1/3") && shot.contains("chapter 1 line 0"),
+        shot.contains("Long Way · 1/3 · 0%") && shot.contains("chapter 1 line 0"),
         "{shot}"
     );
 
@@ -178,6 +178,7 @@ async fn a_book_is_added_read_and_opens_where_it_was_left() {
             }
         }
         assert!(seen.contains("the end"));
+        assert!(draw(&app, BIG).all().contains("3/3 · 100%"));
         assert_eq!(reading(&mut app).at, 2);
     }
     // Back over the start of a chapter: the end of the one before.

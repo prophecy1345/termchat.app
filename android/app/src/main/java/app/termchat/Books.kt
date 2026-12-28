@@ -162,7 +162,14 @@ fun ReadBook(m: Model) {
             IconTap("back", "Close book") { if (marks != null) marks = null else m.screen = Screen.Books }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(r.book.title, style = Tc.mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${page.chapter + 1u}/${r.chapters.size}", style = Tc.small)
+                // Scrolling draws this line again only when the number moves.
+                val percent by remember(page) {
+                    // A lock may free the book in the middle of a scroll.
+                    derivedStateOf {
+                        runCatching { r.open.percent(page.chapter, page.at, page.paragraphs.size.toUInt(), !page.list.canScrollForward) }.getOrDefault(0u)
+                    }
+                }
+                Text("${page.chapter + 1u}/${r.chapters.size} · $percent%", style = Tc.small)
             }
             Box {
                 IconTap("menu", "Menu") { menu = true }

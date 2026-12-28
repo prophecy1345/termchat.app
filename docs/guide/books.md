@@ -43,7 +43,7 @@ The book is copied into termchat.app. **A file you picked stays where it was, un
 | Colours | the list over the text | ⋮ → **Colours** | **c** |
 | Text size | **A−**, **A+** | ⋮ → **Larger text**, **Smaller text** | the terminal's own |
 
-The colours are those of your theme, paper, sepia and night. A book opens where you stopped. The terminal shows `[picture]` for every picture, but keeps them: they show on a phone or computer restored from its backup.
+The colours are those of your theme, paper, sepia and night. A book opens where you stopped. Beside its title are the chapter and how much of the text you have read, in percent. The terminal shows `[picture]` for every picture, but keeps them: they show on a phone or computer restored from its backup.
 
 Search does not look into books, and books are never given to an [AI contact](ai.md).
 

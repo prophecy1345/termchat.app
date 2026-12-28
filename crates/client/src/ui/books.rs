@@ -106,7 +106,7 @@ pub(super) fn read(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, r: &Readi
     let t = &palette(t, m.engine.book_colours());
     let w = f.area().width.min(80);
     let chapters = r.reader.chapter_titles().len();
-    let place = format!(" · {}/{chapters}", r.at + 1);
+    let place = format!(" · {}/{chapters} · {}%", r.at + 1, r.percent());
     let room = usize::from(w).saturating_sub(4 + place.len());
     let title = fit(&r.title, room) + &place;
     let button = |c| key(KeyCode::Char(c));

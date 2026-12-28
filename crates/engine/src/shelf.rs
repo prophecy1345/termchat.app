@@ -323,6 +323,22 @@ impl BookReader {
         serde_json::from_slice(&self.get(piece)?).map_err(|_| DAMAGED.into())
     }
 
+    /// How much of the book is before `place`, by the length of its text;
+    /// `paragraphs`: in that chapter. 100 only when the end is in view.
+    pub fn percent(&self, place: Place, paragraphs: usize, end: bool) -> u8 {
+        let chapters = &self.contents.chapters;
+        let at = place.chapter as usize;
+        if end && at + 1 >= chapters.len() {
+            return 100;
+        }
+        let size = |(_, Piece(_, len)): &(String, Piece)| u64::from(*len);
+        let all: u64 = chapters.iter().map(size).sum();
+        let before: u64 = chapters.iter().take(at).map(size).sum();
+        let of = paragraphs.max(1) as u64;
+        let here = chapters.get(at).map_or(0, size) * u64::from(place.paragraph).min(of) / of;
+        ((before + here) * 100 / all.max(1)).min(99) as u8
+    }
+
     /// A picture made by our own encoder; `None`: it cannot be shown.
     pub fn picture(&mut self, n: u32) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         let piece = *self.contents.pictures.get(n as usize).ok_or(DAMAGED)?;

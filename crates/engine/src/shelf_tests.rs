@@ -50,6 +50,30 @@ fn book_file(e: &Engine, id: &BookId) -> PathBuf {
     data::books_dir(&e.path).join(file_name(id))
 }
 
+#[tokio::test]
+async fn the_percent_follows_the_text_not_the_chapters() {
+    let (mut e, dir) = offline("shelf-percent");
+    let mut b = book(2);
+    let line = b.chapters[0].paragraphs[1].clone();
+    // A short chapter, then one that is nearly the whole book.
+    b.chapters[0].paragraphs = vec![line.clone()];
+    b.chapters[1].paragraphs = vec![b.chapters[1].paragraphs[0].clone(); 10];
+    let id = add(&mut e, &b, &[]);
+    let r = e.open_book(&id).unwrap();
+    let at = |chapter, paragraph, of, end| r.percent(Place { chapter, paragraph }, of, end);
+    assert_eq!(at(0, 0, 1, false), 0);
+    // The end of a chapter is not the end of the book.
+    assert_eq!(at(0, 0, 1, true), 0);
+    assert_eq!(at(1, 0, 10, false), 0);
+    assert_eq!(at(1, 5, 10, false), 50);
+    assert_eq!(at(1, 10, 10, false), 99);
+    assert_eq!(at(1, 9, 10, true), 100);
+    // Past the end, and a chapter with nothing in it.
+    assert_eq!(at(1, u32::MAX, 0, false), 99);
+    assert_eq!(at(9, 0, 1, false), 99);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Forgets the list, as a restart does.
 fn again(e: &mut Engine) {
     e.shelf = None;

@@ -85,6 +85,11 @@ impl Page {
         }
     }
 
+    /// The chapter's last row is in view.
+    fn ends(&self) -> bool {
+        (self.starts.last()).is_some_and(|end| self.top + self.height >= *end)
+    }
+
     /// Moves by rows. `Some`: past this end of the chapter.
     fn scroll(&mut self, by: isize) -> Option<isize> {
         let end = *self.starts.last()?;
@@ -119,6 +124,13 @@ impl Reading {
             chapter: self.at,
             paragraph: u32::try_from(self.first().min(last)).unwrap_or(0),
         }
+    }
+
+    /// How much of the book is read.
+    pub fn percent(&self) -> u8 {
+        let end = self.page.borrow().ends();
+        let paragraphs = self.chapter.paragraphs.len();
+        self.reader.percent(self.place(), paragraphs, end)
     }
 
     fn go(&mut self, to: Place) -> Result<(), String> {

@@ -8,6 +8,8 @@ the desktop app.
 - **`termchat send` and `send-file`** read what waits on the relay before they
   encrypt. A contact who had restored from a backup never saw what these
   commands sent first, though they reported success.
+- **Books** show how much of the book you have read, in percent, beside the
+  chapter.
 
 ## 0.99.0
 
