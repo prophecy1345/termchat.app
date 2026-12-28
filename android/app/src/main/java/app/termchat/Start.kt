@@ -47,6 +47,8 @@ fun Start(m: Model) {
     var restorePassword by remember { mutableStateOf("") }
     val context = LocalContext.current
 
+    // Not the password screen for a moment: nobody has to type anything.
+    var reopening by remember(m.wipes) { mutableStateOf(exists && m.stay && m.resume.exists()) }
     // ADR-083: an account open in "stay connected" reopens after a restart.
     // Any failure drops the blob, and the password is asked as usual.
     LaunchedEffect(m.wipes) {
@@ -56,7 +58,7 @@ fun Start(m: Model) {
             val blob = m.resume.load() ?: throw IOException("resume")
             try { unlockWithResume(m.dir, blob, m, m.stateWrapper) } finally { blob.fill(0) }
         }) { result ->
-            result.onSuccess { m.opened(it) }.onFailure { m.resume.delete() }
+            result.onSuccess { m.opened(it) }.onFailure { m.resume.delete(); reopening = false }
         }
     }
 
@@ -78,6 +80,7 @@ fun Start(m: Model) {
     ) {
         Spacer(Modifier.height(24.dp))
         Text("termchat.app", style = Tc.name)
+        if (reopening) return@Column
         Text(if (exists) "LOCKED" else "NEW IDENTITY", style = Tc.caps)
         if (!exists) {
             Text("No names, phones or emails: just a nickname. Keep the relay below or type your own.", style = Tc.small)

@@ -12,6 +12,8 @@ the desktop app.
   chapter.
 - **Lock after** has **Never** in the terminal and on the desktop, for those who
   lock the computer itself. The default stays 5 minutes.
+- **Android** no longer shows the password screen for a moment when "Stay
+  connected" reopens the app after an update or a restart.
 
 ## 0.99.0
 
