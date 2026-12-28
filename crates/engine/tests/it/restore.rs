@@ -40,7 +40,7 @@ async fn start_relay(dir: &Path) -> String {
 }
 
 /// The phone `a` links the new device `b`.
-async fn link(e: &mut [Box<Engine>], a: usize, b: usize) {
+pub(crate) async fn link(e: &mut [Box<Engine>], a: usize, b: usize) {
     let code = e[b].link_code().unwrap();
     let at_phone = e[a].add_device(&code).unwrap();
     pump(e, |e| e[b].pending_link().is_some()).await;

@@ -209,9 +209,9 @@ impl Main {
     }
 
     fn open_book(&mut self, id: BookId) -> Result<Popup, String> {
+        let mut reader = self.engine.open_book(&id)?;
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
-        let mut reader = self.engine.open_book(&id)?;
         Ok(Popup::Book(Box::new(Reading {
             id,
             title,
@@ -361,6 +361,8 @@ impl Main {
     /// The Books setting was switched off: `erase` or keep them.
     pub fn books_off(&mut self, erase: bool, s: &mut Settings) {
         self.adding = None;
+        // Kept books work without it; our other devices stop writing.
+        let _ = self.engine.set_books_sync(false);
         if erase && let Err(e) = self.engine.erase_books() {
             self.status = e;
             return;

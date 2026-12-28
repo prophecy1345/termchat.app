@@ -484,6 +484,8 @@ pub struct Engine {
     arriving: Weak<carry_files::Gate>,
     /// ADR-102: the list of books, once it was asked for.
     shelf: Option<shelf::Index>,
+    /// ADR-103: the first and the last move in a book not told of yet.
+    book_move: Option<(Instant, Instant)>,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -1453,6 +1455,7 @@ impl Engine {
             spooling: Weak::new(),
             arriving: Weak::new(),
             shelf: None,
+            book_move: None,
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
@@ -3535,6 +3538,16 @@ impl Engine {
                 return self.own_note(*body, observe);
             }
             Body::Note { .. } | Body::NoteEdit { .. } => return self.persist(),
+            // ADR-103: books, only between our own devices.
+            body @ (Body::BookSync { .. }
+            | Body::BookList { .. }
+            | Body::BookPlace { .. }
+            | Body::BookMarks { .. }) => {
+                if self.data.contacts[i].own && self.lists(&sender) {
+                    self.book_in(sender, body);
+                }
+                return self.persist();
+            }
             // ADR-045: introductions, between accepted contacts only.
             Body::IntroAsk { .. }
             | Body::IntroGrant { .. }
@@ -4067,6 +4080,7 @@ impl Engine {
         let before = self.happened.len();
         self.call_tick();
         self.choice_tick();
+        self.book_tick();
         self.finish_ai();
         self.quiet_muted(before);
     }
@@ -5704,7 +5718,7 @@ impl Engine {
         copy.strip_conversations();
         // A damaged list must not cost the identity its backup.
         let (books, note) = match self.books() {
-            Ok(books) => (books.to_vec(), None),
+            Ok(books) => (books.iter().cloned().map(BookInfo::alone).collect(), None),
             Err(e) => (
                 Vec::new(),
                 Some(format!("Your books are not in this backup: {e}")),

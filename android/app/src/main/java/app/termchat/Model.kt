@@ -249,9 +249,9 @@ class Model(private val context: Context) : Listener {
         val a = account ?: return
         closeBook()
         slow({
-            // Asked for anew: the list on screen may hold an older place.
-            val book = a.books().firstOrNull { it.id == id } ?: error("this book is gone")
             val open = a.openBook(id)
+            // Asked for anew, and after opening: that mends a place outside the book.
+            val book = a.books().firstOrNull { it.id == id } ?: error("this book is gone")
             Reading(book, open, open.chapters(), Page(book.chapter, open.chapter(book.chapter), book.paragraph))
         }) { r ->
             // Locked, or gone elsewhere meanwhile.

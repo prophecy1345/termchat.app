@@ -44,7 +44,7 @@ So a shelf of 256 MiB does not go over mobile data without a word, and nothing f
 
 - **Remove from this device:** the file goes, the book stays in the list with **Get** while another device has it.
 - **Remove everywhere:** goes to all devices, with a confirmation that says so. At most 400 marks of removed books are kept.
-- Turning Books off with **Erase books**, a wipe and the duress password erase **this device only** and send nothing.
+- Turning Books off with **Erase books**, a wipe and the duress password erase **this device only** and remove nothing on the others. Turning Books or the switch off tells them only that this device no longer syncs.
 
 ### 6. On the wire
 
@@ -52,9 +52,9 @@ Appended to `Body`, `Understands` level 32, over Olm straight to each of our dev
 
 ```rust
 Body::BookSync  { on: bool, again: bool }  // this device's switch; `again`: send me everything
-Body::BookEntry { id, title, author, size, here: bool, removed: bool, version }
-Body::BookPlace { id, chapter, paragraph, version }
-Body::BookMarks { id, marks: Vec<BookMark> } // in parts that fit the 16 KiB bucket
+Body::BookList  { books: Vec<BookEntry> }  // here with its place, not here, or removed everywhere
+Body::BookPlace { id, place }              // chapter, paragraph, version
+Body::BookMarks { marks: Vec<BookMark> }   // of any books; in parts that fit the 16 KiB bucket
 Body::BookWant  { id, transfer: u32 }
 Body::BookPart  { transfer: u32, index: u16, data }
 Body::BookAck   { transfer: u32, next: u16 }
@@ -62,7 +62,7 @@ Body::BookStop  { transfer: u32 }
 ```
 
 - Every state message can come twice or late: the version decides, so there is no order to keep.
-- A device that was away longer than the relay keeps messages (14 days), was just linked or just turned the switch on sends `again`, and the others send their whole list.
+- A device that was just linked or just turned the switch on sends `again`, and the others send their whole list. It asks once a day as well: so what was lost on the way or while it was away longer than the relay keeps messages (14 days) comes too.
 - The book goes as in ADR-043: parts of 64,000 bytes, a window, acknowledgements, resume after a restart. Both apps must run for it to move. One transfer at a time.
 - By the relay's present limits 3 MiB would take some seconds and 80 MiB a few minutes. To be measured before the release.
 
@@ -98,7 +98,7 @@ Our own device is not trusted blindly: it may be stolen or broken.
 - Three engines: a place and bookmarks changed apart, crossed, twice, out of order, with a clock a year ahead: all end the same.
 - A device linked later; the switch turned on later; 14 days away; an older version on one device.
 - `Book…` from a contact, from a removed device, a part nobody asked for, a wrong size, a hostile picture.
-- Each limit at the limit and one past it. A failed save changes nothing. **Erase books** and a wipe send nothing.
+- Each limit at the limit and one past it. A failed save changes nothing. **Erase books** and a wipe remove nothing on the others.
 - The same backup restored twice. Fuzzing of the new bodies and of a received book.
 - By hand: phone, terminal, phone, as in the owner's story.
 

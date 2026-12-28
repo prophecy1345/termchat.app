@@ -6,6 +6,7 @@ mod common;
 
 mod admins;
 mod backups;
+mod books;
 mod devices;
 mod files;
 mod group_channels;

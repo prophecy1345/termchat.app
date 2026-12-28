@@ -1,0 +1,638 @@
+//! ADR-103: the list of books, places and bookmarks on our own devices.
+//! Every message says what is so now, with a version: it may come twice or
+//! late, and all devices end with the same.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use termchat_core::proto::{
+    BOOKS_LEVEL, BookEntry, BookMark, BookPlace, BookState, BookVersion, Ed25519Key,
+    MAX_BOOKS_SENT, MAX_DEVICES, MAX_MARKS_SENT,
+};
+
+use super::*;
+
+const MAX_ELSEWHERE: usize = MAX_BOOKS * (MAX_DEVICES - 1);
+/// Set apart on every device, all are kept.
+const MAX_MARKS: usize = MAX_BOOKMARKS * MAX_DEVICES;
+/// In all books: a broken device must not grow the list without end.
+const MAX_ALL_MARKS: usize = MAX_BOOKS * MAX_BOOKMARKS;
+const MAX_UNMARKED: usize = 400;
+const MAX_GONE: usize = 400;
+/// How often a device asks the others for all they have: what was lost on
+/// the way, or while it was away, comes then.
+const ASK_AGAIN: u64 = 86_400;
+/// A place goes out this long after the last move, and while reading at
+/// least this often.
+const STILL: Duration = Duration::from_secs(10);
+const READING: Duration = Duration::from_secs(30);
+/// Bytes of entries in one message, below the 16 KiB bucket.
+const PACKED: usize = 12 << 10;
+
+/// Another device of ours, as far as books go.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Peer {
+    key: Ed25519Key,
+    /// It syncs its books, too.
+    on: bool,
+    /// When it was last asked for all it has.
+    asked: u64,
+}
+
+fn millis() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A version later than `seen`, whatever the clocks say.
+fn later(seen: BookVersion, device: Ed25519Key) -> BookVersion {
+    BookVersion {
+        at: millis().max(seen.at.saturating_add(1)),
+        device,
+    }
+}
+
+fn wire(place: Place, version: BookVersion) -> BookPlace {
+    BookPlace {
+        chapter: place.chapter,
+        paragraph: place.paragraph,
+        version,
+    }
+}
+
+fn local(place: &BookPlace) -> Place {
+    Place {
+        chapter: place.chapter,
+        paragraph: place.paragraph,
+    }
+}
+
+/// Text of another device, as if it came from a book.
+fn short(text: &str) -> String {
+    clean(text).chars().take(MAX_TITLE).collect()
+}
+
+/// Drops the oldest past `max`.
+fn trim<T, K: Ord>(all: &mut Vec<T>, max: usize, age: impl Fn(&T) -> K) {
+    while all.len() > max {
+        let Some(n) = (0..all.len()).min_by_key(|n| age(&all[*n])) else {
+            return;
+        };
+        all.remove(n);
+    }
+}
+
+/// `items` in lists of at most `max`, each within a message.
+fn packed<T>(items: Vec<T>, max: usize, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+    let mut out: Vec<Vec<T>> = Vec::new();
+    let mut room = 0;
+    for item in items {
+        let bytes = size(&item);
+        match out.last_mut() {
+            Some(last) if bytes <= room && last.len() < max => {
+                room -= bytes;
+                last.push(item);
+            }
+            _ => {
+                room = PACKED.saturating_sub(bytes);
+                out.push(vec![item]);
+            }
+        }
+    }
+    out
+}
+
+fn lists(books: Vec<BookEntry>) -> impl Iterator<Item = Body> {
+    let size = |b: &BookEntry| match &b.state {
+        BookState::Here { title, author, .. } => title.len() + author.len() + 100,
+        _ => 40,
+    };
+    let lists = packed(books, MAX_BOOKS_SENT, size);
+    lists.into_iter().map(|books| Body::BookList { books })
+}
+
+impl BookInfo {
+    pub(super) fn place_it(&mut self, place: Place, device: Ed25519Key) {
+        (self.place, self.version) = (place, later(self.version, device));
+    }
+
+    /// The later place wins; before versions, the further one.
+    fn take_place(&mut self, place: Place, version: BookVersion) -> bool {
+        let newer = (version, place) > (self.version, self.place);
+        if newer {
+            (self.place, self.version) = (place, version);
+        }
+        newer
+    }
+
+    /// The last version of the bookmark at `place`, there or taken away.
+    pub(super) fn mark_seen(&self, place: Place) -> Option<BookVersion> {
+        let live = self.bookmarks.iter().find(|m| m.place == place);
+        let gone = self.unmarked.iter().find(|(p, _)| *p == place);
+        live.map(|m| m.version).max(gone.map(|(_, v)| *v))
+    }
+
+    /// Our own change of a bookmark; `None`: it goes.
+    pub(super) fn mark(
+        &mut self,
+        place: Place,
+        words: Option<String>,
+        device: Ed25519Key,
+    ) -> BookMark {
+        let version = later(self.mark_seen(place).unwrap_or_default(), device);
+        self.take_mark(place, words.clone(), version);
+        BookMark {
+            id: self.id,
+            place: wire(place, version),
+            words,
+        }
+    }
+
+    fn take_mark(&mut self, place: Place, words: Option<String>, version: BookVersion) -> bool {
+        if self.mark_seen(place).is_some_and(|seen| seen >= version) {
+            return false;
+        }
+        let at = self.bookmarks.binary_search_by_key(&place, |m| m.place);
+        if words.is_some() && at.is_err() && self.bookmarks.len() >= MAX_MARKS {
+            return false;
+        }
+        self.unmarked.retain(|(p, _)| *p != place);
+        match (at, words) {
+            (Ok(n), Some(words)) => {
+                self.bookmarks[n] = Bookmark {
+                    place,
+                    words,
+                    version,
+                }
+            }
+            (Err(n), Some(words)) => self.bookmarks.insert(
+                n,
+                Bookmark {
+                    place,
+                    words,
+                    version,
+                },
+            ),
+            (at, None) => {
+                if let Ok(n) = at {
+                    self.bookmarks.remove(n);
+                }
+                self.unmarked.push((place, version));
+                trim(&mut self.unmarked, MAX_UNMARKED, |(_, v)| *v);
+            }
+        }
+        true
+    }
+
+    fn entry(&self) -> BookEntry {
+        BookEntry {
+            id: self.id,
+            at: millis(),
+            state: BookState::Here {
+                title: short(&self.title),
+                author: short(&self.author),
+                size: u64::from(self.records) * PART as u64,
+                place: wire(self.place, self.version),
+            },
+        }
+    }
+
+    /// Device `key` has the book, or has it no more. `false`: old news.
+    fn held(&mut self, key: Ed25519Key, at: u64, here: bool) -> bool {
+        if (self.on.iter()).any(|(k, seen, _)| *k == key && *seen > at) {
+            return false;
+        }
+        self.on.retain(|(k, ..)| *k != key);
+        self.on.push((key, at, here));
+        trim(&mut self.on, MAX_DEVICES, |(_, at, _)| *at);
+        true
+    }
+
+    fn is_elsewhere(&self) -> bool {
+        self.on.iter().any(|(.., here)| *here)
+    }
+}
+
+impl Index {
+    fn known(&mut self, id: &BookId) -> Option<&mut BookInfo> {
+        let mut all = self.books.iter_mut().chain(&mut self.elsewhere);
+        all.find(|b| b.id == *id)
+    }
+
+    fn is_gone(&self, id: &BookId) -> bool {
+        self.gone.iter().any(|(gone, _)| gone == id)
+    }
+
+    /// Off every device, for good. `true`: its file here goes, too.
+    fn remove_everywhere(&mut self, id: BookId, at: u64) -> bool {
+        let had = self.books.iter().any(|b| b.id == id);
+        self.books.retain(|b| b.id != id);
+        self.elsewhere.retain(|b| b.id != id);
+        self.gone.retain(|(gone, _)| *gone != id);
+        self.gone.push((id, at));
+        trim(&mut self.gone, MAX_GONE, |(_, at)| *at);
+        had
+    }
+
+    /// The file goes from here; the book stays listed while another has it.
+    pub(super) fn remove_here(&mut self, id: &BookId) {
+        let Some(n) = self.books.iter().position(|b| b.id == *id) else {
+            return;
+        };
+        let book = self.books.remove(n);
+        if self.sync && book.is_elsewhere() && self.elsewhere.len() < MAX_ELSEWHERE {
+            self.elsewhere.push(book);
+        }
+    }
+
+    /// Device `from` said this. The files to erase are added to `erase`.
+    fn take_entry(&mut self, from: Ed25519Key, e: BookEntry, erase: &mut Vec<BookId>) -> bool {
+        if self.is_gone(&e.id) {
+            return false;
+        }
+        match e.state {
+            BookState::Gone => {
+                if self.remove_everywhere(e.id, e.at) {
+                    erase.push(e.id);
+                }
+                true
+            }
+            BookState::NotHere => {
+                let news = (self.known(&e.id)).is_some_and(|b| b.held(from, e.at, false));
+                self.elsewhere.retain(BookInfo::is_elsewhere);
+                news
+            }
+            BookState::Here {
+                title,
+                author,
+                size,
+                place,
+            } => {
+                if self.known(&e.id).is_none() {
+                    if self.elsewhere.len() >= MAX_ELSEWHERE {
+                        return false;
+                    }
+                    let records = u32::try_from(size.div_ceil(PART as u64)).unwrap_or(u32::MAX);
+                    let (title, author) = (short(&title), short(&author));
+                    let info = BookInfo::new(e.id, title, author, records, Piece(0, 0));
+                    self.elsewhere.push(info);
+                }
+                self.known(&e.id).is_some_and(|b| {
+                    let moved = b.take_place(local(&place), place.version);
+                    b.held(from, e.at, true) || moved
+                })
+            }
+        }
+    }
+
+    fn take_marks(&mut self, marks: Vec<BookMark>) -> bool {
+        let all = self.books.iter().chain(&self.elsewhere);
+        let mut room = MAX_ALL_MARKS.saturating_sub(all.map(|b| b.bookmarks.len()).sum());
+        let mut news = false;
+        for m in marks {
+            let words = m.words.as_deref().map(short);
+            if words.is_some() && room == 0 {
+                continue;
+            }
+            let taken = self
+                .known(&m.id)
+                .is_some_and(|b| b.take_mark(local(&m.place), words, m.place.version));
+            room -= usize::from(taken && m.words.is_some());
+            news |= taken;
+        }
+        news
+    }
+
+    /// Nothing of what other devices said stays.
+    fn leave(&mut self) {
+        self.sync = false;
+        self.peers.clear();
+        self.elsewhere.clear();
+        for b in &mut self.books {
+            b.on.clear();
+        }
+    }
+
+    /// Device `key` syncs no more, or is not ours.
+    fn drop_device(&mut self, key: &Ed25519Key) {
+        self.peers.retain(|p| p.key != *key);
+        for b in self.books.iter_mut().chain(&mut self.elsewhere) {
+            b.on.retain(|(k, ..)| k != key);
+        }
+        self.elsewhere.retain(BookInfo::is_elsewhere);
+    }
+}
+
+impl Engine {
+    /// Whether books sync with our other devices.
+    pub fn books_sync(&mut self) -> Result<bool, String> {
+        Ok(self.shelf()?.sync)
+    }
+
+    pub fn set_books_sync(&mut self, on: bool) -> Result<(), String> {
+        if on && !self.books_on {
+            return Err("Books is off".into());
+        }
+        if self.shelf()?.sync == on {
+            return Ok(());
+        }
+        if on {
+            self.change_shelf(|index| {
+                index.sync = true;
+                Ok(())
+            })?;
+            self.book_tick();
+            return Ok(());
+        }
+        let peers = self.book_peers();
+        self.change_shelf(|index| {
+            index.leave();
+            Ok(())
+        })?;
+        for key in peers {
+            self.book_send(
+                key,
+                Body::BookSync {
+                    on: false,
+                    again: false,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Books on our other devices only.
+    pub fn books_elsewhere(&self) -> &[BookInfo] {
+        self.shelf.as_ref().map_or(&[], |index| &index.elsewhere)
+    }
+
+    /// Off all our devices that sync, this one included.
+    pub fn remove_book_everywhere(&mut self, id: &BookId) -> Result<(), String> {
+        let at = millis();
+        let had = self.change_shelf(|index| {
+            index.known(id).ok_or(NO_BOOK)?;
+            Ok(index.remove_everywhere(*id, at))
+        })?;
+        self.share_books(vec![BookEntry {
+            id: *id,
+            at,
+            state: BookState::Gone,
+        }]);
+        match had {
+            true => self.erase_book_file(id),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn book_added(&mut self, id: &BookId) {
+        let books = self.books_here().iter().filter(|b| b.id == *id);
+        let entries = books.map(BookInfo::entry).collect();
+        self.share_books(entries);
+    }
+
+    pub(super) fn book_not_here(&mut self, id: &BookId) {
+        self.share_books(vec![BookEntry {
+            id: *id,
+            at: millis(),
+            state: BookState::NotHere,
+        }]);
+    }
+
+    pub(super) fn book_marked(&mut self, mark: BookMark) {
+        self.share(&Body::BookMarks { marks: vec![mark] });
+    }
+
+    /// A place changed: it goes out soon, not with every page.
+    pub(super) fn book_moved(&mut self) {
+        let now = Instant::now();
+        let first = self.book_move.map_or(now, |(first, _)| first);
+        self.book_move = Some((first, now));
+    }
+
+    /// Sends the places changed here now: the book closes, or the app locks.
+    pub fn share_places(&mut self) {
+        self.book_move = None;
+        let owed = |b: &BookInfo| b.owed;
+        if !self.books_here().iter().any(owed) {
+            return;
+        }
+        let places = self.change_shelf(|index| {
+            let owed = index.books.iter_mut().filter(|b| b.owed);
+            Ok(owed
+                .map(|b| {
+                    b.owed = false;
+                    (b.id, wire(b.place, b.version))
+                })
+                .collect::<Vec<_>>())
+        });
+        match places {
+            Ok(places) => {
+                for (id, place) in places {
+                    self.share(&Body::BookPlace { id, place });
+                }
+            }
+            Err(e) => self.note(e),
+        }
+    }
+
+    /// Our other devices that take books.
+    fn book_devices(&self) -> Vec<Ed25519Key> {
+        let takes = |c: &&Contact| c.own && !c.left && c.understands >= BOOKS_LEVEL;
+        let keys = self.data.contacts.iter().filter(takes).map(|c| c.key);
+        keys.filter(|k| self.lists(k) && self.has_session(k))
+            .collect()
+    }
+
+    /// Those of them that sync.
+    fn book_peers(&self) -> Vec<Ed25519Key> {
+        let Some(index) = self.shelf.as_ref().filter(|index| index.sync) else {
+            return Vec::new();
+        };
+        let on = |k: &Ed25519Key| index.peers.iter().any(|p| p.on && p.key == *k);
+        self.book_devices().into_iter().filter(on).collect()
+    }
+
+    fn book_send(&mut self, key: Ed25519Key, body: Body) {
+        if let Err(e) = self.transmit(&key, body.clone()) {
+            self.note(e);
+            // As a note: that device's outbox tries again.
+            if let Some(i) = self.index(&key) {
+                self.data.contacts[i].outbox.push(body);
+            }
+        }
+    }
+
+    fn share(&mut self, body: &Body) {
+        for key in self.book_peers() {
+            self.book_send(key, body.clone());
+        }
+    }
+
+    fn share_books(&mut self, books: Vec<BookEntry>) {
+        for body in lists(books) {
+            self.share(&body);
+        }
+    }
+
+    /// All there is here, for one device.
+    fn share_all(&mut self, key: Ed25519Key) {
+        let Some(index) = &self.shelf else { return };
+        let gone = index.gone.iter().map(|(id, at)| BookEntry {
+            id: *id,
+            at: *at,
+            state: BookState::Gone,
+        });
+        let entries = index.books.iter().map(BookInfo::entry).chain(gone);
+        let marks = index.books.iter().flat_map(|b| {
+            let live = (b.bookmarks.iter()).map(|m| (m.place, m.version, Some(m.words.clone())));
+            let gone = b.unmarked.iter().map(|(p, v)| (*p, *v, None));
+            live.chain(gone).map(|(place, version, words)| BookMark {
+                id: b.id,
+                place: wire(place, version),
+                words,
+            })
+        });
+        let size = |m: &BookMark| m.words.as_ref().map_or(0, String::len) + 80;
+        let marks = packed(marks.collect(), MAX_MARKS_SENT, size);
+        // The books first: a mark of a book not heard of is dropped.
+        let bodies: Vec<_> = lists(entries.collect())
+            .chain(marks.into_iter().map(|marks| Body::BookMarks { marks }))
+            .collect();
+        for body in bodies {
+            self.book_send(key, body);
+        }
+    }
+
+    /// From a device of ours, which the caller has checked.
+    pub(in crate::engine) fn book_in(&mut self, from: Ed25519Key, body: Body) {
+        if !self.books_on || !self.shelf().is_ok_and(|index| index.sync) {
+            return;
+        }
+        let mut erase = Vec::new();
+        let mut reply = (false, false);
+        let done = self.merge_shelf(|index| match body {
+            Body::BookSync { on: false, .. } => {
+                index.drop_device(&from);
+                true
+            }
+            Body::BookSync { on: true, again } => {
+                let peer = index.peers.iter_mut().find(|p| p.key == from);
+                let knew = peer.as_ref().is_some_and(|p| p.on);
+                match peer {
+                    Some(p) => p.on = true,
+                    None => index.peers.push(Peer {
+                        key: from,
+                        on: true,
+                        asked: 0,
+                    }),
+                }
+                reply = (again, again || !knew);
+                !knew
+            }
+            Body::BookList { books } => {
+                let mut news = false;
+                for e in books {
+                    news |= index.take_entry(from, e, &mut erase);
+                }
+                news
+            }
+            Body::BookPlace { id, place } => (index.known(&id)).is_some_and(|b| {
+                let newer = b.take_place(local(&place), place.version);
+                // Ours is not the last word any more.
+                b.owed &= !newer;
+                newer
+            }),
+            Body::BookMarks { marks } => index.take_marks(marks),
+            _ => false,
+        });
+        if let Err(e) = done {
+            return self.note(e);
+        }
+        for id in erase {
+            if let Err(e) = self.erase_book_file(&id) {
+                self.note(e);
+            }
+        }
+        let (answer, all) = reply;
+        if answer {
+            self.book_send(
+                from,
+                Body::BookSync {
+                    on: true,
+                    again: false,
+                },
+            );
+        }
+        if all {
+            self.share_all(from);
+        }
+    }
+
+    /// As `change_shelf`, saved only if `merge` says there is news.
+    fn merge_shelf(&mut self, merge: impl FnOnce(&mut Index) -> bool) -> Result<(), String> {
+        let mut index = self.shelf()?.clone();
+        if merge(&mut index) {
+            save_index(&data::books_dir(&self.path), &self.key, &index)?;
+            self.shelf = Some(index);
+        }
+        Ok(())
+    }
+
+    /// Asks devices that were not asked for a day, and sends places.
+    pub(in crate::engine) fn book_tick(&mut self) {
+        if !self.books_on || self.gone || !self.data.contacts.iter().any(|c| c.own) {
+            return;
+        }
+        if !self.shelf().is_ok_and(|index| index.sync) {
+            return;
+        }
+        let now = now();
+        let ours = self.book_devices();
+        let left: Vec<_> = (self.shelf.iter().flat_map(|index| &index.peers))
+            .map(|p| p.key)
+            .filter(|k| !self.lists(k))
+            .collect();
+        let peers = self.shelf.as_ref().map_or(&[][..], |index| &index.peers);
+        let fresh = |k: &Ed25519Key| {
+            (peers.iter()).any(|p| p.key == *k && now.abs_diff(p.asked) < ASK_AGAIN)
+        };
+        let ask: Vec<_> = ours.into_iter().filter(|k| !fresh(k)).collect();
+        if !ask.is_empty() || !left.is_empty() {
+            let saved = self.merge_shelf(|index| {
+                left.iter().for_each(|k| index.drop_device(k));
+                for key in &ask {
+                    match index.peers.iter_mut().find(|p| p.key == *key) {
+                        Some(p) => p.asked = now,
+                        None => index.peers.push(Peer {
+                            key: *key,
+                            on: false,
+                            asked: now,
+                        }),
+                    }
+                }
+                true
+            });
+            // Unsaved, it would be asked again on every tick.
+            if saved.is_ok() {
+                for key in ask {
+                    self.book_send(
+                        key,
+                        Body::BookSync {
+                            on: true,
+                            again: true,
+                        },
+                    );
+                }
+            }
+        }
+        let due = self
+            .book_move
+            .is_none_or(|(first, last)| last.elapsed() >= STILL || first.elapsed() >= READING);
+        if due {
+            self.share_places();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "book_sync_tests.rs"]
+mod tests;

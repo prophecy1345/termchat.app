@@ -8,12 +8,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
+use termchat_core::proto::{BookId as Id, BookVersion};
 use termchat_core::store::{BACKUP_HEAD, backup_main};
 use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 
 use super::*;
 use crate::books::{Book, CANNOT, Chapter, MAX_TITLE, TOO_LARGE};
 use crate::picture::AiImage;
+
+#[path = "book_sync.rs"]
+mod sync;
 
 /// What one record holds; the last is filled up, so a file tells its size
 /// only to this much.
@@ -26,8 +30,9 @@ const MAX_BOOKMARKS: usize = 200;
 const MAX_PICTURE_BYTES: u64 = 64 << 20;
 const INDEX_AAD: &[u8] = b"book index";
 const DAMAGED: &str = "this book's copy is damaged";
+const NO_BOOK: &str = "this book is not here any more";
 
-pub type BookId = [u8; 16];
+pub type BookId = Id;
 
 /// Where in a book: a chapter and a paragraph in it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +46,9 @@ pub struct Bookmark {
     pub place: Place,
     /// The first words there.
     pub words: String,
+    /// ADR-103. Books of 0.99.0 have none.
+    #[serde(default)]
+    version: BookVersion,
 }
 
 /// A piece of a book's file: where it starts and how long it is.
@@ -54,8 +62,46 @@ pub struct BookInfo {
     pub author: String,
     pub place: Place,
     pub bookmarks: Vec<Bookmark>,
+    /// Zero for a book only on another device: about its size there.
     records: u32,
     contents: Piece,
+    /// ADR-103: which change of `place` this is.
+    #[serde(default)]
+    version: BookVersion,
+    /// `place` changed here, and our other devices were not told yet.
+    #[serde(default)]
+    owed: bool,
+    /// Bookmarks taken away, or another device would bring them back.
+    #[serde(default)]
+    unmarked: Vec<(Place, BookVersion)>,
+    /// Our other devices: when each last said whether it has the book.
+    #[serde(default)]
+    on: Vec<(Ed25519Key, u64, bool)>,
+}
+
+impl BookInfo {
+    fn new(id: BookId, title: String, author: String, records: u32, contents: Piece) -> Self {
+        Self {
+            id,
+            title,
+            author,
+            place: Place::default(),
+            bookmarks: Vec::new(),
+            records,
+            contents,
+            version: BookVersion::default(),
+            owed: false,
+            unmarked: Vec::new(),
+            on: Vec::new(),
+        }
+    }
+
+    /// For a backup: other devices are linked anew after a restore.
+    pub(super) fn alone(mut self) -> Self {
+        self.on.clear();
+        self.owed = false;
+        self
+    }
 }
 
 pub const BOOK_SIZES: std::ops::RangeInclusive<u8> = 12..=32;
@@ -106,6 +152,17 @@ pub(super) struct Index {
     /// 0: not chosen.
     #[serde(default)]
     size: u8,
+    /// ADR-103: books sync with our other devices, those that do so too.
+    #[serde(default)]
+    sync: bool,
+    #[serde(default)]
+    peers: Vec<sync::Peer>,
+    /// Books that are only on other devices; there is no file here.
+    #[serde(default)]
+    elsewhere: Vec<BookInfo>,
+    /// Removed from every device, and when, in milliseconds.
+    #[serde(default)]
+    gone: Vec<(BookId, u64)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -193,19 +250,13 @@ impl BookWriter {
             self.seal()?;
         }
         self.file.sync_all().map_err(cannot_keep)?;
+        let title = match book.title.is_empty() {
+            true => "Untitled".into(),
+            false => book.title.clone(),
+        };
+        let author = book.author.clone();
         Ok(WrittenBook {
-            info: BookInfo {
-                id: self.id,
-                title: match book.title.is_empty() {
-                    true => "Untitled".into(),
-                    false => book.title.clone(),
-                },
-                author: book.author.clone(),
-                place: Place::default(),
-                bookmarks: Vec::new(),
-                records: self.records,
-                contents,
-            },
+            info: BookInfo::new(self.id, title, author, self.records, contents),
             made: self.made,
         })
     }
@@ -509,6 +560,7 @@ impl Engine {
             Ok(())
         })?;
         book.made.0 = None;
+        self.book_added(&id);
         Ok(id)
     }
 
@@ -525,15 +577,25 @@ impl Engine {
         };
         let json = reader.get(contents)?;
         reader.contents = serde_json::from_slice(&json).map_err(|_| DAMAGED)?;
+        // ADR-103: a place from another device may be past the end.
+        let book = find(self.shelf()?, id)?;
+        if book.place.chapter as usize >= reader.contents.chapters.len() {
+            book.place = Place::default();
+        }
         Ok(reader)
     }
 
     pub fn remove_book(&mut self, id: &BookId) -> Result<(), String> {
         self.change_shelf(|index| {
             find(index, id)?;
-            index.books.retain(|b| b.id != *id);
+            index.remove_here(id);
             Ok(())
         })?;
+        self.book_not_here(id);
+        self.erase_book_file(id)
+    }
+
+    fn erase_book_file(&self, id: &BookId) -> Result<(), String> {
         data::shred(&data::books_dir(&self.path).join(file_name(id)))
             .map_err(|e| format!("the book is off the list, but its file stays: {e}"))
     }
@@ -551,7 +613,10 @@ impl Engine {
         Ok(())
     }
 
+    /// From this device only: our others keep theirs.
     pub fn erase_books(&mut self) -> Result<(), String> {
+        // A damaged list must not stand in the way.
+        let _ = self.set_books_sync(false);
         self.shelf = None;
         data::erase_books(&self.path).map_err(|e| format!("cannot erase the books: {e}"))
     }
@@ -560,10 +625,18 @@ impl Engine {
         if find(self.shelf()?, id)?.place == place {
             return Ok(());
         }
-        self.change_shelf(|index| {
-            find(index, id)?.place = place;
-            Ok(())
-        })
+        let me = self.me();
+        let sync = self.change_shelf(|index| {
+            let sync = index.sync;
+            let book = find(index, id)?;
+            book.place_it(place, me);
+            book.owed = sync;
+            Ok(sync)
+        })?;
+        if sync {
+            self.book_moved();
+        }
+        Ok(())
     }
 
     /// Adds a bookmark, or takes the one there away. `true`: added.
@@ -573,23 +646,19 @@ impl Engine {
         place: Place,
         words: &str,
     ) -> Result<bool, String> {
-        self.change_shelf(|index| {
-            let marks = &mut find(index, id)?.bookmarks;
-            match marks.binary_search_by_key(&place, |m| m.place) {
-                Ok(n) => {
-                    marks.remove(n);
-                    Ok(false)
-                }
-                Err(_) if marks.len() >= MAX_BOOKMARKS => {
-                    Err(format!("at most {MAX_BOOKMARKS} bookmarks in a book"))
-                }
-                Err(n) => {
-                    let words = clean(words).chars().take(MAX_TITLE).collect();
-                    marks.insert(n, Bookmark { place, words });
-                    Ok(true)
-                }
+        let me = self.me();
+        let mark = self.change_shelf(|index| {
+            let book = find(index, id)?;
+            let there = book.bookmarks.iter().any(|m| m.place == place);
+            if !there && book.bookmarks.len() >= MAX_BOOKMARKS {
+                return Err(format!("at most {MAX_BOOKMARKS} bookmarks in a book"));
             }
-        })
+            let words = (!there).then(|| clean(words).chars().take(MAX_TITLE).collect());
+            Ok(book.mark(place, words, me))
+        })?;
+        let added = mark.words.is_some();
+        self.book_marked(mark);
+        Ok(added)
     }
 }
 
@@ -779,8 +848,7 @@ fn cannot_save(e: impl std::fmt::Display) -> String {
 
 fn find<'a>(index: &'a mut Index, id: &BookId) -> Result<&'a mut BookInfo, String> {
     let mut all = index.books.iter_mut();
-    all.find(|b| b.id == *id)
-        .ok_or_else(|| "this book is not here any more".into())
+    all.find(|b| b.id == *id).ok_or_else(|| NO_BOOK.into())
 }
 
 fn room(index: &Index, records: u32) -> Result<(), String> {

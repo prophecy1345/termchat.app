@@ -432,6 +432,26 @@ carried file.
 `NoVoice { on: bool }` (ADR-100, `Understands` level 30), one to one, from the
 primary device: whether the sender does not want voice messages.
 
+For books on our own devices (ADR-103, `Understands` level 32), straight to
+each device on our list, never to a contact, in a group, a `Copy` or a `Note`:
+
+```
+BookVersion { at: u64, device: [u8; 32] }      // compared in this order; at: milliseconds
+BookPlace { chapter: u32, paragraph: u32, version: BookVersion }
+BookEntry { id: [u8; 16], at: u64, state: Here { title, author, size: u64, place: BookPlace }
+                                        | NotHere | Gone }
+BookMark { id: [u8; 16], place: BookPlace, words: Option<String> }   // None: taken away
+
+Body += BookSync { on: bool, again: bool }     // again: send me all you have
+      | BookList { books: Vec<BookEntry> }     // at most 64
+      | BookPlace { id: [u8; 16], place: BookPlace }
+      | BookMarks { marks: Vec<BookMark> }     // at most 128
+```
+
+A title, an author and the words of a mark are at most 800 bytes. The larger
+version wins, so each may come twice or late. A new version is the larger of the
+clock and the last one seen plus one. A device that does not sync drops all four.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256

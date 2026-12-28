@@ -1501,11 +1501,81 @@ pub enum Body {
         text: String,
         version: u64,
     },
+    /// ADR-103: whether this device of ours syncs its books; `again`: it asks
+    /// for all there is.
+    BookSync {
+        on: bool,
+        again: bool,
+    },
+    /// ADR-103: books of the sending device, each with the place in it.
+    BookList {
+        #[serde(deserialize_with = "books_bounded")]
+        books: Vec<BookEntry>,
+    },
+    BookPlace {
+        id: BookId,
+        place: BookPlace,
+    },
+    /// ADR-103: bookmarks set and taken away, of any books.
+    BookMarks {
+        #[serde(deserialize_with = "book_marks_bounded")]
+        marks: Vec<BookMark>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
     #[serde(skip)]
     Unknown,
+}
+
+/// ADR-103: which change of a book's place or mark is the later one. The
+/// clock in milliseconds, or one more than the last seen; then the device.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct BookVersion {
+    pub at: u64,
+    pub device: Ed25519Key,
+}
+
+pub type BookId = [u8; 16];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookPlace {
+    pub chapter: u32,
+    pub paragraph: u32,
+    pub version: BookVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookEntry {
+    pub id: BookId,
+    /// When the sending device wrote this, in milliseconds.
+    pub at: u64,
+    pub state: BookState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookState {
+    /// On the sending device, `size` bytes.
+    Here {
+        title: String,
+        author: String,
+        size: u64,
+        place: BookPlace,
+    },
+    /// Not on it any more.
+    NotHere,
+    /// Removed from every device.
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookMark {
+    pub id: BookId,
+    pub place: BookPlace,
+    /// The first words there; `None`: the bookmark is gone.
+    pub words: Option<String>,
 }
 
 /// ADR-098: why a call is over.
@@ -1545,7 +1615,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 77;
+const KNOWN_KINDS: u32 = 81;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1583,6 +1653,13 @@ pub const CALLS_LEVEL: u16 = 29;
 pub const NO_VOICE_LEVEL: u16 = 30;
 /// ADR-046, amendment 5: the level from which our own device takes `NoteEdit`.
 pub const NOTE_EDIT_LEVEL: u16 = 31;
+/// ADR-103: the level from which our own device takes `BookSync` and the rest.
+pub const BOOKS_LEVEL: u16 = 32;
+/// ADR-103: a book's title, author or the words of a bookmark, in bytes.
+pub const MAX_BOOK_TEXT: usize = 800;
+/// ADR-103: in one message; the sender packs by size, too.
+pub const MAX_BOOKS_SENT: usize = 64;
+pub const MAX_MARKS_SENT: usize = 128;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1746,8 +1823,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 26 = the LoRa radio (ADR-095), 27 = messages carried by hand (ADR-097),
 /// 28 = documents with them (ADR-097, amendment 2), 29 = voice calls
 /// (ADR-098), 30 = who does not take voice messages (ADR-100), 31 = edits of
-/// notes in order (ADR-046, amendment 5).
-pub const UNDERSTANDS: u16 = NOTE_EDIT_LEVEL;
+/// notes in order (ADR-046, amendment 5), 32 = books on our own devices
+/// (ADR-103).
+pub const UNDERSTANDS: u16 = BOOKS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2429,6 +2507,11 @@ fn direct_only(body: &Body) -> bool {
             // ADR-100: a word to one contact.
             | Body::NoVoice { .. }
             | Body::NoteEdit { .. }
+            // ADR-103: our own devices only.
+            | Body::BookSync { .. }
+            | Body::BookList { .. }
+            | Body::BookPlace { .. }
+            | Body::BookMarks { .. }
     )
 }
 
@@ -2483,6 +2566,14 @@ fn speakers_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ed2551
 /// ADR-078: as `channels_bounded`, for the admin chain in a join result.
 fn admin_chain_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AdminList>, D::Error> {
     bounded::<D, AdminList, MAX_ADMIN_CHAIN>(d)
+}
+
+fn books_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BookEntry>, D::Error> {
+    bounded::<D, BookEntry, MAX_BOOKS_SENT>(d)
+}
+
+fn book_marks_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BookMark>, D::Error> {
+    bounded::<D, BookMark, MAX_MARKS_SENT>(d)
 }
 
 /// ADR-084: at most one proof per group member.
@@ -2779,6 +2870,23 @@ fn check_body(body: &Body) -> Result<(), Error> {
         },
         // Only in a note.
         Body::NoteEdit { .. } => Err(Error::Malformed),
+        Body::BookList { books } => {
+            let long = |b: &BookEntry| {
+                matches!(&b.state, BookState::Here { title, author, .. }
+                    if title.len().max(author.len()) > MAX_BOOK_TEXT)
+            };
+            match books.len() > MAX_BOOKS_SENT || books.iter().any(long) {
+                true => Err(Error::TooLarge),
+                false => Ok(()),
+            }
+        }
+        Body::BookMarks { marks } => {
+            let words = |m: &BookMark| m.words.as_ref().map_or(0, String::len);
+            match marks.len() > MAX_MARKS_SENT || marks.iter().any(|m| words(m) > MAX_BOOK_TEXT) {
+                true => Err(Error::TooLarge),
+                false => Ok(()),
+            }
+        }
         Body::IntroAsk { nickname, .. } => check_nickname(nickname),
         Body::IntroGrant { invite, .. } => invite.check(),
         Body::IntroOffer {
@@ -3269,7 +3377,128 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(edit)).unwrap();
         assert_eq!(raw[head.len()], 76);
+        for (kind, body) in (77..).zip(book_bodies()) {
+            let raw = postcard::to_allocvec(&with(body)).unwrap();
+            assert_eq!(u32::from(raw[head.len()]), kind);
+        }
+        let raw = postcard::to_allocvec(&with(Body::BookMarks { marks: Vec::new() })).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+    }
+
+    fn entry(title: &str) -> BookEntry {
+        BookEntry {
+            id: [4; 16],
+            at: 9,
+            state: BookState::Here {
+                title: title.into(),
+                author: "Someone".into(),
+                size: 1 << 20,
+                place: BookPlace::default(),
+            },
+        }
+    }
+
+    fn mark(words: Option<String>) -> BookMark {
+        BookMark {
+            id: [4; 16],
+            place: BookPlace::default(),
+            words,
+        }
+    }
+
+    /// ADR-103: one of each kind, in their order on the wire.
+    fn book_bodies() -> [Body; 4] {
+        let on = Body::BookSync {
+            on: true,
+            again: false,
+        };
+        let books = vec![entry(&"t".repeat(MAX_BOOK_TEXT))];
+        let place = Body::BookPlace {
+            id: [4; 16],
+            place: BookPlace {
+                chapter: u32::MAX,
+                paragraph: 7,
+                version: BookVersion {
+                    at: u64::MAX,
+                    device: [3; 32],
+                },
+            },
+        };
+        let marks = vec![mark(Some("w".repeat(MAX_BOOK_TEXT))), mark(None)];
+        [
+            on,
+            Body::BookList { books },
+            place,
+            Body::BookMarks { marks },
+        ]
+    }
+
+    #[test]
+    fn book_bodies_go_one_to_one_within_their_limits() {
+        for body in book_bodies() {
+            let inner = with(body.clone());
+            let back = Inner::from_padded(&inner.to_padded().unwrap()).unwrap();
+            assert_eq!(back, inner);
+            // Never in a note, a copy or a group.
+            let note = Body::Note {
+                body: Box::new(body.clone()),
+            };
+            let copy = Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            };
+            assert!(with(note).to_padded().is_err());
+            assert!(with(copy).to_padded().is_err());
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [3; 16],
+                body,
+            };
+            assert!(group.to_padded().is_err());
+        }
+        let long = "a".repeat(MAX_BOOK_TEXT + 1);
+        for (body, ok) in [
+            (
+                Body::BookList {
+                    books: vec![entry(""); MAX_BOOKS_SENT],
+                },
+                true,
+            ),
+            (
+                Body::BookMarks {
+                    marks: vec![mark(None); MAX_MARKS_SENT],
+                },
+                true,
+            ),
+            (
+                Body::BookList {
+                    books: vec![entry(""); MAX_BOOKS_SENT + 1],
+                },
+                false,
+            ),
+            (
+                Body::BookMarks {
+                    marks: vec![mark(None); MAX_MARKS_SENT + 1],
+                },
+                false,
+            ),
+            (
+                Body::BookList {
+                    books: vec![entry(&long)],
+                },
+                false,
+            ),
+            (
+                Body::BookMarks {
+                    marks: vec![mark(Some(long.clone()))],
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(with(body.clone()).to_padded().is_ok(), ok);
+            let raw = pad(postcard::to_allocvec(&with(body)).unwrap());
+            assert_eq!(Inner::from_padded(&raw).is_ok(), ok);
+        }
     }
 
     fn status(dnd: bool, text: Option<String>, until: Option<u64>) -> Body {

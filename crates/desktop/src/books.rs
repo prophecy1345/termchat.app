@@ -434,6 +434,8 @@ impl Chat {
     pub(crate) fn books_off(&mut self, erase: bool) -> Result<(), String> {
         self.close_books();
         self.adding = None;
+        // Kept books work without it; our other devices stop writing.
+        let _ = self.engine.set_books_sync(false);
         if erase {
             self.engine.erase_books()?;
         }
@@ -492,9 +494,9 @@ impl Chat {
     }
 
     fn open_book(&mut self, id: BookId) -> Result<Reading, String> {
+        let mut reader = self.engine.open_book(&id)?;
         let info = self.book(&id).ok_or("this book is gone")?;
         let (title, place) = (info.title.clone(), info.place);
-        let mut reader = self.engine.open_book(&id)?;
         Ok(Reading {
             id,
             title,
