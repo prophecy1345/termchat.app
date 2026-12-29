@@ -3546,6 +3546,9 @@ impl Main {
         if text.trim().is_empty() && (self.current().is_some() || self.group_index().is_some()) {
             return;
         }
+        // What goes out is no draft, already in the state this send saves;
+        // the other channels keep theirs.
+        self.stash_draft();
         let i = self.selected;
         let group = self.group_index();
         let gone = "the message you answer is gone; Esc to write without it";
@@ -3574,11 +3577,10 @@ impl Main {
             Ok(()) => {
                 // An open thread keeps taking what is typed, after an edit too.
                 self.compose = self.thread.map_or(Compose::New, Compose::Thread);
-                // What was sent is no draft; the other channels keep theirs.
-                self.stash_draft();
             }
             Err(e) => {
                 self.input = original;
+                self.stash_draft();
                 self.status = e;
             }
         }
@@ -4712,20 +4714,20 @@ impl Main {
                 uses_composer,
             } => match k.code {
                 KeyCode::Enter => {
+                    let typed = uses_composer.then(|| std::mem::take(&mut self.input));
+                    if typed.is_some() {
+                        self.stash_draft();
+                    }
                     match self
                         .engine
                         .send_ai_file(contact, preview.token, &instruction)
                     {
-                        Ok(()) => {
-                            if uses_composer {
-                                self.input.take();
-                                if let Some(draft) = self.draft_slot() {
-                                    draft.clear();
-                                }
-                            }
-                            self.status = "file sent to the AI provider".into();
-                        }
+                        Ok(()) => self.status = "file sent to the AI provider".into(),
                         Err(e) => {
+                            if let Some(typed) = typed {
+                                self.input = typed;
+                                self.stash_draft();
+                            }
                             self.engine.cancel_ai_file(preview.token);
                             self.status = e;
                         }
@@ -5267,7 +5269,8 @@ impl Main {
                 Ok(None) => None,
                 Ok(Some(c @ '1'..='9')) => {
                     let s = engine::LATER[c as usize - '1' as usize];
-                    let text = self.input.to_string();
+                    let text = std::mem::take(&mut self.input);
+                    self.stash_draft();
                     let done = match self.group_index() {
                         Some(g) => self.write_channel().and_then(|channel| {
                             self.engine.send_group_later_in_channel(
@@ -5282,12 +5285,12 @@ impl Main {
                             .send_later(self.selected, &text, engine::now() + s),
                     };
                     match done {
-                        Ok(()) => {
-                            self.input = Input::default();
+                        Ok(()) => self.status = format!("goes in {}", engine::span(s)),
+                        Err(e) => {
+                            self.input = text;
                             self.stash_draft();
-                            self.status = format!("goes in {}", engine::span(s));
+                            self.status = e;
                         }
-                        Err(e) => self.status = e,
                     }
                     None
                 }
@@ -6167,6 +6170,42 @@ mod tests {
         assert_eq!(&*main.input, "half a thought");
         main.switch_feed(engine::GroupFeed::Channel(dev));
         assert!(main.input.is_empty(), "what was sent is no draft");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was sent does not come back after a crash: the state that the
+    /// send saves has no draft of it. What did not go out stays a draft.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sent_text_is_no_draft_on_disk() {
+        let dir = std::env::temp_dir().join(format!("termchat-sent-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let mut main = Main::new(alone(&dir, "ws://127.0.0.1:9/"), &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        main.select(main.engine.data.people());
+        main.input = Input::from("half a thought");
+        main.stash_draft();
+        main.engine.persist();
+        main.input = Input::from("half a thought, sent");
+        main.send();
+        assert_eq!(
+            main.engine.data.groups[0].messages[0].text,
+            "half a thought, sent"
+        );
+        // As after a kill: only what the send itself has saved.
+        let copy = dir.join("copy");
+        assert!(std::fs::copy(dir.join("state"), &copy).is_ok());
+        let password = b"correct horse battery staple violin";
+        let Ok(engine::Unlocked::Open(after)) = Engine::unlock_offline(&copy, password) else {
+            panic!("unlock");
+        };
+        assert_eq!(after.data.groups[0].messages.len(), 1);
+        assert_eq!(after.data.groups[0].draft, "");
+        let long = "x".repeat(termchat_core::proto::MAX_TEXT_BYTES + 1);
+        main.input = Input::from(long.as_str());
+        main.send();
+        assert_eq!(&*main.input, long.as_str());
+        assert_eq!(main.engine.data.groups[0].draft, long);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

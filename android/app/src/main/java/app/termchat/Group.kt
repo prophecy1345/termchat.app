@@ -105,6 +105,12 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         }
     }
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
+    // What goes out is no draft before the send saves the state: left there,
+    // it would come back after a crash. What did not go out is one again.
+    fun <T> sending(send: () -> T) = runCatching {
+        a.setGroupChannelDraft(index, channel, "")
+        send()
+    }.onFailure { runCatching { a.setGroupChannelDraft(index, channel, text.text) } }
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
     var askPlace by remember(g.id) { mutableStateOf<PlaceAsk?>(null) }
@@ -385,22 +391,19 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             var later by remember { mutableStateOf(false) }
             Box {
                 Flat(if (compose?.second == true) "Save" else "Send", enabled = text.text.isNotBlank() && !g.left, color = Tc.lime, modifier = Modifier.padding(4.dp), onLong = { if (compose == null) later = true }) {
-                    runCatching {
-                        val cm = compose
-                        when {
-                            cm == null -> a.sendGroupInChannel(index, channel, text.text)
-                            cm.second -> a.editGroupMessage(index, cm.first, text.text)
-                            else -> a.replyGroup(index, cm.first, text.text)
-                        }
+                    val cm = compose
+                    when {
+                        cm == null -> sending { a.sendGroupInChannel(index, channel, text.text) }
+                        cm.second -> runCatching { a.editGroupMessage(index, cm.first, text.text) }
+                        else -> sending { a.replyGroup(index, cm.first, text.text) }
                     }.onSuccess {
-                        if (compose?.second == true) text = savedDraft()
-                        else { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue() }
+                        text = if (cm?.second == true) savedDraft() else TextFieldValue()
                         compose = null; m.note = ""; m.changed()
                     }.onFailure(fail)
                 }
                 LaterMenu(later, { later = false }) { at ->
-                    runCatching { a.sendGroupLaterInChannel(index, channel, text.text, at) }
-                        .onSuccess { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue(); m.note = "" }
+                    sending { a.sendGroupLaterInChannel(index, channel, text.text, at) }
+                        .onSuccess { text = TextFieldValue(); m.note = "" }
                         .onFailure(fail)
                     m.changed()
                 }

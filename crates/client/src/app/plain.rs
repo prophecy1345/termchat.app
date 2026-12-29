@@ -479,9 +479,10 @@ impl Session {
                 if m.composer_blocked() {
                     return Err("use /reply N text".into());
                 }
-                let draft = std::mem::replace(&mut m.input, Input::from(text));
+                // Kept there, it is the draft in what the send saves too.
+                m.group_input = Some(std::mem::replace(&mut m.input, Input::from(text)));
                 m.send();
-                m.input = draft;
+                m.input = m.group_input.take().unwrap_or_default();
                 m.stash_draft();
             }
             _ => {}

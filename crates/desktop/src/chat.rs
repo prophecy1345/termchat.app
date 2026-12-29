@@ -899,11 +899,19 @@ impl Chat {
         self.input.clone()
     }
 
-    pub(crate) fn clear_composer(&mut self) {
-        self.input.clear();
+    /// The text to send, no draft any more: the send saves the state, and a
+    /// draft left there would come back after a crash.
+    pub(crate) fn take_composer(&mut self) -> String {
         if let Some(draft) = self.draft_slot() {
             draft.clear();
         }
+        std::mem::take(&mut self.input)
+    }
+
+    /// Puts back what did not go out.
+    pub(crate) fn restore_composer(&mut self, text: String) {
+        self.input = text;
+        self.stash_draft();
     }
 
     /// Text being typed becomes the open chat's draft; an edit of a sent
@@ -3090,21 +3098,17 @@ impl Chat {
         if let Some(at_time) = later
             && !self.input.trim().is_empty()
         {
+            let text = self.take_composer();
             let done = match at {
-                Open::Chat(i) => self.engine.send_later(i, &self.input, at_time),
+                Open::Chat(i) => self.engine.send_later(i, &text, at_time),
                 Open::Group(g) => self.write_channel(g).and_then(|channel| {
                     self.engine
-                        .send_group_later_in_channel(g, channel, &self.input, at_time)
+                        .send_group_later_in_channel(g, channel, &text, at_time)
                 }),
             };
-            match done {
-                Ok(()) => {
-                    self.input.clear();
-                    if let Some(draft) = self.draft_slot() {
-                        draft.clear();
-                    }
-                }
-                Err(e) => self.status = e,
+            if let Err(e) = done {
+                self.restore_composer(text);
+                self.status = e;
             }
             return;
         }
@@ -3112,7 +3116,7 @@ impl Chat {
             return;
         }
         self.threads_dirty = true;
-        let text = std::mem::take(&mut self.input);
+        let text = self.take_composer();
         let gone = "the message you answer is gone; Esc to write without it";
         let sent = match (self.compose, at) {
             (Compose::New, Open::Chat(i)) => self.engine.send(i, &text),
@@ -3132,14 +3136,9 @@ impl Chat {
             },
         };
         match sent {
-            Ok(()) => {
-                self.compose = Compose::New;
-                if let Some(draft) = self.draft_slot() {
-                    draft.clear();
-                }
-            }
+            Ok(()) => self.compose = Compose::New,
             Err(e) => {
-                self.input = text;
+                self.restore_composer(text);
                 self.status = e;
             }
         }
@@ -4475,6 +4474,35 @@ pub(crate) mod tests {
             chat.write_channel(0).is_err(),
             "former channels take nothing"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The state that a send saves has no draft of what it sends; what did
+    /// not go out is a draft again.
+    #[test]
+    fn a_text_on_its_way_out_is_no_draft() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-sent-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        let mut chat = Chat::new(engine);
+        chat.select_group(0);
+        chat.input = "typed".into();
+        chat.stash_draft();
+        let text = chat.take_composer();
+        assert_eq!((text.as_str(), chat.input.as_str()), ("typed", ""));
+        assert_eq!(chat.engine.data.groups[0].draft, "");
+        chat.restore_composer(text);
+        assert_eq!(chat.input, "typed");
+        assert_eq!(chat.engine.data.groups[0].draft, "typed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

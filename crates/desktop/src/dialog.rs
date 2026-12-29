@@ -1310,15 +1310,16 @@ impl Chat {
                 let token = preview.token;
                 let (go, stay) = buttons(ui, p, "Send");
                 if go {
+                    let typed = uses_composer.then(|| self.take_composer());
                     match self.engine.send_ai_file(*contact, token, instruction) {
                         Ok(()) => {
-                            if *uses_composer {
-                                self.clear_composer();
-                            }
                             self.status = "file sent to the AI provider".into();
                             return false;
                         }
                         Err(e) => {
+                            if let Some(typed) = typed {
+                                self.restore_composer(typed);
+                            }
                             self.status = e;
                             return false;
                         }

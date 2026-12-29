@@ -192,6 +192,7 @@ private fun AiFileConfirm(m: Model, ask: AiFileAsk, clearComposer: () -> Unit, o
         },
         confirmButton = {
             Flat("Send", color = Tc.lime) {
+                if (ask.usesComposer) a.setDraft(ask.contact, "")
                 runCatching { a.sendAiFile(ask.contact, ask.preview.token, ask.instruction) }
                     .onSuccess {
                         if (ask.usesComposer) clearComposer()
@@ -199,6 +200,7 @@ private fun AiFileConfirm(m: Model, ask: AiFileAsk, clearComposer: () -> Unit, o
                         onSent()
                     }
                     .onFailure {
+                        if (ask.usesComposer) a.setDraft(ask.contact, ask.instruction)
                         m.note = it.message ?: "$it"
                         runCatching { a.cancelAiFile(ask.preview.token) }
                         onCancel()
@@ -634,6 +636,9 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             var later by remember { mutableStateOf(false) }
             Box {
                 Flat(if (compose?.edit == true) "Save" else "Send", enabled = text.text.isNotBlank() && !closed, color = Tc.lime, modifier = Modifier.padding(4.dp), onLong = { if (compose == null) later = true }) {
+                    // No draft any more, before the send saves the state: a
+                    // draft left there would come back after a crash.
+                    a.setDraft(index, "")
                     runCatching {
                         val cm = compose
                         when {
@@ -642,13 +647,14 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                             else -> a.reply(index, cm.key, text.text)
                         }
                     }
-                        .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }
-                        .onFailure { m.note = it.message ?: "$it" }
+                        .onSuccess { text = TextFieldValue(); compose = null; m.note = ""; m.changed() }
+                        .onFailure { if (compose?.edit != true) a.setDraft(index, text.text); m.note = it.message ?: "$it" }
                 }
                 LaterMenu(later, { later = false }) { at ->
+                    a.setDraft(index, "")
                     runCatching { a.sendLater(index, text.text, at) }
-                        .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); m.note = "" }
-                        .onFailure { m.note = it.message ?: "$it" }
+                        .onSuccess { text = TextFieldValue(); m.note = "" }
+                        .onFailure { a.setDraft(index, text.text); m.note = it.message ?: "$it" }
                     m.changed()
                 }
             }
@@ -676,10 +682,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         AiFileConfirm(
             m,
             ask,
-            clearComposer = {
-                a.setDraft(index, "")
-                text = TextFieldValue("")
-            },
+            clearComposer = { text = TextFieldValue("") },
             onCancel = { aiFile = null },
             onSent = { aiFile = null },
         )

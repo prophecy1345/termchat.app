@@ -307,3 +307,30 @@ fn fuzz_numbered_commands_and_single_line_output() {
         assert!(!lines::clean(&line).contains(char::is_control));
     }
 }
+
+/// A line sent here leaves the unfinished text of the chat a draft, in the
+/// state that the send saves too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sent_line_keeps_the_draft_on_disk() {
+    let (dir, mut m) = vim_main("plain-draft");
+    m.engine.create_group("Garden").unwrap();
+    let mut s = Session::default();
+    s.refresh(&m);
+    let group = m.engine.data.people() + 1;
+    s.submit(&mut m, &format!("/chat {group}")).unwrap();
+    m.absorb();
+    s.refresh(&m);
+    m.input = Input::from("half a thought");
+    s.submit(&mut m, "hi").unwrap();
+    assert_eq!(&*m.input, "half a thought");
+    let copy = dir.join("copy");
+    std::fs::copy(dir.join("state"), &copy).unwrap();
+    let password = b"correct horse battery staple violin";
+    let Ok(engine::Unlocked::Open(after)) = Engine::unlock_offline(&copy, password) else {
+        panic!("unlock");
+    };
+    let saved = &after.data.groups[0];
+    assert!(saved.messages.iter().any(|m| m.text == "hi"));
+    assert_eq!(saved.draft, "half a thought");
+    let _ = std::fs::remove_dir_all(&dir);
+}
