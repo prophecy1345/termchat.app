@@ -676,6 +676,9 @@ async fn a_member_reads_the_group_again_after_restoring_a_backup() {
     alice.send_group(0, "not lost").unwrap();
     e.insert(0, alice);
     crate::common::pump(&mut e, |e| said(&e[1], 0, "not lost")).await;
+    // Amendment 1: Carol answers the second restore of the hour too.
+    e[2].send_group(0, "still here").unwrap();
+    crate::common::pump(&mut e, |e| said(&e[1], 0, "still here")).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

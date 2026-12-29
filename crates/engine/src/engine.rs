@@ -509,7 +509,7 @@ pub struct Engine {
     /// ADR-073: devices that restarted their session with us, answered once
     /// the delivery that showed it is stored.
     restarts: Vec<Ed25519Key>,
-    /// ADR-073: the last time each (device, group) got our key again.
+    /// ADR-073: when each (device, group) got our key again, in the last hour.
     reshared: Vec<(Ed25519Key, proto::GroupId, Instant)>,
     /// Audit 2026-11-25, finding 11: while `send_chunks` runs, encrypted
     /// frames wait here, so one save covers them all before any goes out.
@@ -8366,8 +8366,15 @@ pub(crate) mod tests {
         assert!(Labels::copy_for(&e, g, &other).is_some());
         e.data.groups[g].labels_sent.push(other);
         assert!(Labels::copy_for(&e, g, &other).is_none());
-        e.reshare_after_restart(other);
-        assert!(Labels::copy_for(&e, g, &other).is_some());
+        // ADR-073, amendment 1: three times an hour, not a fourth, and what
+        // one device used up is not taken from another.
+        for answered in [true, true, true, false] {
+            e.data.groups[g].labels_sent = vec![main, other];
+            e.reshare_after_restart(other);
+            assert_eq!(Labels::copy_for(&e, g, &other).is_some(), answered);
+        }
+        e.reshare_after_restart(main);
+        assert!(!e.data.groups[g].labels_sent.contains(&main));
         let _ = std::fs::remove_dir_all(dir);
     }
 

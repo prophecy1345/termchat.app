@@ -1,6 +1,6 @@
 # ADR-073: group keys after a restored backup
 
-Status: **accepted on 2026-12-11**. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
+Status: **accepted on 2026-12-11**, amendment 1 on 2026-12-29. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
 
 ## Context
 
@@ -52,3 +52,15 @@ A peer on 0.71.0 or older does not answer a restart. Their messages stay unreada
 - Engine: one function called after `receive` when `restarted` is set, plus the hourly bound. About 40 lines.
 - Test: `a_member_reads_the_group_again_after_restoring_a_backup`. A member restores a backup and writes; the others read it. Then the admin, a contact, and a third member who is not a contact of the restored device write, and the restored member reads both: one key over the chat, one through its reader.
 - Docs: `docs/guide/safety*.md` and `trouble.md`, where restoring is described: after a restore, group messages from others become readable once each member's app has answered. `docs/threat-model*.md`: the stolen-backup paragraph names groups.
+
+## Amendment 1 (2026-12-29, accepted by the owner): three times an hour, not once
+
+**The problem.** The bound in section 3 also counts answers that no restore asked for: when two members exchange their first keys, or after a rotation through a reader. If the device then restores a backup within the same hour, it gets no key and does not read that member's new messages until the member rotates: 100 messages or 7 days. In a quiet group that can be never. A test hit it once in 73 runs on 2026-12-28.
+
+**The decision.** At most three re-shares per device and group in an hour. The rest of section 3 stays: only devices in the signed roster, in memory, and no answer to a message that only hands us a key we hold, so keys do not bounce.
+
+**The price.** A device that keeps starting sessions costs each member up to three `GroupKey` an hour per group, not one. It gets nothing it could not get before: the key is the same. The relay sees them as ordinary key shares. The protocol does not change, and old clients keep their own bound of one.
+
+**What remains.** After three re-shares in an hour, the next restore waits for the hour to pass and a new session, or for the rotation.
+
+**Not chosen.** Counting answers to a restore apart from the others: an Olm message does not say why its sender started a new session.

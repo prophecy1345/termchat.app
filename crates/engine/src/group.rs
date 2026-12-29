@@ -21,8 +21,10 @@ const MAX_EARLY: usize = 1000;
 const MAX_EARLY_BYTES: usize = 50 * proto::MAX_GROUP_BODY_BYTES;
 /// Keys from members a roster has not named yet; a group has at most 32.
 const MAX_PENDING_KEYS: usize = 32;
-/// ADR-073: one key share per device and group after a restart, an hour apart.
-const RESHARE_EVERY: Duration = Duration::from_secs(3600);
+/// ADR-073, amendment 1: so many key shares per device and group after its
+/// restarts, within this time.
+const MAX_RESHARES: usize = 3;
+const RESHARE_WITHIN: Duration = Duration::from_secs(3600);
 /// The `Understands` level that knows groups (ADR-027).
 const GROUPS_LEVEL: u16 = 2;
 const MOVE_RETRY: Duration = Duration::from_secs(30);
@@ -3210,13 +3212,12 @@ impl Engine {
     }
 
     /// ADR-073: hands `device` our current key again in every joined group
-    /// whose roster lists it, at most once an hour per group.
-    /// shortcut: an answer to a rotation through a reader uses up the hour;
-    /// a real restore within it waits for our next rotation. Track the two
-    /// apart if it is ever reported.
+    /// whose roster lists it, at most `MAX_RESHARES` times an hour per group.
+    /// More than one: a first exchange of keys or a rotation through a reader
+    /// counts too, and a real restore may follow within the hour.
     pub(super) fn reshare_after_restart(&mut self, device: Ed25519Key) {
         self.reshared
-            .retain(|(_, _, at)| at.elapsed() < RESHARE_EVERY);
+            .retain(|(_, _, at)| at.elapsed() < RESHARE_WITHIN);
         for g in 0..self.data.groups.len() {
             let gid = self.data.groups[g].id;
             let listed = self.data.groups[g]
@@ -3226,8 +3227,9 @@ impl Engine {
             let recent = self
                 .reshared
                 .iter()
-                .any(|(k, id, _)| *k == device && *id == gid);
-            if !listed || recent || !self.group_access(g) || self.group_moving(g) {
+                .filter(|(k, id, _)| *k == device && *id == gid)
+                .count();
+            if !listed || recent >= MAX_RESHARES || !self.group_access(g) || self.group_moving(g) {
                 continue;
             }
             let group = &mut self.data.groups[g];
