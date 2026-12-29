@@ -100,7 +100,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             items(msgs) { msg ->
                 val key = messageKeyOf(msg)
                 // In the thread every answer is to its first message: no quote, as on the desktop.
-                Bubble(msg.copy(quote = null), true, quoted = { a.hasQuote(msg.text) }, act = { what ->
+                Bubble(msg.copy(quote = null), true, quoted = { a.hasQuote(msg.text) }, task = { n -> runCatching { a.switchGroupTask(thread.index, key, n.toUInt(), msg.text) }.onFailure(fail); m.changed() }, act = { what ->
                     when (what) {
                         "edit" -> {
                             edit = key

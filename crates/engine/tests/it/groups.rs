@@ -209,6 +209,20 @@ async fn three_people_talk_in_a_group_and_strangers_read_each_other() {
     let (edited, _) = e[1].take_group_texts(0, usize::MAX).unwrap();
     assert!(edited.iter().any(|m| m.text == "hi from carol!"));
     assert!(edited.iter().all(|m| m.text != "hi from carol"));
+    // ADR-101 amendment 1: a task switches in one's own message, for everyone.
+    e[2].send_group(0, "- [ ] milk").unwrap();
+    pump(&mut e, |e| {
+        said(&e[0], 0, "- [ ] milk") && said(&e[1], 0, "- [ ] milk")
+    })
+    .await;
+    let m = at(&e[1], "- [ ] milk");
+    assert!(e[1].switch_group_task(0, m, 0, "- [ ] milk").is_err());
+    let m = at(&e[2], "- [ ] milk");
+    e[2].switch_group_task(0, m, 0, "- [ ] milk").unwrap();
+    pump(&mut e, |e| {
+        said(&e[0], 0, "- [x] milk") && said(&e[1], 0, "- [x] milk")
+    })
+    .await;
     e[2].delete_group_message(0, at(&e[2], "hi from carol!"))
         .unwrap();
     pump(&mut e, |e| {

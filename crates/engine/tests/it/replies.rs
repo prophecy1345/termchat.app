@@ -73,6 +73,15 @@ async fn answers_edits_reactions_and_deletes_travel() {
         .collect();
     assert_eq!(got, [("hello", Fetched::Message)]);
 
+    // ADR-101 amendment 1: a task switches in one's own message, for both.
+    let list = "- [ ] milk\n- [ ] tea";
+    bob.send(0, list).unwrap();
+    pump(&mut alice, &mut bob, |a, _| has(a, list)).await;
+    assert!(alice.switch_task(0, at(&alice, list), 1, list).is_err());
+    bob.switch_task(0, at(&bob, list), 1, list).unwrap();
+    pump(&mut alice, &mut bob, |a, _| has(a, "- [ ] milk\n- [x] tea")).await;
+    alice.take_new(None);
+
     alice.react(0, m, Some(6)).unwrap();
     assert!(alice.react(0, m, Some(7)).is_err());
     pump(&mut alice, &mut bob, |_, b| {

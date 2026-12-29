@@ -3112,6 +3112,20 @@ impl Account {
         })??)
     }
 
+    /// As `switch_task`, for our message in a group.
+    pub fn switch_group_task(
+        &self,
+        group: u32,
+        msg: MessageKey,
+        task: u32,
+        shown: String,
+    ) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.switch_group_task(g, m, task as usize, &shown)
+        })??)
+    }
+
     pub fn delete_group_message(&self, group: u32, msg: MessageKey) -> Result<()> {
         Ok(self.with_group(group, |e, g| {
             let m = row(&e.data.groups[g].messages, msg)?;
@@ -3622,7 +3636,7 @@ impl Account {
         })??)
     }
 
-    /// ADR-101: switches task `task` of a note, unless it is no longer `shown`.
+    /// ADR-101: switches task `task` of our message, unless it is no longer `shown`.
     pub fn switch_task(&self, index: u32, msg: MessageKey, task: u32, shown: String) -> Result<()> {
         Ok(self.with(index, |e, i| {
             let m = row(&e.data.contacts[i].messages, msg)?;

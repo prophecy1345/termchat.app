@@ -213,7 +213,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             items(feed) { (_, msg) ->
                 val key = messageKeyOf(msg)
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
-                Bubble(msg, true, quoted = { a.hasQuote(msg.text) }, canEdit = !repliesOnly, canPin = canPinGroup, pinned = groupPin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && groupPin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, act = { what ->
+                Bubble(msg, true, quoted = { a.hasQuote(msg.text) }, task = { n -> runCatching { a.switchGroupTask(index, key, n.toUInt(), msg.text) }.onFailure(fail); m.changed() }, canEdit = !repliesOnly, canPin = canPinGroup, pinned = groupPin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && groupPin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
                         "answer" -> {

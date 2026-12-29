@@ -1904,11 +1904,13 @@ impl Chat {
                 }
             }
             Act::Task(n, task) => {
-                if let Open::Chat(i) = at {
-                    let shown = msgs[n].text.clone();
-                    if let Err(e) = self.engine.switch_task(i, n, task, &shown) {
-                        self.status = e;
-                    }
+                let shown = msgs[n].text.clone();
+                let done = match at {
+                    Open::Chat(i) => self.engine.switch_task(i, n, task, &shown),
+                    Open::Group(g) => self.engine.switch_group_task(g, n, task, &shown),
+                };
+                if let Err(e) = done {
+                    self.status = e;
                 }
             }
             Act::SshKey(n) => {
@@ -3663,6 +3665,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         let on = v.picked.is_some_and(|p| p.contains(&key));
         let jump = v.jump.filter(|(k, _)| *k == key);
         let highlighted = v.jump_highlight == Some(key);
+        let pointable = v.rich && m.id.is_some() && !m.deleted && m.once.is_none();
+        let editable = || {
+            m.mine
+                && m.file.is_none()
+                && m.poll.is_none()
+                && m.event.is_none()
+                && v.polls.is_none_or(|(e, g)| e.group_edit_allowed(g, n))
+        };
         ui.with_layout(Layout::top_down(align), |ui| {
             ui.set_max_width(width * 0.7);
             let mut links = Vec::new();
@@ -3754,8 +3764,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             ui.label(RichText::new(text).monospace());
                         }
                         _ => {
-                            // ADR-101: only in Notes, which alone has a filter.
-                            let live = v.filter.is_some() && v.picked.is_none() && m.id.is_some();
+                            // ADR-101: only in one's own message, as Edit.
+                            let live = v.picked.is_none() && pointable && editable();
                             let mut task = None;
                             let clicked = live.then_some(&mut task);
                             links.extend(markdown::show(ui, p, &m.text, false, v.packs, clicked));
@@ -3805,7 +3815,6 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 bubble.scroll_to_me(Some(Align::Center));
             }
             ui.ctx().data_mut(|d| d.insert_temp(under_id, bubble.rect));
-            let pointable = v.rich && m.id.is_some() && !m.deleted && m.once.is_none();
             // ADR-046: a note answers no one and takes no reactions.
             let note = v.filter.is_some();
             if v.picked.is_some() {
@@ -3940,13 +3949,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             }
                         });
                     }
-                    if m.mine
-                        && m.file.is_none()
-                        && m.poll.is_none()
-                        && m.event.is_none()
-                        && v.polls.is_none_or(|(e, g)| e.group_edit_allowed(g, n))
-                        && ui.button("Edit").raised().clicked()
-                    {
+                    if editable() && ui.button("Edit").raised().clicked() {
                         act = Some(Act::Edit(n));
                         ui.close();
                     }

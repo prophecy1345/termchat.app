@@ -929,6 +929,15 @@ pub fn clean(s: &str) -> String {
         .collect()
 }
 
+/// The text of `msg` with task `n` switched, if it is still as `shown`.
+fn switched(msg: Option<&Msg>, n: usize, shown: &str) -> Result<String, String> {
+    let text = &msg.ok_or("no such message")?.text;
+    if clean_text(text) != clean_text(shown) {
+        return Err("the message has changed; try again".into());
+    }
+    Ok(crate::markdown::switch_task(text, n).ok_or("no such task")?)
+}
+
 /// A message body, safe to show: like [`clean`], but line breaks stay.
 pub fn clean_text(s: &str) -> String {
     s.split('\n').map(clean).collect::<Vec<_>>().join("\n")
@@ -4873,20 +4882,25 @@ impl Engine {
         Ok(())
     }
 
-    /// ADR-101: switches task `n` of note `m`, as an edit. `shown` is the
-    /// note as the person saw it: one that changed meanwhile stays as it is.
+    /// ADR-101: switches task `n` of our message `m`, as an edit. `shown` is the
+    /// text as the person saw it: one that changed meanwhile stays as it is.
     pub fn switch_task(&mut self, i: usize, m: usize, n: usize, shown: &str) -> Result<(), String> {
         let c = self.data.contacts.get(i).ok_or("no such chat")?;
-        // Elsewhere it would edit a message other people have.
-        if !c.notes {
-            return Err("tasks switch only in Notes".into());
-        }
-        let text = &c.messages.get(m).ok_or("no such message")?.text;
-        if clean_text(text) != clean_text(shown) {
-            return Err("the note has changed; try again".into());
-        }
-        let text = crate::markdown::switch_task(text, n).ok_or("no such task")?;
+        let text = switched(c.messages.get(m), n, shown)?;
         self.edit_message(i, m, &text)
+    }
+
+    /// As [`Self::switch_task`], for our message `m` of group `g`.
+    pub fn switch_group_task(
+        &mut self,
+        g: usize,
+        m: usize,
+        n: usize,
+        shown: &str,
+    ) -> Result<(), String> {
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        let text = switched(group.messages.get(m), n, shown)?;
+        self.edit_group_message(g, m, &text)
     }
 
     /// Deletes our message `m` of chat `i` for both sides (ADR-025).

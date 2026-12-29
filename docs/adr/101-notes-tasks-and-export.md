@@ -1,6 +1,6 @@
 # ADR-101: tasks in notes, and notes as Markdown files
 
-Status: **accepted** 2026-12-26 (owner: all three questions as proposed), built. Русская версия: [101-notes-tasks-and-export.ru.md](101-notes-tasks-and-export.ru.md). PLAN.md I6. Refines [ADR-048](048-markdown.md) (the Markdown subset) and [ADR-046](046-notes-to-self.md) (Notes). The protocol, the relay and the encryption do not change.
+Status: **accepted** 2026-12-26 (owner: all three questions as proposed), built; amendment 1 accepted 2026-12-29. Русская версия: [101-notes-tasks-and-export.ru.md](101-notes-tasks-and-export.ru.md). PLAN.md I6. Refines [ADR-048](048-markdown.md) (the Markdown subset) and [ADR-046](046-notes-to-self.md) (Notes). The protocol, the relay and the encryption do not change.
 
 ## Context
 
@@ -48,3 +48,17 @@ Tests of the parser with broken boxes and its fuzz target; a switch on two devic
 1. Boxes show everywhere, and switch only in Notes? *Proposed: yes.*
 2. One file for each note, in a new folder? *Proposed: yes.*
 3. Notes with a timer stay out of the export? *Proposed: yes.*
+
+## Amendment 1: tasks switch in your own messages
+
+Status: **accepted** 2026-12-29 (owner). Changes section 1 and the last item of "Rejected".
+
+**The problem.** A box in a chat looks like a control, and a click on it did nothing.
+
+**Decision.** On the desktop and Android a click on a box switches the task in your own message, in chats and groups as in Notes.
+
+- It is an ordinary edit (ADR-025): the others get the new text, and the message is marked as edited. It works where **Edit** works. The protocol does not change.
+- In a message of someone else the box still only shows: only the author can change a message.
+- In the terminal Enter answers a message in a chat, so tasks there are changed with `e`, as any text.
+
+**Not chosen.** A list that everybody in the chat can tick: a new kind of message, and a separate ADR.

@@ -1215,6 +1215,32 @@ mod tests {
         (dir, w)
     }
 
+    /// ADR-101 amendment 1: here for the window; a press on a box, not on `show`.
+    #[test]
+    fn a_task_switches_only_in_ones_own_message() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let (dir, mut w) = window("tasks");
+        w.chat.engine.create_group("team").unwrap();
+        let msg = |text: &str, id, mine| {
+            let mut m = Msg::default();
+            (m.text, m.id, m.mine) = (text.into(), Some(id), mine);
+            m
+        };
+        w.chat.engine.data.groups[0].messages =
+            vec![msg("- [ ] hers", 1, false), msg("- [ ] mine", 2, true)];
+        w.chat.select_group(0);
+        for word in ["hers", "mine"] {
+            let at = w.find(word);
+            w.press(at - vec2(18.0, 0.0));
+            w.shown();
+        }
+        let messages = &w.chat.engine.data.groups[0].messages;
+        assert_eq!(messages[0].text, "- [ ] hers");
+        assert_eq!(messages[1].text, "- [x] mine", "{}", w.chat.status);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_book_goes_from_a_chat_to_its_last_page() {
         let rt = tokio::runtime::Runtime::new().unwrap();

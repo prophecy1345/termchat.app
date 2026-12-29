@@ -990,7 +990,7 @@ async fn notes_go_to_our_other_device_and_nowhere_else() {
     assert_eq!(e[1].note_tags(), [("reading".to_string(), 1)]);
 
     // ADR-101: a switched task reaches the other device; a note that changed
-    // since it was shown, or a chat that is not Notes, stays as it is.
+    // since it was shown stays as it is.
     let list = "- [ ] milk\n- [ ] tea";
     e[0].send(phone, list).unwrap();
     pump(&mut e, |e| notes(&e[1]).iter().any(|t| t == list)).await;

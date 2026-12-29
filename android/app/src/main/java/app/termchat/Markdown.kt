@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -293,12 +294,14 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                 if (block is MarkdownBlock.Task) {
                     val n = tasks++
                     Row {
-                        // ADR-101: `switch` only in Notes; elsewhere the box only shows.
+                        // ADR-101: `switch` only in one's own message; elsewhere the box only shows.
                         val tap = if (switch != null) Modifier.toggleable(block.done, role = Role.Checkbox) { switch(n) } else Modifier
-                        Box(tap.semantics { contentDescription = if (block.done) "Done" else "Not done" }.padding(start = 2.dp, top = 4.dp, end = 10.dp, bottom = 4.dp)) {
+                        // In the middle of the first line: a lower case letter is about half the font high.
+                        val middle = with(LocalDensity.current) { (normal.fontSize * 0.27f).roundToPx() }
+                        Box(tap.alignBy { it.measuredHeight / 2 + middle }.semantics { contentDescription = if (block.done) "Done" else "Not done" }.padding(start = 2.dp, top = 4.dp, end = 10.dp, bottom = 4.dp)) {
                             PixelIcon(if (block.done) "task" else "task_open", if (block.done) accent else dim, 16.dp)
                         }
-                        Text(annotated, style = normal, inlineContent = inline)
+                        Text(annotated, style = normal, modifier = Modifier.alignByBaseline(), inlineContent = inline)
                     }
                 } else {
                     Text(annotated, style = normal, inlineContent = inline)

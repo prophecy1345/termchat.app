@@ -227,7 +227,14 @@ fn task_box(ui: &mut egui::Ui, p: &Pal, done: bool, live: Option<egui::Id>) -> b
         true => (Icon::Task, p.accent),
         false => (Icon::TaskOpen, p.dim),
     };
-    let rect = sprites::icon(ui, icon, 1.0, colour).rect;
+    // Level with the small letters of its first line: just under the middle.
+    let line = ui.text_style_height(&egui::TextStyle::Monospace);
+    let side = f32::from(termchat_engine::icons::SIDE);
+    let rect = ui.allocate_space(egui::vec2(side, line)).1;
+    let at =
+        egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 1.0), egui::vec2(side, side));
+    let pixels = termchat_engine::icons::pixels(icon);
+    sprites::paint(ui.painter(), at.min, 1.0, pixels, colour, false);
     let Some(id) = live else { return false };
     let response = ui
         .interact(rect.expand(3.0), id, egui::Sense::click())
@@ -607,6 +614,37 @@ mod tests {
             run(vec![egui::Event::PointerMoved(pos), button(true)], live);
             assert_eq!(run(vec![button(false)], live), live.then_some(1));
         }
+    }
+
+    #[test]
+    fn a_box_stands_in_the_middle_of_its_words() {
+        let ctx = egui::Context::default();
+        Pal::fonts(&ctx);
+        let pal = Pal::named("termchat");
+        pal.apply(&ctx);
+        let draw = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(ui, &pal, "- [ ] vgg", false, &[], None);
+            })
+        };
+        draw().textures_delta.clear();
+        let mut out = draw();
+        out.textures_delta.clear();
+        let (mut mark, mut word) = (None, None);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Mesh(m) => mark = Some(m.calc_bounds().center().y),
+                egui::Shape::Text(t) if t.galley.text() == "vgg" => {
+                    let row = &t.galley.rows[0];
+                    let v = &row.glyphs[0];
+                    let top = t.pos.y + row.pos.y + v.pos.y + v.uv_rect.offset.y;
+                    word = Some(top + v.uv_rect.size.y / 2.0);
+                }
+                _ => {}
+            }
+        }
+        let (mark, word) = (mark.unwrap(), word.unwrap());
+        assert!((mark - word).abs() <= 0.5, "box {mark}, letter {word}");
     }
 
     #[test]
