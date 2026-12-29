@@ -1,8 +1,9 @@
 //! The unread count where the system shows it: on the Dock icon on macOS,
 //! in the window title elsewhere. A number only, never a name. And the
-//! system notification, always "New message" (ADR-008).
+//! system notification, one of two fixed texts (ADR-008).
 
 use eframe::egui;
+use termchat_engine::notify::Notice;
 
 #[cfg(target_os = "macos")]
 pub fn show(_ctx: &egui::Context, unread: u64) {
@@ -56,25 +57,28 @@ pub fn allow() {
 #[cfg(not(target_os = "macos"))]
 pub fn allow() {}
 
-/// "New message" with termchat.app's icon. osascript would show Script
+/// The notification with termchat.app's icon. osascript would show Script
 /// Editor's, so it is only the fallback: outside the bundle or without
 /// permission.
 #[cfg(target_os = "macos")]
-pub fn alert() {
+pub fn alert(text: Notice) {
     use objc2_foundation::NSString;
     use objc2_user_notifications::{
         UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
     };
     if !bundled() || !GRANTED.load(Ordering::Relaxed) {
-        termchat_engine::notify::system();
+        termchat_engine::notify::system(text);
         return;
     }
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str("termchat.app"));
-    content.setBody(&NSString::from_str("New message"));
+    content.setBody(&NSString::from_str(text.words()));
     // One id: a new notice replaces the last one instead of piling up.
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-        &NSString::from_str("new-message"),
+        &NSString::from_str(match text {
+            Notice::Message => "new-message",
+            Notice::OpenApp => "open-app",
+        }),
         &content,
         None,
     );
@@ -83,13 +87,13 @@ pub fn alert() {
 }
 
 #[cfg(target_os = "windows")]
-pub fn alert() {
-    crate::tray::alert();
+pub fn alert(text: Notice) {
+    crate::tray::alert(text);
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn alert() {
-    termchat_engine::notify::system();
+pub fn alert(text: Notice) {
+    termchat_engine::notify::system(text);
 }
 
 #[cfg(target_os = "macos")]

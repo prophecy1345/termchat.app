@@ -19,8 +19,8 @@ mod windows;
 use windows::Platform;
 
 #[cfg(target_os = "windows")]
-pub fn alert() {
-    windows::alert();
+pub fn alert(text: termchat_engine::notify::Notice) {
+    windows::alert(text.words());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

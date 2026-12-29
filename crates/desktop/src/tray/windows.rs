@@ -156,7 +156,7 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
     unsafe { Shell_NotifyIconW(message, data) != 0 }
 }
 
-pub(super) fn alert() {
+pub(super) fn alert(text: &str) {
     if let Some(tray) = TRAY
         .with_borrow(Weak::upgrade)
         .filter(|tray| tray.ready.get())
@@ -165,7 +165,7 @@ pub(super) fn alert() {
         data.uFlags = NIF_INFO | NIF_REALTIME;
         data.dwInfoFlags = NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
         copy_text(&mut data.szInfoTitle, TITLE);
-        copy_text(&mut data.szInfo, "New message");
+        copy_text(&mut data.szInfo, text);
         notify(NIM_MODIFY, &data);
     }
 }

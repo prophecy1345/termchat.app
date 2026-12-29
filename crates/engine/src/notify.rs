@@ -7,6 +7,23 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// All a notification can say: other programs see it (ADR-008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    Message,
+    /// ADR-106: the warning, with nothing about the reason.
+    OpenApp,
+}
+
+impl Notice {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Message => "New message",
+            Self::OpenApp => "Open termchat.app",
+        }
+    }
+}
+
 /// At most one sound this often, so a burst of messages is not noise.
 pub const SOUND_GAP: Duration = Duration::from_secs(2);
 
@@ -215,21 +232,19 @@ fn system_sound() -> bool {
 
 /// A system notification that always says "New message": no name, no text.
 /// macOS and Linux (`notify-send`); false where none could be started.
-pub fn system() -> bool {
+pub fn system(text: Notice) -> bool {
+    let script = format!(
+        "display notification \"{}\" with title \"termchat.app\"",
+        text.words()
+    );
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
-        (
-            "osascript",
-            &[
-                "-e",
-                "display notification \"New message\" with title \"termchat.app\"",
-            ],
-        )
+        ("osascript", &["-e", &script])
     } else if cfg!(windows) {
         return false;
     } else {
         (
             "notify-send",
-            &["--app-name=termchat.app", "termchat.app", "New message"],
+            &["--app-name=termchat.app", "termchat.app", text.words()],
         )
     };
     let child = quiet(Command::new(program).args(args)).spawn();

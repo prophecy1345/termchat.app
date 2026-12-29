@@ -2,6 +2,7 @@
 //! theirs, the keeper, holds the text and sends it; the others only tell it
 //! that they were used.
 
+use super::event_time::show_event_time;
 use super::*;
 use crate::data::{SilencePlan, SilenceTold, SilenceWatch};
 use termchat_core::proto::SILENCE_LEVEL;
@@ -62,6 +63,18 @@ pub struct SilenceView {
     pub warning: bool,
 }
 
+/// Asked before the automatic lock goes on where the message is kept.
+pub const SILENCE_LOCK: &str =
+    "This device keeps the message for when you go silent. Once it locks, it sends nothing.";
+
+/// Why an app that locks by itself after `minutes` cannot keep the message.
+pub fn silence_locks(minutes: u64) -> String {
+    format!(
+        "A locked app sends nothing, and this one locks after {} min idle. First set the automatic lock to \"never\" in Settings, Security.\n\nBetter still, keep the message on a linked computer that is always on: set it up there, then leave \"termchat daemon\" running. Whoever takes that computer can read the chats on it.",
+        minutes.clamp(1, 30)
+    )
+}
+
 /// The message as the contacts get it.
 pub fn silence_message(days: u16, text: &str) -> String {
     let first = format!("Sent automatically: I have not opened termchat.app for {days} days.");
@@ -72,6 +85,88 @@ pub fn silence_message(days: u16, text: &str) -> String {
 }
 
 impl Engine {
+    /// What is on, in words, the same in every app. Empty: off.
+    pub fn silence_says(&self) -> String {
+        let Some(on) = self.silence() else {
+            return String::new();
+        };
+        let mut text = match self.silence_plan() {
+            Some(plan) => {
+                let to = self.silence_names(&plan.to);
+                let seen = show_event_time(self.data.silence.used);
+                format!("This device keeps the message for {to}.\nLast sign of you: {seen}")
+            }
+            None => format!(
+                "Your device {} keeps the message. It has to be on, online and unlocked.",
+                self.silence_device(&on.keeper)
+            ),
+        };
+        text += &format!(
+            "\nThe warning starts: {}. The message goes a day later.",
+            show_event_time(on.due)
+        );
+        if self.silence_plan().is_some() {
+            text += &format!("\n\n{SILENCE_NOTICE}");
+        }
+        text + &self.silence_deaf_text()
+    }
+
+    /// What turning it on means, for the question before it. The message
+    /// itself comes after (`silence_message`).
+    pub fn silence_asks(&self, to: &[Ed25519Key], days: u16) -> String {
+        let mut text = SILENCE_NOTICE.to_string();
+        if let Some(on) = self.silence().filter(|s| s.keeper != self.me()) {
+            text += &format!(
+                "\n\nYour device {} keeps one now: it turns off once it hears of this.",
+                self.silence_device(&on.keeper)
+            );
+        }
+        text += &self.silence_deaf_text();
+        text += &format!(
+            "\n\nThey are not told now. Tell them yourself what to do then.\n\nAfter {days} days without you every device of yours warns for a day, then this goes to {}:",
+            self.silence_names(to)
+        );
+        text
+    }
+
+    /// Who got the message, and when.
+    pub fn silence_went(&self) -> String {
+        let mut text = String::from("You were silent, so your message went to:");
+        for (k, at) in self.silence_sent() {
+            let who = self.silence_names(&[*k]);
+            text += &format!("\n{who} · {}", show_event_time(*at));
+        }
+        text + "\nIt is off now. \"I am back\" sends them one line saying so."
+    }
+
+    fn silence_names(&self, keys: &[Ed25519Key]) -> String {
+        let name = |k| match self.index(k) {
+            Some(i) => self.name(&self.data.contacts[i]),
+            None => "a deleted contact".into(),
+        };
+        keys.iter().map(name).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Our device `k`, by its label.
+    fn silence_device(&self, k: &Ed25519Key) -> String {
+        let row = self.device_rows().into_iter().find(|(x, _)| x == k);
+        row.map(|(_, label)| label)
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| termchat_core::fingerprint(k)[..11].into())
+    }
+
+    fn silence_deaf_text(&self) -> String {
+        let deaf = self.silence_deaf();
+        if deaf.is_empty() {
+            return String::new();
+        }
+        let names: Vec<_> = deaf.iter().map(|k| self.silence_device(k)).collect();
+        format!(
+            "\n\nUpdate termchat.app there, or using it will not count: {}.",
+            names.join(", ")
+        )
+    }
+
     /// `None`: off.
     pub fn silence(&self) -> Option<SilenceView> {
         let w = self.data.silence.watch?;

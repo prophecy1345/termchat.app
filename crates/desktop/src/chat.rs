@@ -21,6 +21,7 @@ use termchat_engine::settings::Settings;
 use termchat_engine::{Engine, Happened, reactions, themes};
 
 use crate::dialog::{Dialog, LINK_CONFIRMED, ai_notice};
+use crate::silence::Silence;
 use crate::sound::Sound;
 use crate::voice_message::{self, Press, Voices};
 use crate::{markdown, sprites};
@@ -291,6 +292,8 @@ pub struct Chat {
     /// The status line as last seen, and since when.
     status_seen: (String, Instant),
     pub(crate) dialog: Option<Dialog>,
+    /// ADR-106: "your message went out" came up on its own once.
+    silence_shown: bool,
     /// ADR-046 amendment 1: which notes Notes shows.
     note_filter: NoteFilter,
     /// ADR-102: the Books section, when it is open instead of a chat.
@@ -439,6 +442,7 @@ impl Chat {
             status_seen: (String::new(), Instant::now()),
             status: String::new(),
             dialog: None,
+            silence_shown: false,
             note_filter: NoteFilter::All,
             books: None,
             adding: None,
@@ -526,6 +530,12 @@ impl Chat {
             self.linking = false;
             self.status.clear();
             self.dialog = Some(Dialog::LinkCode(code));
+        }
+        if self.dialog.is_none()
+            && !self.engine.silence_sent().is_empty()
+            && !std::mem::replace(&mut self.silence_shown, true)
+        {
+            self.dialog = Some(Dialog::Silence(Silence::Show));
         }
         self.absorb(focused, sound)
     }
@@ -707,7 +717,7 @@ impl Chat {
             notify::sound_custom(self.sound_file.as_deref());
         }
         if shout {
-            crate::badge::alert();
+            crate::badge::alert(notify::Notice::Message);
         }
     }
 
@@ -865,7 +875,9 @@ impl Chat {
 
     /// A line that stands for something still going on, ended by its own event.
     fn status_waits(&self) -> bool {
-        self.status.starts_with(LINK_CONFIRMED) || self.status == MAKING_IDENTITY
+        self.status.starts_with(LINK_CONFIRMED)
+            || self.status == MAKING_IDENTITY
+            || self.status == crate::silence::WARNING
     }
 
     fn switched(&mut self) {

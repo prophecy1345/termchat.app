@@ -9,6 +9,7 @@ mod chat;
 mod dialog;
 mod logo;
 mod markdown;
+mod silence;
 mod sound;
 mod sprites;
 mod synth;
@@ -18,7 +19,7 @@ mod voice_message;
 
 use crate::synth::Raised;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chat::{Chat, Pal};
 use eframe::egui;
@@ -75,6 +76,8 @@ fn main() -> eframe::Result {
                 _lock: lock,
                 badge: 0,
                 tray,
+                silence_due: None,
+                silence_rang: None,
             }))
         }),
     )
@@ -141,6 +144,10 @@ struct App {
     /// The unread count last shown on the Dock icon or in the title.
     badge: u64,
     tray: Option<tray::Tray>,
+    /// ADR-106: when the warning starts, known also while locked, and when
+    /// it last rang.
+    silence_due: Option<u64>,
+    silence_rang: Option<Instant>,
 }
 
 impl App {
@@ -190,9 +197,15 @@ impl eframe::App for App {
             .as_mut()
             .is_some_and(|tray| tray.update_window(ctx, self.settings.keep_in_tray));
         // Input after the time is up does not count: the check below locks.
-        if !hidden && ctx.input(|i| !i.events.is_empty()) {
-            self.idle.touch(self.settings.lock_after());
+        if !hidden
+            && ctx.input(|i| !i.events.is_empty())
+            && self.idle.touch(self.settings.lock_after())
+            && ctx.input(|i| i.events.iter().any(silence::by_a_person))
+            && let Screen::Main(chat) = &mut self.screen
+        {
+            chat.engine.person_here();
         }
+        self.silence_ring();
         // Relay events arrive on a channel; a few checks a second are enough.
         // Polling for now; a waker from the relay task if latency matters.
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -298,7 +311,10 @@ impl eframe::App for App {
                     None => {}
                 },
                 Screen::Unlock(unlock) => match unlock_screen(ui, pal, unlock, path) {
-                    Some(Unlocked::Open(engine)) => self.screen = open(engine),
+                    Some(Unlocked::Open(mut engine)) => {
+                        engine.person_here();
+                        self.screen = open(engine);
+                    }
                     Some(Unlocked::Wiped) => wiped = true,
                     None => {}
                 },

@@ -1,6 +1,8 @@
 //! ADR-106: the windows of "If I go silent".
 
-use termchat_engine::engine::silence::{MAX_SILENCE_CONTACTS, SILENCE_DAYS, silence_message};
+use termchat_engine::engine::silence::{
+    MAX_SILENCE_CONTACTS, SILENCE_DAYS, silence_locks, silence_message,
+};
 
 use super::*;
 
@@ -85,10 +87,7 @@ impl Main {
 
     fn silence_setup(&self, settings: &Settings) -> Popup {
         if settings.lock_minutes != 0 {
-            return Popup::Notice(format!(
-                "A locked app sends nothing, and this one locks after {} min idle. First choose \"lock after: never\" in Settings.\n\nBetter still, keep the message on a computer that is always on: set it up there, then leave \"termchat daemon\" running.",
-                settings.lock_minutes.clamp(1, 30)
-            ));
+            return Popup::Notice(silence_locks(settings.lock_minutes));
         }
         let now = self.engine.silence_plan();
         let plan = Plan {

@@ -13,6 +13,7 @@ use termchat_engine::{data, themes};
 use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
+use crate::silence::Silence;
 
 /// A message acted on from a dialog went meanwhile (it expired, or was deleted).
 const GONE: &str = "the message is gone";
@@ -47,6 +48,8 @@ pub enum Dialog {
     Calls,
     /// ADR-102: Books goes off and there are some: erase or keep?
     BooksOff,
+    /// ADR-106.
+    Silence(Silence),
     /// ADR-104: a book added again, and the copy that was here.
     ReplaceBook {
         title: String,
@@ -3429,8 +3432,19 @@ impl Chat {
                                 "Your contacts are told, and their app does not record one for you. One that comes anyway, in a group too, is erased.",
                             );
                         }
+                        // ADR-106.
+                        let mut silent = self.engine.silence().is_some();
+                        if ui.checkbox(&mut silent, "If I go silent").changed() {
+                            next = Some(self.silence_open(s));
+                        }
+                        hint(
+                            ui,
+                            p,
+                            "A message for people you choose, sent once if you use none of your devices for days.",
+                        );
                     }
                     4 => {
+                        let mut lock = s.lock_minutes;
                         egui::Grid::new("settings-lock")
                             .num_columns(2)
                             .spacing([24.0, 10.0])
@@ -3441,15 +3455,19 @@ impl Chat {
                                     .selected_text(lock_label(s.lock_minutes))
                                     .show_ui(ui, |ui| {
                                         for m in LOCK_CHOICES {
-                                            ui.selectable_value(
-                                                &mut s.lock_minutes,
-                                                m,
-                                                lock_label(m),
-                                            );
+                                            ui.selectable_value(&mut lock, m, lock_label(m));
                                         }
                                     });
                                 ui.end_row();
                             });
+                        // ADR-106: a locked app sends nothing.
+                        match s.lock_minutes == 0
+                            && lock != 0
+                            && self.engine.silence_plan().is_some()
+                        {
+                            true => next = Some(Dialog::Silence(Silence::Lock(lock))),
+                            false => s.lock_minutes = lock,
+                        }
                         hint(
                             ui,
                             p,
@@ -4082,6 +4100,7 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::Silence(window) => self.silence_window(ui, p, s, window),
             Dialog::BooksOff => {
                 ui.heading("Turn off Books");
                 ui.label(
@@ -4489,7 +4508,7 @@ fn section(ui: &mut egui::Ui, p: &Pal, title: &str) {
 
 /// A dialog's action row, on the right where the eye goes. Right to left:
 /// the first button added is the rightmost, so the main action goes first.
-fn actions<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn actions<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
             .inner
@@ -4509,7 +4528,7 @@ fn close_button(ui: &mut egui::Ui) -> bool {
     actions(ui, close_clicked)
 }
 
-fn hint(ui: &mut egui::Ui, p: &Pal, text: &str) {
+pub(crate) fn hint(ui: &mut egui::Ui, p: &Pal, text: &str) {
     ui.label(RichText::new(text).small().color(p.dim));
 }
 
@@ -4545,7 +4564,7 @@ fn status_ends(engine: &termchat_engine::Engine) -> Vec<(String, Option<u64>)> {
 }
 
 /// The main button and Cancel. Returns (main clicked, keep open).
-fn buttons(ui: &mut egui::Ui, p: &Pal, main: &str) -> (bool, bool) {
+pub(crate) fn buttons(ui: &mut egui::Ui, p: &Pal, main: &str) -> (bool, bool) {
     ui.add_space(10.0);
     actions(ui, |ui| {
         let width = 24.0 + 8.0 * main.chars().count() as f32;
@@ -4657,7 +4676,7 @@ pub(crate) fn ai_notice(base_url: &str) -> (String, String) {
     (first, second)
 }
 
-fn error_line(ui: &mut egui::Ui, p: &Pal, error: &str) {
+pub(crate) fn error_line(ui: &mut egui::Ui, p: &Pal, error: &str) {
     if !error.is_empty() {
         ui.label(RichText::new(error).color(p.danger));
     }

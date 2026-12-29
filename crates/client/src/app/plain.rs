@@ -6,7 +6,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 mod lines;
 mod terminal;
-pub(crate) use lines::local;
 pub use terminal::run;
 
 fn number<T: PartialEq>(list: &mut Vec<T>, key: T) -> usize {
