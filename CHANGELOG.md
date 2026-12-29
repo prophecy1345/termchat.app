@@ -3,6 +3,19 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.103.0
+
+- **If I go silent** (ADR-106): a message for up to five contacts that goes out
+  if you use none of your devices for 2 to 30 days. Your devices warn you for a
+  day first. Off by default: Settings → Features. One device keeps the message
+  and sends it. It is not an emergency service: that device has to be on, online
+  and unlocked. The surest place is a linked computer that runs `termchat daemon`.
+- **`termchat alive`** says at a terminal that you are here. It asks for your
+  password, so a script cannot say it for you.
+- **After restoring a backup** a group no longer stays unreadable because a
+  member used an old key of yours: the restored device replaces those first
+  (ADR-073, amendment 2).
+
 ## 0.102.1
 
 - **Sent text no longer comes back.** If the app was closed right after a send,
