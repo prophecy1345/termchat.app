@@ -48,6 +48,7 @@ After the update to 0.17, link your other devices again: device lists now carry 
 - **A lost linked device**: remove it from the main one, and link another. Backups are made on the main device only; a linked one does not ask for one. [Books](books.md#books-and-backups) that are only on a linked device are in no backup.
 - **A lost main device**: the linked devices keep working, but devices can no longer be added or removed. Restore the main device from its backup ([Backups, locking, wiping](safety.md)); its sessions with contacts start anew. A restore drops the linked devices, and contacts stop writing to them: link them again.
 - **The duress password** wipes only the device it is typed on.
+- **[If I go silent](silence.md)**: the message lies on one device. Remove that device and it is off; your other devices say so.
 
 ## What others learn
 

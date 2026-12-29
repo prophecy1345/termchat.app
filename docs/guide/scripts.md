@@ -35,6 +35,7 @@ description: "Send end-to-end encrypted messages from a shell script, cron job, 
 | `sign --detached FILE` | creates a separate FILE.tcsig signature |
 | `verify [--contacts] [FILE [FILE.tcsig]]` | checks a signature and optionally looks up the key in contacts |
 | `daemon [--allow-sign]` | keeps the identity open on Linux and macOS. Signing requires explicit permission |
+| `alive` | says that you are here, for [If I go silent](silence.md); asks for the password at the keyboard, never from a file |
 
 Commands that open the identity take `--password-file PATH` or `--password-stdin` for the password. Relay commands take `--timeout SECS` (60 by default). The state folder is `TERMCHAT_HOME`, or `~/.termchat`.
 
@@ -264,7 +265,7 @@ done
 ```
 
 - The daemon listens on `daemon.sock` in the state folder, mode `600`, and lets in only its own user. Nothing listens on the network.
-- **While it runs, the password and the keys are in its memory, and any process of that user can send through it.** Give it a server identity under a user of its own, never your main identity.
+- **While it runs, the password and the keys are in its memory, and any process of that user can send through it.** Give it a server identity under a user of its own, never your main identity. The one exception is a linked device of yours that keeps a message for [If I go silent](silence.md#on-a-computer-that-is-always-on).
 - A document you send is read by the command, not the daemon; a `recv --save-dir` folder must exist before you ask.
 - It stops on SIGTERM or Ctrl+C: up to 5 s for the relay to take what was just sent, then it saves. On Windows there is no daemon.
 

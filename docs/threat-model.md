@@ -460,6 +460,23 @@ that shows when someone was active, for as long as Prometheus keeps it.
   and the sender hears nothing of it. On Android the screen stays on for up to
   10 minutes after the last turn, so someone near can read it for longer; the
   lock timer is not changed by that.
+- **"If I go silent" (ADR-106).** Off by default. The text, the contacts and the
+  days lie in the encrypted state of the one device that sends; they are in no
+  backup. The relay stores neither the text nor a date, but it can hold back the
+  small messages between a person's own devices and so cause a false alarm, or
+  hold back the message itself. From those messages, about one in 12 hours from
+  each device in use and more while the warning stands, and from up to five that
+  leave within a minute, it can guess that this is in use. A device that is off,
+  offline, locked or taken sends nothing, and nobody learns of it. Whoever holds
+  one of the person's devices unlocked can keep the count going, and on the one
+  that keeps the message read, change or stop it; so can someone who forces the
+  person to open the app. The duress password there erases it, and nothing is
+  sent. A `termchat daemon` that keeps it holds the keys of a linked device in
+  memory, as a service with the password in a file: whoever takes that computer
+  reads the chats on it. On Android the date of the warning lies unencrypted in
+  the app's settings, so that a locked app can warn: it shows that this is on
+  and, to about ten minutes, when the phone was last used. The contacts learn
+  once that the person was away for so many days.
 - **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
   can be `Calculator` or `Notes`, and notifications take that name as their
   title. Android's app list, app info, the store and the header of every

@@ -15,6 +15,7 @@ These pages say how to use it, step by step. Each section stands on its own; the
 - Moving to a new device, or worried about losing it: [Backups, locking, wiping](safety.md).
 - Talking by voice, off by default: [Voice calls](calls.md) and [voice messages](messages.md#voice-messages).
 - Reading FB2 and EPUB, off by default: [Books](books.md).
+- A message that goes out if you stop opening the app, off by default: [If I go silent](silence.md).
 - A trip where your phone may be searched: [Travelling](travel.md).
 - A small screen or a home-made device: [Raspberry Pi and cyberdecks](raspberry-pi.md).
 - Messages from a server or a script: [Scripts and servers](scripts.md).

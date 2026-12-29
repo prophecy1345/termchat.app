@@ -153,6 +153,7 @@ the same pages are in [docs/guide](docs/guide/):
   [Android](docs/guide/android.md) · [Tor and bridges](docs/guide/tor.md)
 - [Backups, locking, wiping](docs/guide/safety.md) ·
   [Travelling](docs/guide/travel.md) ·
+  [If I go silent](docs/guide/silence.md) ·
   [Settings and data](docs/guide/settings.md) ·
   [Scripts and servers](docs/guide/scripts.md) ·
   [Raspberry Pi and cyberdecks](docs/guide/raspberry-pi.md) ·

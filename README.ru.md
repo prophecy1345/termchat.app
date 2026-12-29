@@ -153,6 +153,7 @@ irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/ins
   [Android](docs/guide/android.ru.md) · [Tor и мосты](docs/guide/tor.ru.md)
 - [Копии, блокировка, стирание](docs/guide/safety.ru.md) ·
   [Поездка](docs/guide/travel.ru.md) ·
+  [Если я замолчу](docs/guide/silence.ru.md) ·
   [Настройки и данные](docs/guide/settings.ru.md) ·
   [Скрипты и серверы](docs/guide/scripts.ru.md) ·
   [Raspberry Pi и кибердеки](docs/guide/raspberry-pi.ru.md) ·

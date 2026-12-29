@@ -19,6 +19,7 @@ Do this a few days ahead, not at the airport.
 - **Linked devices.** A restore drops them: link them again.
 - **Messages in between.** What people send between the backup and the first connection of the restored app may never open. Warn those who matter.
 - **Your contacts on the trip.** The phone does not have them.
+- **[If I go silent](silence.md)**, if you use it: the message is in no backup. Turn it off before you go, or a device of yours that nobody opens at home may send it.
 
 ## Way 1: the account stays on a computer at home
 

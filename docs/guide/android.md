@@ -78,6 +78,10 @@ Recording [voice messages](messages.md#voice-messages) has a switch of its own n
 
 Off by default: [Books](books.md), a reader for FB2 and EPUB. Locking closes the book and stops adding one.
 
+## If I go silent
+
+Off by default: [a message for people you choose](silence.md), sent if you use none of your devices for days. Where the phone keeps it, **Stay connected in the background** has to stay on.
+
 ## Privacy on the phone
 
 - The app's screen cannot be captured: screenshots and the recent-apps preview stay blank.
