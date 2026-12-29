@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.102.1
+
+- **Sent text no longer comes back.** If the app was closed right after a send,
+  the same text could stand in the input again, ready to be sent twice.
+- **Group messages that arrive before the sender's key** are kept up to 1000,
+  not 50, and show once the key comes. Before, the rest was lost without a word.
+- **After restoring a backup** a group could stay unreadable for up to a week if
+  its members had just exchanged keys. They now answer three restores an hour,
+  not one (ADR-073, amendment 1).
+
 ## 0.102.0
 
 - **A footnote leads to its note at once** (ADR-104, amendment 3), on the

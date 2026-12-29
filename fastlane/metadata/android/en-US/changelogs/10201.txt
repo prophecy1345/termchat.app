@@ -1,0 +1,1 @@
+Sent text no longer comes back to the input when the app closes right after a send. Group messages that arrive before the sender's key are kept, up to 1000 instead of 50, and show once the key comes. After you restore a backup, group members send you their keys again up to three times an hour, so a group no longer stays unreadable because of an exchange just before.
