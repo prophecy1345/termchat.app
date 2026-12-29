@@ -2950,6 +2950,7 @@ impl Engine {
     fn accepted(&mut self, client_id: u64) {
         self.answered(client_id);
         self.set_status(client_id, Status::Sent);
+        self.sign_accepted(client_id);
         self.goodbye_done(Some(client_id));
     }
 
@@ -3635,7 +3636,7 @@ impl Engine {
                         Body::SilenceWatch { seq, device, due } => {
                             self.watch_heard(i, data::SilenceWatch { seq, device, due });
                         }
-                        Body::SignOfLife { at } => self.sign_heard(i, at),
+                        Body::SignOfLife { at, ago } => self.sign_heard(i, at, ago),
                         _ => {}
                     }
                 }
@@ -4159,6 +4160,7 @@ impl Engine {
             self.claiming.clear();
             for g in 0..self.data.groups.len() {
                 if !self.data.groups[g].left {
+                    self.claim_stale_key(g);
                     self.share_key(g);
                 }
             }

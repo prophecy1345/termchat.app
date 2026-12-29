@@ -489,15 +489,17 @@ bookmarks. The marked text itself is not sent. What goes over the receiver's lim
 
 ```
 Body += SilenceWatch { seq: u64, device: [u8; 32], due: Option<u64> }
-      | SignOfLife { at: u64 }
+      | SignOfLife { at: u64, ago: u64 }
 ```
 
 "If I go silent" (ADR-106, `Understands` level 34), directly between devices on our
 own list, never to a contact, in a group or a `Copy`. `device` keeps the message and
 starts to warn at `due`, in Unix seconds; `None`: off. The larger `(seq, device)`
 wins, and off is final for its `seq`. An older word is answered with the later one.
-`SignOfLife` says that the sending device was used at `at`; the keeper takes no
-time later than its own clock and answers with `SilenceWatch`.
+`SignOfLife` says that the sending device was used at `at`, `ago` seconds before it
+was sent, both by the sender's clock. If the keeper had read all that waited in that
+queue, it counts `ago` back from its own clock; else it takes `at`, never later than
+its own clock. It answers with `SilenceWatch`.
 
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 

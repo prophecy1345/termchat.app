@@ -599,7 +599,7 @@ async fn execute(a: &Args) -> Result<(), Fail> {
     }
     #[cfg(unix)]
     if a.command == "alive"
-        && let Some(answer) = daemon::alive(&data::home(), || password(a, false)).await
+        && let Some(answer) = daemon::alive(&data::home(), a.timeout, || password(a, false)).await
     {
         return answer;
     }
@@ -821,7 +821,16 @@ async fn pump(e: &mut Engine, deadline: Instant, done: impl Fn(&Engine) -> bool)
             () = tokio::time::sleep(Duration::from_millis(200)) => {}
         }
         e.tick();
+        say_warning(e);
         e.happened.clear();
+    }
+}
+
+/// ADR-106: the count runs in a command too, so the warning shows there.
+/// Others may read this: nothing about the reason.
+fn say_warning(e: &mut Engine) {
+    if e.silence_warns() {
+        eprintln!("termchat: open termchat.app or run termchat alive");
     }
 }
 

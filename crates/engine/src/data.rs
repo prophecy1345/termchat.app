@@ -2706,6 +2706,7 @@ impl Data {
             c.lora = Lora::default();
             c.calls = Choice::default();
             c.turns = Turns::default();
+            c.silence_told = None;
         }
         self.near_filler = None;
         for g in &mut self.groups {

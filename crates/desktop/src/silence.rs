@@ -40,15 +40,28 @@ pub struct Plan {
     error: String,
 }
 
-/// Whether `e` shows that somebody is here. A mouse on a shaking table moves
-/// by itself, and focus comes and goes with other windows.
-pub(crate) fn by_a_person(e: &egui::Event) -> bool {
+/// Whether `events` of one frame show that somebody is here. A mouse on a
+/// shaking table moves by itself, focus comes and goes with other windows, and
+/// a book on the keyboard holds a key down for days.
+pub(crate) fn by_a_person(events: &[egui::Event]) -> bool {
+    use egui::Event;
+    let held = |e: &Event| matches!(e, Event::Key { repeat: true, .. });
+    let typed = !events.iter().any(held);
+    events.iter().any(|e| match e {
+        Event::Text(_) => typed,
+        e => one_by_a_person(e),
+    })
+}
+
+fn one_by_a_person(e: &egui::Event) -> bool {
     use egui::Event;
     matches!(
         e,
-        Event::Key { pressed: true, .. }
-            | Event::PointerButton { pressed: true, .. }
-            | Event::Text(_)
+        Event::Key {
+            pressed: true,
+            repeat: false,
+            ..
+        } | Event::PointerButton { pressed: true, .. }
             | Event::Paste(_)
             | Event::Copy
             | Event::Cut
@@ -266,7 +279,7 @@ impl Chat {
     }
 
     fn silence_went(&mut self, ui: &mut egui::Ui, p: &Pal) -> bool {
-        ui.heading("Your message went out");
+        ui.heading("You were silent");
         ui.label(self.engine.silence_went());
         ui.add_space(10.0);
         let (mut back, mut quiet, mut later) = (false, false, false);
@@ -503,7 +516,7 @@ mod tests {
         chat(&mut app).engine.data.silence.sent = vec![([1; 32], now())];
         chat(&mut app).step(true, false, false);
         let shown = w.shown(&mut app);
-        assert!(shown.contains("Your message went out"), "{shown}");
+        assert!(shown.contains("You were silent"), "{shown}");
         w.click(&mut app, "Later");
         chat(&mut app).step(true, false, false);
         assert!(chat(&mut app).dialog.is_none(), "once");
@@ -522,13 +535,22 @@ mod tests {
     #[test]
     fn a_mouse_that_only_moves_is_nobody() {
         use egui::Event;
-        assert!(by_a_person(&Event::Paste("x".into())));
+        assert!(by_a_person(&[Event::Paste("x".into())]));
+        let key = |repeat| Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(by_a_person(&[key(false), Event::Text("a".into())]));
+        assert!(!by_a_person(&[key(true), Event::Text("a".into())]));
         for e in [
             Event::PointerMoved(egui::Pos2::ZERO),
             Event::PointerGone,
             Event::WindowFocused(true),
         ] {
-            assert!(!by_a_person(&e), "{e:?}");
+            assert!(!by_a_person(std::slice::from_ref(&e)), "{e:?}");
         }
     }
 }

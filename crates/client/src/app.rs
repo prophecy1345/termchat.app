@@ -61,6 +61,10 @@ fn timer_step(now: Option<u32>) -> String {
     format!("{} → {}", name(now), name(next_timer(now)))
 }
 
+/// Terminals repeat a held key without saying so, the first time after a
+/// longer pause.
+const HELD: Duration = Duration::from_secs(1);
+
 pub struct App {
     pub screen: Screen,
     pub path: PathBuf,
@@ -71,6 +75,8 @@ pub struct App {
     drag: bool,
     /// Whether the terminal window has focus; `None` until it says.
     pub focused: Option<bool>,
+    /// The last key and when: a key held down is nobody (ADR-106).
+    pressed: Option<(KeyEvent, Instant)>,
     /// New-message cards, oldest first.
     pub toasts: Vec<Toast>,
     last_sound: Option<Instant>,
@@ -600,6 +606,7 @@ impl App {
             hits: RefCell::default(),
             drag: false,
             focused: None,
+            pressed: None,
             toasts: Vec::new(),
             last_sound: None,
             call_rang: None,
@@ -766,7 +773,9 @@ impl App {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
-        if self.idle_lock(true) {
+        let last = self.pressed.replace((k, Instant::now()));
+        let held = last.is_some_and(|(was, at)| was == k && at.elapsed() < HELD);
+        if self.idle_lock(!held) {
             return;
         }
         if self.scroll_window(k.code) {

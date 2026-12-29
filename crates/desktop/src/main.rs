@@ -200,7 +200,7 @@ impl eframe::App for App {
         if !hidden
             && ctx.input(|i| !i.events.is_empty())
             && self.idle.touch(self.settings.lock_after())
-            && ctx.input(|i| i.events.iter().any(silence::by_a_person))
+            && ctx.input(|i| silence::by_a_person(&i.events))
             && let Screen::Main(chat) = &mut self.screen
         {
             chat.engine.person_here();

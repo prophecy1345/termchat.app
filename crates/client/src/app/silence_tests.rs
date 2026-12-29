@@ -136,6 +136,14 @@ async fn the_warning_stands_until_a_person_comes() {
     press(&mut app, KeyCode::Down);
     app.on_tick();
     assert!(!main(&mut app).engine.silence().unwrap().warning);
+    // A key that is held down goes on by itself.
+    late(&mut app);
+    press(&mut app, KeyCode::Down);
+    app.on_tick();
+    assert!(main(&mut app).engine.silence().unwrap().warning);
+    press(&mut app, KeyCode::Up);
+    app.on_tick();
+    assert!(!main(&mut app).engine.silence().unwrap().warning);
 
     app.lock();
     app.on_tick();
@@ -159,7 +167,7 @@ async fn who_got_it_shows_once() {
     assert!(matches!(silence(&mut app), Some(Silence::Show)));
     let shot = draw(&app, (100, 30)).all();
     assert!(
-        shot.contains("your message went out") && shot.contains("b I am back"),
+        shot.contains("you were silent") && shot.contains("b I am back"),
         "{shot}"
     );
     press(&mut app, KeyCode::Esc);

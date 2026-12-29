@@ -57,6 +57,12 @@ pub(super) struct SilenceRun {
     ran: Duration,
     /// The last sign that went to the keeper: when (`clock`), and of which use.
     tried: Option<(Duration, u64)>,
+    /// Its frame, until the relay has it.
+    unsent: Option<u64>,
+    /// The person was here, also before we heard that a keeper asks for it.
+    here: u64,
+    /// The warning was said by a program without a screen.
+    said: bool,
     /// Our devices to tell who the keeper is.
     asked: BTreeSet<Ed25519Key>,
     /// When each contact's message goes.
@@ -116,9 +122,12 @@ pub fn silence_locks(minutes: u64) -> String {
     )
 }
 
+/// How the message starts, for its reader and for us to find it again.
+const FIRST_WORDS: &str = "Sent automatically: ";
+
 /// The message as the contacts get it.
 pub fn silence_message(days: u16, text: &str) -> String {
-    let first = format!("Sent automatically: I have not opened termchat.app for {days} days.");
+    let first = format!("{FIRST_WORDS}I have not opened termchat.app for {days} days.");
     match text.trim() {
         "" => first,
         text => format!("{first}\n\n{text}"),
@@ -172,10 +181,21 @@ impl Engine {
 
     /// Who got the message, and when.
     pub fn silence_went(&self) -> String {
-        let mut text = String::from("You were silent, so your message went to:");
+        let mut text = String::from("You were silent for days. Your message:");
         for (k, at) in self.silence_sent() {
             let who = self.silence_names(&[*k]);
-            text += &format!("\n{who} · {}", show_event_time(*at));
+            let sent = self.index(k).and_then(|i| {
+                let mut all = self.data.contacts[i].messages.iter().rev();
+                all.find(|m| m.mine && m.text.starts_with(FIRST_WORDS))
+            });
+            let how = match sent.map(|m| &m.status) {
+                Some(Status::Queued | Status::Sending(_)) => {
+                    "not sent yet, waits for the relay".into()
+                }
+                Some(Status::Failed(why)) => format!("not sent: {why}"),
+                _ => format!("sent {}", show_event_time(*at)),
+            };
+            text += &format!("\n{who} · {how}");
         }
         text + "\nIt is off now. \"I am back\" sends them one line saying so."
     }
@@ -238,6 +258,9 @@ impl Engine {
         let c = self.writable(i)?;
         if c.notes || c.ai || self.is_request(&c.key) {
             return Err("choose people from your contacts".into());
+        }
+        if c.request_pending || c.theirs.is_none() {
+            return Err("they have not accepted your request yet".into());
         }
         if c.no_history {
             return Err("a chat without history keeps nothing for later".into());
@@ -308,11 +331,12 @@ impl Engine {
     /// The person is here: a password typed, a key, a click, a touch. Never
     /// for what a script does or the app does by itself. Cheap.
     pub fn person_here(&mut self) {
+        self.silence_run.here = now();
         let s = &mut self.data.silence;
         let Some(w) = s.watch.as_mut().filter(|w| w.due.is_some()) else {
             return;
         };
-        s.used = now();
+        s.used = self.silence_run.here;
         // The keeper knows at once; the others wait for its word.
         if let Some(plan) = &s.plan {
             w.due = Some(s.used + u64::from(plan.days) * DAY);
@@ -344,9 +368,24 @@ impl Engine {
         }
     }
 
-    /// The keeper is this device, or was told of the last use, or need not be.
+    /// The keeper is this device, or the relay has our word for it, or it
+    /// need not be told.
     pub fn sign_given(&self) -> bool {
-        self.silence_run.tried.is_some() || !self.owes_sign(now())
+        let run = &self.silence_run;
+        (run.tried.is_some() && run.unsent.is_none()) || !self.owes_sign(now())
+    }
+
+    /// The relay has frame `client_id`.
+    pub(super) fn sign_accepted(&mut self, client_id: u64) {
+        self.silence_run.unsent.take_if(|id| *id == client_id);
+    }
+
+    /// For a program without a screen: `true` once when the warning starts.
+    /// Not to someone who was here just now: the keeper hears of that.
+    pub fn silence_warns(&mut self) -> bool {
+        let here = self.silence_run.here;
+        let warning = self.silence().is_some_and(|s| s.warning && here < s.due);
+        !std::mem::replace(&mut self.silence_run.said, warning) && warning
     }
 
     /// Who got the message, and when; until `silence_seen`.
@@ -388,12 +427,17 @@ impl Engine {
         self.silence_run = SilenceRun::default();
     }
 
-    /// Our device `i` was used.
-    pub(super) fn sign_heard(&mut self, i: usize, at: u64) {
+    /// Our device `i` was used at `at`, `ago` seconds before it said so.
+    pub(super) fn sign_heard(&mut self, i: usize, at: u64, ago: u64) {
+        // Amendment 2: what did not wait at the relay was sent just now, so
+        // the two clocks need not agree. Else a clock ahead buys no time.
+        let at = match self.caught_up(i) {
+            true => now().saturating_sub(ago),
+            false => at.min(now()),
+        };
         let s = &mut self.data.silence;
-        // A clock ahead must not buy time.
         if s.plan.is_some() {
-            s.used = s.used.max(at.min(now()));
+            s.used = s.used.max(at);
         }
         // It asks because it does not know better, so it is answered, also by
         // one that is the keeper no more: a lost word heals here.
@@ -438,6 +482,8 @@ impl Engine {
             w => {
                 *w = Some(heard);
                 s.known = 0;
+                // Whoever unlocked us before this word came was here too.
+                s.used = s.used.max(self.silence_run.here);
                 if heard.device == me {
                     // Of ours, and we know nothing of it: it is off.
                     w.iter_mut().for_each(|w| w.due = None);
@@ -503,7 +549,10 @@ impl Engine {
         }
         if w.due.is_some() {
             // A clock set back must not leave us silent for years.
-            self.data.silence.used = self.data.silence.used.min(t);
+            let s = &mut self.data.silence;
+            s.used = s.used.min(t);
+            s.known = s.known.min(t);
+            self.silence_run.saved_used = self.silence_run.saved_used.min(t);
             match w.device == me {
                 true => {
                     self.silence_prune();
@@ -664,8 +713,10 @@ impl Engine {
         if (self.silence_run.tried).is_some_and(|(at, _)| clock().saturating_sub(at) < wait) {
             return;
         }
-        if self.silence_tell(w.device, Body::SignOfLife { at: used }) {
+        let ago = t.saturating_sub(used);
+        if let Some(id) = self.silence_tell(w.device, Body::SignOfLife { at: used, ago }) {
             self.silence_run.tried = Some((clock(), used));
+            self.silence_run.unsent = Some(id);
         }
     }
 
@@ -701,7 +752,7 @@ impl Engine {
                 device: w.device,
                 due: w.due,
             };
-            if self.silence_tell(key, body)
+            if self.silence_tell(key, body).is_some()
                 && let Some(i) = self.index(&key)
             {
                 self.silence_run.asked.remove(&key);
@@ -711,12 +762,12 @@ impl Engine {
         }
     }
 
-    /// To a device of ours, if its relay can be reached now; `false`: later.
-    fn silence_tell(&mut self, key: Ed25519Key, body: Body) -> bool {
+    /// To a device of ours, if its relay can be reached now: the frame's id.
+    fn silence_tell(&mut self, key: Ed25519Key, body: Body) -> Option<u64> {
         if self.own_away(&key) || !self.has_session(&key) {
-            return false;
+            return None;
         }
-        self.transmit(&key, body).is_ok()
+        self.transmit(&key, body).ok()
     }
 }
 

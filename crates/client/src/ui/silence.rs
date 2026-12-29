@@ -72,7 +72,7 @@ fn sent(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main) {
         ("d do not write", false, key(KeyCode::Char('d'))),
         ("esc later", false, key(KeyCode::Esc)),
     ];
-    window(f, t, h, "your message went out", lines, &buttons, 60, false);
+    window(f, t, h, "you were silent", lines, &buttons, 60, false);
 }
 
 fn to(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, (plan, at): (&Plan, usize)) {

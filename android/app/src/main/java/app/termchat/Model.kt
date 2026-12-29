@@ -881,6 +881,9 @@ class Model(private val context: Context) : Listener {
         lastInput = SystemClock.elapsedRealtime()
     }
 
+    /** A clock on the screen moved on: nobody did that (ADR-106). */
+    fun redraw() { version++ }
+
     /** After the user changed something: the engine only reports the relay's changes.
      *  A sign of life too: what a screen reader presses comes without a touch. */
     fun changed() { here(); version++; armReminder(); callSync(); voiceSync() }

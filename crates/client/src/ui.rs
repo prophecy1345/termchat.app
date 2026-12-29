@@ -2102,6 +2102,7 @@ fn manual() -> &'static str {
             include_str!("../../../docs/guide/terminal.md"),
             include_str!("../../../docs/guide/safety.md"),
             include_str!("../../../docs/guide/tor.md"),
+            include_str!("../../../docs/guide/silence.md"),
             include_str!("../../../docs/guide/settings.md"),
             include_str!("../../../docs/guide/scripts.md"),
             include_str!("../../../docs/guide/trouble.md"),

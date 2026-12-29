@@ -86,7 +86,9 @@ A group held after a restore (ADR-087) burns its old keys while it is held: this
 
 **Found while building.** The core takes a member's group key only once we have a session of our own in that group. Waiting for the burning moved the start of that session, and a key that came over a chat meanwhile was lost: the first version failed in 16 runs of 24. The session now starts in the restore itself, before any connection. It is handed to nobody until the burning is done.
 
-**The price.** One more round trip per group after a restore. Usually two or three claims of the 30 an hour the relay allows a connection, and each group has its own. The relay can tell from a reader that claims its own keys that this device was restored. It does not learn which groups belong together. Nothing changes in the protocol or on the relay, so it works with older relays and older members.
+**Found in the audit of 2026-12-29.** A relay that refused a claim for a while (`RateLimited`, `NoKeys`) ended the wait although the old keys were still there. Now the mark stays until the relay reports none left; the device tries again after 15 seconds, one key at a time. If the limit is used up, that group waits longer.
+
+**The price.** One more round trip per key and group after a restore. Usually two or three claims of the 30 an hour the relay allows a connection, and each group has its own. The relay can tell from a reader that claims its own keys that this device was restored. It does not learn which groups belong together. Nothing changes in the protocol or on the relay, so it works with older relays and older members.
 
 **What remains.**
 

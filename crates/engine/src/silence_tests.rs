@@ -155,10 +155,30 @@ async fn a_sign_of_life_from_another_device_stops_it() {
     pump(&mut e, |e| !warned(&e[LAPTOP]) && !warned(&e[PHONE])).await;
     assert_eq!(e[LAPTOP].silence_plan().unwrap().warned, 0);
 
-    // A clock far ahead buys no time.
+    // Amendment 2: the phone's clock is years behind; what counts is how long
+    // ago it was by that clock. What an own device says buys no time.
     let i = e[LAPTOP].index(&phone).unwrap();
-    e[LAPTOP].sign_heard(i, u64::MAX);
+    quiet(&mut e[LAPTOP], 8);
+    e[LAPTOP].sign_heard(i, u64::MAX, 3 * DAY);
+    let used = e[LAPTOP].data.silence.used;
+    assert!(used.abs_diff(now() - 3 * DAY) < 5);
+    e[LAPTOP].sign_heard(i, 5, 60);
+    assert!(e[LAPTOP].data.silence.used.abs_diff(now() - 60) < 5);
+    // Older news moves nothing back, and no number breaks it.
+    let used = e[LAPTOP].data.silence.used;
+    e[LAPTOP].sign_heard(i, u64::MAX, u64::MAX);
+    assert_eq!(e[LAPTOP].data.silence.used, used);
+    // It may have waited at the relay: the time it names, never a later one.
+    quiet(&mut e[LAPTOP], 8);
+    (e[LAPTOP].links.values_mut()).for_each(|l| l.caught_up.clear());
+    e[LAPTOP].sign_heard(i, now() - 5 * DAY, 0);
+    assert!(e[LAPTOP].data.silence.used.abs_diff(now() - 5 * DAY) < 5);
+    e[LAPTOP].sign_heard(i, u64::MAX, 0);
     assert!(e[LAPTOP].data.silence.used <= now());
+    let mine = chat(&e[LAPTOP], phone).mine.as_ref().unwrap().recv_id;
+    (e[LAPTOP].links.values_mut()).for_each(|l| {
+        l.caught_up.insert(mine);
+    });
 
     quiet(&mut e[LAPTOP], 8);
     stand(&mut e[LAPTOP], WARNING);
@@ -244,7 +264,8 @@ async fn a_contact_has_no_say_in_it() {
         device: b,
         due: None,
     };
-    for body in [Body::SignOfLife { at: now() }, off] {
+    let sign = Body::SignOfLife { at: now(), ago: 0 };
+    for body in [sign, off] {
         let envelope = e[0].core().encrypt(&b, body).unwrap();
         e[1].receive(a, &envelope, &mut |_, _| {});
     }
@@ -483,4 +504,94 @@ fn the_alarm_comes_at_the_time_then_hourly() {
     assert_eq!(silence_alarm(1000, 4599), 4600);
     assert_eq!(silence_alarm(1000, 4600), 8200);
     assert_eq!(silence_alarm(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// Audit 2026-12-29: unlocked before the word of the keeper came, and a clock
+/// that ran ahead and was set right.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_unlock_and_a_corrected_clock_still_tell_the_keeper() {
+    let net = Net::new("silenceearly").await;
+    let mut e = four(&net).await;
+    let (laptop, bob) = (e[LAPTOP].me(), e[BOB].me());
+    e[PHONE].person_here();
+    let here = e[PHONE].silence_run.here;
+    keep(&mut e, LAPTOP, &[bob]);
+    quiet(&mut e[LAPTOP], 8);
+    pump(&mut e, |e| e[PHONE].silence().is_some()).await;
+    pump(&mut e, |e| e[LAPTOP].silence().unwrap().seen >= Some(here)).await;
+    assert!(!warned(&e[LAPTOP]));
+
+    settle(&mut e).await;
+    let x = &mut e[PHONE];
+    x.data.silence.known = now() + 3 * DAY;
+    x.silence_step(now(), Duration::ZERO);
+    assert!(x.data.silence.known <= now());
+    x.data.silence.watch.as_mut().unwrap().due = Some(now() - 1);
+    x.data.silence.used = now() + 5;
+    x.silence_run.tried = None;
+    assert!(x.owes_sign(now()) && !x.sign_given());
+    assert_eq!(x.data.silence.watch.unwrap().device, laptop);
+}
+
+/// Audit 2026-12-29: a request nobody answered yet is no contact to tell, and
+/// a message that waits is not called sent.
+#[tokio::test]
+async fn only_an_accepted_contact_and_only_a_sent_message() {
+    let (mut e, dir) = super::super::tests::offline("silence-queued");
+    e.data.push_person(super::super::tests::contact(4, "bob"));
+    let i = e.index(&[4; 32]).unwrap();
+    let theirs = e.data.contacts[i].theirs.take();
+    assert!(e.silence_takes(i).is_err());
+    e.data.contacts[i].theirs = theirs.or(Some(data::Addr {
+        relay_url: "ws://127.0.0.1:9".into(),
+        onion_url: None,
+        send_id: [1; 16],
+    }));
+    e.data.contacts[i].request_pending = true;
+    assert!(e.silence_takes(i).is_err());
+    e.data.contacts[i].request_pending = false;
+    e.silence_takes(i).unwrap();
+
+    let key = e.data.contacts[i].key;
+    e.keep_silence(&[i], "", 7).unwrap();
+    assert!(e.silence_send(key, now()));
+    e.silence_over();
+    assert!(e.silence_went().contains("not sent yet"));
+    e.data.contacts[i].messages.last_mut().unwrap().status = Status::Failed("full".into());
+    assert!(e.silence_went().contains("not sent: full"));
+    e.data.contacts[i].messages.last_mut().unwrap().status = Status::Sent;
+    assert!(!e.silence_went().contains("not sent"));
+
+    e.data.contacts[i].silence_told = Some(SilenceTold { seq: 1, due: None });
+    let mut backup = e.data.clone();
+    backup.strip_conversations();
+    assert!(backup.contacts.iter().all(|c| c.silence_told.is_none()));
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A program without a screen says the warning once, again for the next one.
+#[tokio::test]
+async fn a_command_says_the_warning_once() {
+    let (mut e, dir) = super::super::tests::offline("silence-says");
+    let due = |e: &mut Engine, due| {
+        let (seq, device) = (1, e.me());
+        e.data.silence.watch = Some(SilenceWatch {
+            seq,
+            device,
+            due: Some(due),
+        });
+    };
+    for _ in 0..2 {
+        due(&mut e, now() - 1);
+        assert!(e.silence_warns() && !e.silence_warns());
+        due(&mut e, now() + DAY);
+        assert!(!e.silence_warns());
+    }
+    // Not to who is here while the keeper has yet to hear of it.
+    due(&mut e, now() - 1);
+    e.silence_run.here = now();
+    assert!(!e.silence_warns());
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
 }

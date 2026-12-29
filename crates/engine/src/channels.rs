@@ -1018,13 +1018,16 @@ mod tests {
         assert!(e.group_link_up(g));
         assert_eq!(e.data.groups[g].stale_keys, None);
 
-        // The relay refuses: waiting on would help nobody.
+        // The relay refuses for now: the keys are still there, so is the wait.
         e.data.groups[g].stale_keys = Some([8; 16]);
         let refused = ServerFrame::Error {
             client_id: None,
-            code: proto::ErrorCode::NoKeys,
+            code: proto::ErrorCode::RateLimited,
         };
+        e.reclaim = None;
         e.on_relay((link.clone(), Event::Frame(refused)));
+        assert!(!e.group_link_up(g) && e.reclaim.is_some());
+        count(&mut e, 0);
         assert!(e.group_link_up(g));
         // A move gave us a new reader: the old one's keys do not matter.
         e.data.groups[g].stale_keys = Some([1; 16]);

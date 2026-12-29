@@ -1004,7 +1004,7 @@ fun SlowLine(m: Model, channel: app.termchat.engine.ChannelView?) {
     val wait = channel.slowWait
     if (wait != null) LaunchedEffect(wait) {
         kotlinx.coroutines.delay(1000)
-        m.changed()
+        m.redraw()
     }
     Text(
         if (wait != null) "Slow mode: next message in $wait s" else "Slow mode: one message every ${slowLabel(channel.slow)}",

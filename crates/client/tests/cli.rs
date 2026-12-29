@@ -189,6 +189,29 @@ async fn only_the_password_tells_the_daemon_that_we_are_alive() {
     e.edit(at, |_| {});
     drop(e);
 
+    // ADR-106, question 2: the main device keeps it, so no daemon there.
+    let out = Command::new(env!("CARGO_BIN_EXE_termchat"))
+        .env("TERMCHAT_HOME", &dir)
+        .args(["daemon", "--password-file", pw.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("only on a linked device"), "{why}");
+    let Ok(termchat_engine::Unlocked::Open(mut e)) =
+        Engine::unlock_offline(&path, PASSWORD.as_bytes())
+    else {
+        panic!("not opened")
+    };
+    e.data.primary = Some(termchat_core::proto::Identity {
+        ed25519: [9; 32],
+        curve25519: [9; 32],
+        signature: [9; 64],
+    });
+    e.edit(at, |c| c.understands = u16::MAX);
+    drop(e);
+
     let daemon = || {
         let _ = std::fs::remove_file(dir.join("daemon.sock"));
         let child = Command::new(env!("CARGO_BIN_EXE_termchat"))

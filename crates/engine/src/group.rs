@@ -2296,6 +2296,16 @@ impl Engine {
         reader.is_some() && group.stale_keys == reader
     }
 
+    /// One stale key, taken by ourselves and thrown away.
+    pub(super) fn claim_stale_key(&mut self, g: usize) {
+        if self.keys_stale(g)
+            && let Some(r) = &self.data.groups[g].reader
+        {
+            let send_id = r.send_id;
+            self.group_send(g, ClientFrame::ClaimKey { send_id });
+        }
+    }
+
     /// The stale keys are gone: what waited goes.
     fn stale_keys_gone(&mut self, g: usize) {
         self.data.groups[g].stale_keys = None;
@@ -2880,14 +2890,8 @@ impl Engine {
                 let first = self.group_read.insert(self.data.groups[g].id);
                 let stale = self.keys_stale(g);
                 if stale && one_time_left > 0 {
-                    // Taken by ourselves and thrown away. The relay counts
-                    // down after each; at none left they are gone.
-                    if first {
-                        for _ in 0..one_time_left.min(proto::MAX_KEYS_PER_PUBLISH as u32) {
-                            self.group_send(g, ClientFrame::ClaimKey { send_id: r.send_id });
-                        }
-                    }
-                    return;
+                    // The relay counts down after each; at none left they are gone.
+                    return self.claim_stale_key(g);
                 }
                 if first {
                     self.flush_group(g);
@@ -3135,12 +3139,12 @@ impl Engine {
                 }
                 self.persist();
             }
-            // The relay gives us no more of our own stale keys: it gives the
-            // members none either, so waiting for them would help nobody.
+            // Too many claims for now: the stale keys are still there, and a
+            // member could get one later. Only a count of none ends the wait.
             ServerFrame::Error {
                 client_id: None,
-                code: ErrorCode::NoKeys | ErrorCode::RateLimited,
-            } if self.keys_stale(g) => self.stale_keys_gone(g),
+                code: ErrorCode::RateLimited,
+            } if self.keys_stale(g) => self.reclaim = Some(Instant::now() + RECLAIM_AFTER),
             // A member's reader has no key yet: try again shortly, as for a contact.
             ServerFrame::Error {
                 code: ErrorCode::NoKeys,

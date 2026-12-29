@@ -95,6 +95,24 @@ A phone in a pocket sleeps nearly all the time and wakes for moments. Its monoto
 
 A computer that sleeps showed the warning to nobody, so there the sleep does not count, as before.
 
+### Amendment 2 (from the audit of 2026-12-29): clocks that disagree
+
+Status: **accepted** 2026-12-29 (owner).
+
+**The problem.** `SignOfLife { at }` carries the time by the sender's clock. If the keeper's clock is ahead of the phone's by N days or more, every sign is too old for the keeper when it arrives. The warning stands, and a day later the message goes, though the person uses the phone. The phone cannot notice: the date the keeper answers with is counted from the phone's own time, so there it lies in the future.
+
+**The decision.**
+
+1. `SignOfLife { at, ago }`: `ago` is how many seconds before sending the person was last here, by the sender's own clock.
+2. If the keeper had already read everything that waited at the relay from that device, the sign has just been sent. The keeper then counts from its own clock: the moment of receipt minus `ago`. The two clocks need not agree.
+3. If the sign may have waited at the relay, the keeper takes `at` as before, never later than its own clock. The next sign that arrives directly puts the count right.
+
+**The price.** The relay can hold a sign back and deliver it later as a fresh one, which delays the message by that time. It can hold back the message itself already. A connection that broke while a sign was leaving does the same: the sign goes out when it is back. Neither type has been released, so there is no older version to care for.
+
+**What remains.** A phone whose clock is ahead by N days warns although the keeper is content, and tells the keeper each minute that it is used. Nothing goes out.
+
+**Not chosen.** Showing "the clocks are wrong" on the phone, from the keeper's answer: as said above, the phone sees nothing wrong.
+
 ## Rejected
 
 - **The contact's app keeps watch** and raises the alarm when our signs stop. It is the only way that survives the loss of all our devices. But a contact's modified app would see every day whether we were active, which ADR-068 refused, and the text would have to lie with them in advance.

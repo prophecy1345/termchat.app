@@ -28,7 +28,10 @@ private enum class Step { SHOW, WRITE, ASK }
 @Composable
 internal fun Silence(m: Model, a: Account, close: () -> Unit) {
     val context = LocalContext.current
-    val warns = { context.getSystemService(NotificationManager::class.java).areNotificationsEnabled() }
+    val warns = {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL_MESSAGES)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
     var step by remember { mutableStateOf(if (a.silenceDue() != null) Step.SHOW else Step.WRITE) }
     val draft = remember { a.silenceDraft() }
     val to = remember { mutableStateListOf(*draft.people.filter { it.chosen }.map { it.fingerprint }.toTypedArray()) }
@@ -43,11 +46,11 @@ internal fun Silence(m: Model, a: Account, close: () -> Unit) {
     if (step != Step.SHOW && !allowed) return SilenceDialog(
         "If I go silent", close,
         "Allow" to {
-            if (Build.VERSION.SDK_INT >= 33) allow.launch(Manifest.permission.POST_NOTIFICATIONS)
             allowed = warns()
+            if (!allowed && Build.VERSION.SDK_INT >= 33) allow.launch(Manifest.permission.POST_NOTIFICATIONS)
         },
         "Cancel" to close,
-    ) { Text("Android does not let termchat.app show notifications, so nothing could warn you a day before the message goes. If Android does not ask, allow them in its settings.", style = Tc.mono) }
+    ) { Text("Android does not let termchat.app show notifications, so nothing could warn you a day before the message goes. If Android does not ask, allow them in its settings, also the channel \"New messages\".", style = Tc.mono) }
 
     when (step) {
         Step.SHOW -> {
@@ -103,7 +106,8 @@ internal fun Silence(m: Model, a: Account, close: () -> Unit) {
             SilenceDialog(
                 "Turn it on?", { step = Step.WRITE },
                 "Turn on" to {
-                    runCatching { a.keepSilence(to.toList(), text, days) }
+                    allowed = warns()
+                    if (allowed) runCatching { a.keepSilence(to.toList(), text, days) }
                         .onSuccess { step = Step.SHOW }
                         .onFailure { error = it.message ?: "$it"; step = Step.WRITE }
                     m.changed()
@@ -126,7 +130,7 @@ internal fun SilenceNews(m: Model, a: Account) {
     val went = a.silenceWent() ?: return
     var error by remember { mutableStateOf("") }
     SilenceDialog(
-        "Your message went out", { m.silencePutOff = true },
+        "You were silent", { m.silencePutOff = true },
         "I am back" to { runCatching { a.silenceBack() }.onFailure { error = it.message ?: "$it" }; m.changed() },
         "Do not write" to { a.silenceSeen(); m.changed() },
         "Later" to { m.silencePutOff = true },

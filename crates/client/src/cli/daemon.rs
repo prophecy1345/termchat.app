@@ -71,9 +71,19 @@ fn early_wait(request: &Value) -> Duration {
 
 /// Something waiting on the relay: a sent message, or a request out.
 enum Waiting {
-    Sent { i: usize, m: Mark },
-    GroupSent { group: GroupId, id: u64 },
-    Added { i: usize },
+    Sent {
+        i: usize,
+        m: Mark,
+    },
+    GroupSent {
+        group: GroupId,
+        id: u64,
+    },
+    Added {
+        i: usize,
+    },
+    /// ADR-106: our sign of life.
+    Sign,
 }
 
 struct Pending {
@@ -115,7 +125,13 @@ fn err(Fail(code, why): Fail) -> String {
     json!({ "ok": false, "code": code, "error": why }).to_string()
 }
 
+const MAIN_KEEPS: &str = "your main device keeps the message of \"If I go silent\": a daemon may do that only on a linked device. Set it up there, or turn it off here";
+
 pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Result<(), Fail> {
+    // ADR-106, question 2: its password file would open the main identity.
+    if e.is_primary() && e.silence_plan().is_some() {
+        return fail(1, MAIN_KEEPS);
+    }
     let path = home.join(SOCKET);
     // We hold the state lock, so a socket here is a crashed daemon's.
     let _ = std::fs::remove_file(&path);
@@ -146,7 +162,6 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
     let (mut approvals, mut ended) = (Vec::new(), Vec::new());
     let mut pages = Vec::new();
     let mut early: Vec<(Job, Instant)> = Vec::new();
-    let mut warned = false;
     eprintln!("termchat: daemon ready on {}", path.display());
     loop {
         let (mut answer, mut stray) = (None, None);
@@ -227,12 +242,7 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
         paging::progress(e, &mut pages, ack);
         e.tick();
         watch::progress(e, &mut watches);
-        // ADR-106. The journal is read by others: nothing about the reason.
-        let warning = e.silence().is_some_and(|s| s.warning);
-        if warning && !std::mem::replace(&mut warned, warning) {
-            eprintln!("termchat: open termchat.app or run termchat alive");
-        }
-        warned = warning;
+        super::say_warning(e);
         // The duress password: nothing is left to serve.
         if e.happened.iter().any(|h| matches!(h, Happened::Wiped(_))) {
             // Its answer still has to be written.
@@ -397,7 +407,13 @@ fn handle(
                 _ => Zeroizing::default(),
             };
             match e.alive(password.as_bytes()) {
-                Ok(true) => Ok(ok(json!({ "on": e.silence().is_some() }))),
+                Ok(true) if e.silence().is_none() => Ok(ok(json!({ "on": false }))),
+                Ok(true) if !e.persist() => Err(Fail(1, "could not save the sign of life".into())),
+                Ok(true) => {
+                    let what = Waiting::Sign;
+                    pending.push(Pending { what, until, reply });
+                    return;
+                }
                 // As at a start: say no more than a wrong password would.
                 Ok(false) => Err(Fail(1, "wrong password".into())),
                 Err(why) => Err(Fail(1, why)),
@@ -547,6 +563,7 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
                 (!c.request_pending && !c.offer_pending && c.mine.is_some())
                     .then(|| Ok(ok(json!({ "name": e.name(c) }))))
             }
+            Waiting::Sign => e.sign_given().then(|| Ok(ok(json!({ "on": true })))),
         };
         let done = done.or_else(|| {
             (now >= p.until).then(|| {
@@ -641,6 +658,7 @@ pub(super) async fn call(home: &Path, request: &Value) -> Result<String, String>
 /// password is asked for only once the daemon proved to be ours.
 pub(super) async fn alive(
     home: &Path,
+    timeout: Option<u64>,
     password: impl FnOnce() -> Result<Zeroizing<String>, Fail>,
 ) -> Option<Result<(), Fail>> {
     let stream = UnixStream::connect(home.join(SOCKET)).await.ok()?;
@@ -651,7 +669,11 @@ pub(super) async fn alive(
         let password = password()?;
         let quoted = serde_json::to_string(&*password).map(Zeroizing::new);
         let quoted = quoted.map_err(|_| Fail(1, "unreadable password".into()))?;
-        let line = Zeroizing::new(format!(r#"{{"cmd":"alive","password":{}}}"#, *quoted));
+        let timeout = timeout.unwrap_or(60);
+        let line = Zeroizing::new(format!(
+            r#"{{"cmd":"alive","timeout":{timeout},"password":{}}}"#,
+            *quoted
+        ));
         let answer = exchange_line(stream, &line)
             .await
             .map_err(|why| Fail(1, why))?;
@@ -754,7 +776,10 @@ fn confirmed(line: &str) -> Result<(), Fail> {
     let v: Value = serde_json::from_str(text).map_err(|_| Fail(1, "unreadable answer".into()))?;
     match v["ok"].as_bool() {
         Some(true) => Ok(()),
-        _ => fail(1, v["error"].as_str().unwrap_or("refused")),
+        _ => fail(
+            v["code"].as_u64().map_or(1, |c| c as i32),
+            v["error"].as_str().unwrap_or("refused"),
+        ),
     }
 }
 

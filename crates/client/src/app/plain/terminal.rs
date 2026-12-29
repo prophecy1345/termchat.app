@@ -257,7 +257,7 @@ pub async fn run(app: &mut App) -> io::Result<()> {
                 match m.popup.take() {
                     Some(Popup::Notice(note)) => s.say(note),
                     Some(Popup::Silence(_)) => {
-                        s.say("You were silent, so your message went out. Details in Settings of the full interface")
+                        s.say("You were silent for days. What became of the message you left: Settings of the full interface")
                     }
                     Some(_) => s.say("Action requires the full termchat interface"),
                     None => {}

@@ -1567,9 +1567,11 @@ pub enum Body {
         device: Ed25519Key,
         due: Option<u64>,
     },
-    /// ADR-106: the person used the sending device of ours at `at`.
+    /// ADR-106: the person used the sending device of ours at `at`, `ago`
+    /// seconds before this was sent; both by its own clock.
     SignOfLife {
         at: u64,
+        ago: u64,
     },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
@@ -3531,7 +3533,10 @@ mod tests {
                 device: [4; 32],
                 due: Some(1_798_604_800),
             },
-            Body::SignOfLife { at: 1_798_000_000 },
+            Body::SignOfLife {
+                at: 1_798_000_000,
+                ago: 5,
+            },
         ]
     }
 
