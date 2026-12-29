@@ -28,13 +28,14 @@ mod run;
 mod signatures;
 mod unit;
 
-pub const COMMANDS: [&str; 25] = [
+pub const COMMANDS: [&str; 26] = [
     "--help",
     "-h",
     "help",
     "unread",
     "init",
     "daemon",
+    "alive",
     "sign",
     "verify",
     "invite",
@@ -256,11 +257,14 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
     if a.password_file.is_some() && a.password_stdin {
         return fail(2, "use one of --password-file and --password-stdin");
     }
+    if a.command == "alive" && (a.password_file.is_some() || a.password_stdin) {
+        return fail(2, ALIVE_TYPED);
+    }
     // Before the password is asked for: a typo should not cost a prompt.
     let n = a.positional.len();
     let ok = match a.command.as_str() {
         "init" => n == 0 && a.nickname.is_some(),
-        "invite" | "contacts" | "groups" | "recv" | "daemon" => n == 0,
+        "invite" | "contacts" | "groups" | "recv" | "daemon" | "alive" => n == 0,
         "sign" => n == 1 || (n == 0 && !a.detached && !a.password_stdin),
         "verify" => {
             n <= 2
@@ -590,9 +594,18 @@ async fn execute(a: &Args) -> Result<(), Fail> {
         #[cfg(not(unix))]
         return fail(2, "termchat watch needs Linux or macOS");
     }
+    if a.command == "alive" && !std::io::stdin().is_terminal() {
+        return fail(2, ALIVE_TYPED);
+    }
+    #[cfg(unix)]
+    if a.command == "alive"
+        && let Some(answer) = daemon::alive(&data::home(), || password(a, false)).await
+    {
+        return answer;
+    }
     // ADR-029: a running daemon answers without a password.
     #[cfg(unix)]
-    if a.command != "daemon"
+    if !matches!(a.command.as_str(), "daemon" | "alive")
         && let Some(answer) = daemon::ask(a, &data::home()).await
     {
         return answer;
@@ -628,6 +641,7 @@ async fn execute(a: &Args) -> Result<(), Fail> {
             contacts(&e);
             Ok(())
         }
+        "alive" => alive(&mut e, deadline).await,
         "send" => send(&mut e, a, deadline).await,
         "send-file" => send_file(&mut e, a, deadline).await,
         "recv" => recv(&mut e, a).await,
@@ -656,13 +670,43 @@ fn unlock(a: &Args, path: &Path) -> Result<Box<Engine>, Fail> {
         Engine::unlock
     };
     match open(path, password.as_bytes()) {
-        Ok(Unlocked::Open(e)) => Ok(e),
+        Ok(Unlocked::Open(mut e)) => {
+            // ADR-106: typed, so a person is here; a file is a script.
+            if a.password_file.is_none() && !a.password_stdin {
+                e.person_here();
+            }
+            Ok(e)
+        }
         // The duress password erased everything (ADR-003): say no more than
         // a wrong password would.
         Ok(Unlocked::Wiped) => fail(1, "wrong password"),
         Err(why) => fail(1, why),
     }
 }
+
+/// ADR-106: the password was typed; the device that keeps the message hears.
+async fn alive(e: &mut Engine, deadline: Instant) -> Result<(), Fail> {
+    if e.silence().is_none() {
+        println!("{ALIVE_OFF}");
+        return Ok(());
+    }
+    if !e.persist() {
+        return fail(1, "could not save the sign of life");
+    }
+    if !pump(e, deadline, |e| e.sign_given()).await {
+        return fail(
+            4,
+            "not in time: the device that keeps your message was not told",
+        );
+    }
+    println!("{ALIVE}");
+    Ok(())
+}
+
+/// ADR-106: a forgotten cron job must not vouch for someone.
+const ALIVE_TYPED: &str = "alive takes the password only as typed at a terminal";
+const ALIVE: &str = "noted: you are here";
+const ALIVE_OFF: &str = "\"If I go silent\" is off: nothing to tell";
 
 /// One process holds a state file: say so at once rather than wait.
 fn lock(path: &Path) -> Result<Option<std::fs::File>, Fail> {

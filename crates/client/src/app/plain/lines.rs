@@ -8,7 +8,7 @@ pub(super) fn clean(text: &str) -> String {
         .replace(|c: char| ('\u{2500}'..='\u{259f}').contains(&c), " ")
 }
 
-pub(super) fn local(at: u64) -> (String, String) {
+pub(crate) fn local(at: u64) -> (String, String) {
     let minute = at / 60 * 60;
     let offset = engine::event_time::utc_offset_at(minute);
     let ts = minute.saturating_add_signed(i64::from(offset.unwrap_or_default()) * 60);

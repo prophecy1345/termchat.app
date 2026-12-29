@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use termchat_core::proto::GroupId;
 use termchat_engine::Engine;
 use termchat_engine::data::{self, Status};
+use termchat_engine::engine::Happened;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
@@ -145,6 +146,7 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
     let (mut approvals, mut ended) = (Vec::new(), Vec::new());
     let mut pages = Vec::new();
     let mut early: Vec<(Job, Instant)> = Vec::new();
+    let mut warned = false;
     eprintln!("termchat: daemon ready on {}", path.display());
     loop {
         let (mut answer, mut stray) = (None, None);
@@ -225,6 +227,18 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
         paging::progress(e, &mut pages, ack);
         e.tick();
         watch::progress(e, &mut watches);
+        // ADR-106. The journal is read by others: nothing about the reason.
+        let warning = e.silence().is_some_and(|s| s.warning);
+        if warning && !std::mem::replace(&mut warned, warning) {
+            eprintln!("termchat: open termchat.app or run termchat alive");
+        }
+        warned = warning;
+        // The duress password: nothing is left to serve.
+        if e.happened.iter().any(|h| matches!(h, Happened::Wiped(_))) {
+            // Its answer still has to be written.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            break;
+        }
         e.happened.clear();
         progress(e, &mut pending, &mut readers);
         groups::progress(e, &mut group_readers);
@@ -250,7 +264,8 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     loop {
-        let mut line = String::new();
+        // A password may be in it (`alive`).
+        let mut line = Zeroizing::new(String::new());
         let n = (&mut read).take(MAX_LINE + 1).read_line(&mut line).await;
         match n {
             Ok(0) | Err(_) => return,
@@ -333,7 +348,7 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
 
 fn handle(
     e: &mut Engine,
-    request: Value,
+    mut request: Value,
     reply: mpsc::UnboundedSender<String>,
     backlog: Arc<AtomicUsize>,
     allow_sign: bool,
@@ -375,6 +390,19 @@ fn handle(
             .and_then(|i| can_write(e, i))
             .map(|_| ok(json!({}))),
         "unread" => Ok(ok(json!({ "unread": e.unread() }))),
+        // ADR-106: with the password, which a script has not.
+        "alive" => {
+            let password = match request["password"].take() {
+                Value::String(p) => Zeroizing::new(p),
+                _ => Zeroizing::default(),
+            };
+            match e.alive(password.as_bytes()) {
+                Ok(true) => Ok(ok(json!({ "on": e.silence().is_some() }))),
+                // As at a start: say no more than a wrong password would.
+                Ok(false) => Err(Fail(1, "wrong password".into())),
+                Err(why) => Err(Fail(1, why)),
+            }
+        }
         "contacts" => {
             // ADR-039: `hook` routes only to verified contacts.
             let rows: Vec<Value> = contact_rows(e)
@@ -609,6 +637,38 @@ pub(super) async fn call(home: &Path, request: &Value) -> Result<String, String>
     exchange(stream, request).await
 }
 
+/// `termchat alive` through a running daemon; `None`: there is none. The
+/// password is asked for only once the daemon proved to be ours.
+pub(super) async fn alive(
+    home: &Path,
+    password: impl FnOnce() -> Result<Zeroizing<String>, Fail>,
+) -> Option<Result<(), Fail>> {
+    let stream = UnixStream::connect(home.join(SOCKET)).await.ok()?;
+    if !mine(&stream) {
+        return Some(fail(1, NOT_MINE));
+    }
+    let answer = async {
+        let password = password()?;
+        let quoted = serde_json::to_string(&*password).map(Zeroizing::new);
+        let quoted = quoted.map_err(|_| Fail(1, "unreadable password".into()))?;
+        let line = Zeroizing::new(format!(r#"{{"cmd":"alive","password":{}}}"#, *quoted));
+        let answer = exchange_line(stream, &line)
+            .await
+            .map_err(|why| Fail(1, why))?;
+        confirmed(&answer)?;
+        let v: Value = serde_json::from_str(&answer).unwrap_or_default();
+        println!(
+            "{}",
+            match v["on"] == true {
+                true => super::ALIVE,
+                false => super::ALIVE_OFF,
+            }
+        );
+        Ok(())
+    };
+    Some(answer.await)
+}
+
 /// The socket's daemon runs as our user. A socket of another user never
 /// gets a request: it could read our text or answer with forged rows.
 pub(super) fn mine(stream: &UnixStream) -> bool {
@@ -620,15 +680,17 @@ pub(super) fn mine(stream: &UnixStream) -> bool {
 pub(super) const NOT_MINE: &str = "the daemon socket belongs to another user";
 
 pub(super) async fn exchange(stream: UnixStream, request: &Value) -> Result<String, String> {
+    exchange_line(stream, &request.to_string()).await
+}
+
+async fn exchange_line(stream: UnixStream, request: &str) -> Result<String, String> {
     if !mine(&stream) {
         return Err(NOT_MINE.into());
     }
     let (read, mut write) = stream.into_split();
     let gone = |_| "the termchat daemon closed the connection".to_string();
-    write
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .map_err(gone)?;
+    write.write_all(request.as_bytes()).await.map_err(gone)?;
+    write.write_all(b"\n").await.map_err(gone)?;
     let mut line = String::new();
     BufReader::new(read)
         .take(64 << 10)

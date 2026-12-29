@@ -4,6 +4,7 @@
 //! paints bars and windows, and whatever is under a window is dimmed.
 
 mod books;
+mod silence;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -4154,6 +4155,7 @@ no keys, no names. They get blocked in your groups either way.
                 false,
             );
         }
+        Popup::Silence(window) => silence::draw(f, t, h, m, window),
         Popup::Books(at) => books::list(f, t, h, m, *at),
         Popup::Book(r) => books::read(f, t, h, m, r),
         Popup::FindQuote(_) => {

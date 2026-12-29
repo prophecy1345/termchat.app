@@ -3,6 +3,7 @@
 pub mod books;
 pub(crate) mod commands;
 pub mod plain;
+pub mod silence;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,10 @@ pub struct App {
     last_sound: Option<Instant>,
     /// ADR-098: when a call last sounded, while it rings.
     call_rang: Option<Instant>,
+    /// ADR-106: when the warning starts, known also while locked, and when
+    /// it last rang.
+    silence_due: Option<u64>,
+    silence_rang: Option<Instant>,
     pub quit: bool,
 }
 
@@ -176,6 +181,8 @@ pub enum Popup {
     FindQuote(engine::QuoteSearch),
     /// ADR-103: `true`: from all our devices.
     RemoveBook(engine::BookId, String, bool),
+    /// ADR-106.
+    Silence(silence::Silence),
     /// Books are being switched off and there are some: erase or keep?
     BooksOff,
     /// Ctrl+P, with the highlighted row.
@@ -561,6 +568,8 @@ pub struct Main {
     wiped: Option<String>,
     /// Set up only to be linked: show the link code once the relay is reached.
     linking: bool,
+    /// ADR-106: "your message went out" came up on its own once.
+    silence_shown: bool,
 }
 
 pub use crate::engine::now;
@@ -594,6 +603,8 @@ impl App {
             toasts: Vec::new(),
             last_sound: None,
             call_rang: None,
+            silence_due: None,
+            silence_rang: None,
             path,
             quit: false,
         }
@@ -704,11 +715,23 @@ impl App {
                     m.status.clear();
                     m.popup = Some(Popup::LinkCode(code));
                 }
+                let sent = !m.engine.silence_sent().is_empty();
+                // Turned off on another device meanwhile.
+                if matches!(m.popup, Some(Popup::Silence(silence::Silence::Show)))
+                    && !sent
+                    && m.engine.silence().is_none()
+                {
+                    m.popup = None;
+                }
+                if m.popup.is_none() && sent && !std::mem::replace(&mut m.silence_shown, true) {
+                    m.popup = Some(Popup::Silence(silence::Silence::Show));
+                }
                 if let Some(note) = m.wiped.take() {
                     self.wiped(note);
                 }
             }
         }
+        self.silence_ring();
         self.ring();
     }
 
@@ -725,21 +748,25 @@ impl App {
         }
     }
 
-    /// Input in an unlocked app: `true` if it came too late, and the app locked.
-    fn idle_lock(&mut self) -> bool {
+    /// Input in an unlocked app: `true` if it came too late, and the app
+    /// locked. `person`: a key, a click or a paste, which shows that they are
+    /// here (ADR-106).
+    fn idle_lock(&mut self, person: bool) -> bool {
         let limit = self.settings.lock_after();
-        let late = match &mut self.screen {
-            Screen::Main(m) => !m.idle.touch(limit),
-            _ => false,
+        let Screen::Main(m) = &mut self.screen else {
+            return false;
         };
+        let late = !m.idle.touch(limit);
         if late {
             self.lock();
+        } else if person {
+            m.engine.person_here();
         }
         late
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
-        if self.idle_lock() {
+        if self.idle_lock(true) {
             return;
         }
         if self.scroll_window(k.code) {
@@ -880,7 +907,8 @@ impl App {
 
     /// Clicks act like the key a button shows, so the mouse adds no new paths.
     pub fn on_mouse(&mut self, e: MouseEvent) {
-        if self.idle_lock() {
+        // A mouse on a shaking table moves by itself.
+        if self.idle_lock(e.kind != MouseEventKind::Moved) {
             return;
         }
         let at = Position::new(e.column, e.row);
@@ -969,7 +997,7 @@ impl App {
     /// Bracketed paste: the text goes into the active field as text only.
     /// Control characters are dropped so a pasted string cannot act as keys.
     pub fn on_paste(&mut self, text: &str) {
-        if self.idle_lock() {
+        if self.idle_lock(true) {
             return;
         }
         let vim_keys = self.settings.vim_keys;
@@ -1004,6 +1032,9 @@ impl App {
                     }
                     Some(Popup::GroupProfile { nick, .. }) => nick.insert(&plain),
                     Some(Popup::SetStatus { text, .. }) => text.insert(&plain),
+                    Some(Popup::Silence(silence::Silence::Write(plan))) => {
+                        plan.text.insert(&plain);
+                    }
                     Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::NewEvent(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::ChangeEvent { form, .. }) => form.fields[form.at].insert(&plain),
@@ -1092,7 +1123,10 @@ impl Unlock {
         let result = Engine::unlock(path, self.input.as_bytes());
         self.input = Input::default();
         match result {
-            Ok(Unlocked::Open(engine)) => Unlocking::Open(Main::new(engine, path)),
+            Ok(Unlocked::Open(mut engine)) => {
+                engine.person_here();
+                Unlocking::Open(Main::new(engine, path))
+            }
             Ok(Unlocked::Wiped) => Unlocking::Wiped,
             Err(e) => {
                 self.error = e;
@@ -1152,6 +1186,7 @@ impl Main {
             path: path.to_owned(),
             wiped: None,
             linking: false,
+            silence_shown: false,
         });
         main.absorb();
         main.resort();
@@ -3104,6 +3139,11 @@ impl Main {
                     ]);
                 }
                 rows.push(row("books: read FB2 and EPUB here", s.books));
+                // ADR-106.
+                rows.push(row(
+                    "if I go silent: a message for people you choose",
+                    self.engine.silence().is_some(),
+                ));
                 rows
             }
             4 => vec![
@@ -3258,7 +3298,8 @@ impl Main {
                 s.no_voice = !s.no_voice;
                 self.engine.set_no_voice(s.no_voice);
             }
-            // The last one: after the rows of the main device, or without them.
+            (3, 4 | 8) => return Some(self.silence_open(s)),
+            // After the rows of the main device, or without them.
             (3, 3 | 7) => {
                 // A damaged list may hide some.
                 if s.books && !self.engine.books().is_ok_and(|b| b.is_empty()) {
@@ -3289,6 +3330,9 @@ impl Main {
             (4, 6) => {
                 let on = !self.engine.data.hurry_open;
                 self.engine.set_hurry_open(on);
+            }
+            (4, 7) if s.lock_minutes == 0 && self.engine.silence_plan().is_some() => {
+                return Some(Popup::Silence(silence::Silence::Lock));
             }
             (4, 7) => s.next_lock(),
             (4, _) => return Some(Popup::Form(Form::new(Kind::Wipe))),
@@ -3786,6 +3830,7 @@ impl Main {
                 KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 2 }),
                 _ => Some(Popup::Calls),
             },
+            Popup::Silence(window) => self.on_silence_key(window, k, settings),
             Popup::Books(at) => self.on_books_key(at, k),
             Popup::Book(r) => self.on_book_key(r, k),
             Popup::FindQuote(search) => {
@@ -3798,7 +3843,7 @@ impl Main {
                 Some(self.on_remove_book_key(id, title, everywhere, k.code))
             }
             Popup::BooksOff => {
-                let at = self.settings_rows(settings, 3).len() - 1;
+                let at = self.settings_rows(settings, 3).len() - 2;
                 match k.code {
                     KeyCode::Char(c @ ('e' | 'k')) => {
                         self.books_off(c == 'e', settings);
@@ -5718,6 +5763,8 @@ fn ssh_popup(from: String, keys: Vec<crate::ssh::SshKey>, at: usize) -> Popup {
 
 #[cfg(test)]
 mod books_tests;
+#[cfg(test)]
+mod silence_tests;
 #[cfg(test)]
 mod small_tests;
 

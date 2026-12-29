@@ -153,6 +153,114 @@ async fn mcp_once(
     (text, v["result"]["isError"] == true)
 }
 
+/// ADR-106: a script through the daemon is no sign of life, the password is;
+/// the duress password erases everything and the daemon ends.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_password_tells_the_daemon_that_we_are_alive() {
+    use std::io::{BufRead, BufReader, Write};
+    const DURESS: &str = "some other long phrase of words";
+    let url = start_relay().await;
+    let dir = tmp("alive");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let path = dir.join("state");
+    let setup = Setup {
+        relay_url: &url,
+        onion_url: None,
+        tor: false,
+        nickname: "home",
+        password: PASSWORD,
+    };
+    let long_ago = termchat_engine::engine::now() - 8 * 86_400;
+    let mut e = Engine::setup(&path, &setup).unwrap();
+    e.set_duress(PASSWORD, Some(DURESS)).unwrap();
+    e.data.contacts.push(termchat_engine::data::Contact {
+        key: [7; 32],
+        theirs: Some(termchat_engine::data::Addr {
+            relay_url: url.clone(),
+            onion_url: None,
+            send_id: [1; 16],
+        }),
+        ..Default::default()
+    });
+    let at = e.index(&[7; 32]).unwrap();
+    e.keep_silence(&[at], "", 7).unwrap();
+    e.data.silence.used = long_ago;
+    e.edit(at, |_| {});
+    drop(e);
+
+    let daemon = || {
+        let _ = std::fs::remove_file(dir.join("daemon.sock"));
+        let child = Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &dir)
+            .args(["daemon", "--password-file", pw.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .stderr(std::fs::File::create(dir.join("log")).unwrap())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !dir.join("daemon.sock").exists() {
+            assert!(Instant::now() < deadline, "daemon not ready in 60 s");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Reap(child)
+    };
+    let ask = |request: serde_json::Value| {
+        let mut s = std::os::unix::net::UnixStream::connect(dir.join("daemon.sock")).unwrap();
+        writeln!(s, "{request}").unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+    let alive = |p: &str| ask(serde_json::json!({ "cmd": "alive", "password": p }));
+    let seen = || {
+        std::thread::sleep(Duration::from_millis(600));
+        match Engine::unlock_offline(&path, PASSWORD.as_bytes()).unwrap() {
+            termchat_engine::Unlocked::Open(e) => e.silence().unwrap().seen.unwrap(),
+            _ => panic!("wiped"),
+        }
+    };
+
+    let mut child = daemon();
+    assert_eq!(ask(serde_json::json!({ "cmd": "contacts" }))["ok"], true);
+    assert_eq!(alive("a guess")["error"], "wrong password");
+    assert_eq!(ask(serde_json::json!({ "cmd": "alive" }))["ok"], false);
+    assert_eq!(seen(), long_ago);
+    // The warning stands; it is said once.
+    let log = std::fs::read_to_string(dir.join("log")).unwrap();
+    assert_eq!(log.matches("run termchat alive").count(), 1, "{log}");
+    let answer = alive(PASSWORD);
+    assert!(answer["ok"] == true && answer["on"] == true, "{answer}");
+    assert!(seen() > long_ago);
+
+    // Never from a file, a pipe or without a terminal.
+    for flags in [
+        &["--password-file", pw.to_str().unwrap()][..],
+        &["--password-stdin"],
+        &[],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &dir)
+            .arg("alive")
+            .args(flags)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{flags:?}");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("typed at a terminal"), "{why}");
+    }
+
+    assert_eq!(alive(DURESS)["error"], "wrong password");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the daemon goes on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ADR-049: an `ask` in Notes is answered by a note from our linked phone;
 /// with no device that takes notes, both tools say so instead of "sent".
 #[cfg(unix)]

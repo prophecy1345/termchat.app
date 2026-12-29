@@ -372,3 +372,23 @@ async fn a_lost_word_and_a_late_sign_do_not_cry_wolf() {
     settle(&mut e).await;
     assert!(texts(&e[BOB], phone).is_empty());
 }
+
+/// `termchat alive` through a daemon: the engine is open, so only the
+/// password tells a person from a script. The duress password erases.
+#[tokio::test]
+async fn only_the_password_says_alive() {
+    let mut e = crate::engine::carry::tests::two("silence-alive");
+    let a = e[0].me();
+    keep(&mut e, 1, &[a]);
+    let x = &mut e[1];
+    let password = "correct horse battery staple violin";
+    x.set_duress(password, Some("another long phrase of words"))
+        .unwrap();
+    quiet(x, 8);
+    let used = x.data.silence.used;
+    assert!(x.alive(b"a guess").is_err() && x.data.silence.used == used);
+    assert_eq!(x.alive(password.as_bytes()), Ok(true));
+    assert!(x.data.silence.used > used);
+    assert_eq!(x.alive(b"another long phrase of words"), Ok(false));
+    assert!(x.gone && !x.path.exists());
+}

@@ -1,5 +1,6 @@
 //! PLAN H9: every window works on the small screens of cyberdecks.
 
+use super::silence::{Plan, Silence};
 use super::tests::vim_main;
 use super::*;
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
@@ -89,6 +90,14 @@ async fn every_window_works_on_a_small_screen() {
     let group = main(&mut app).engine.data.people();
     let bob = main(&mut app).engine.index(&[7; 32]).unwrap();
     let input = Input::default;
+    let person = main(&mut app).engine.data.contacts[bob].key;
+    main(&mut app).engine.data.silence.sent = vec![(person, 1_798_000_000)];
+    let plan = || Plan {
+        to: vec![person],
+        text: Input::from("Call my sister."),
+        days: 7,
+        error: String::new(),
+    };
     let mut windows = vec![
         (bob, Popup::Notice(long.clone())),
         (bob, Popup::Commands),
@@ -115,6 +124,11 @@ async fn every_window_works_on_a_small_screen() {
         (bob, Popup::RemoveBook([0; 16], "a book".into(), false)),
         (bob, Popup::RemoveBook([0; 16], "a book".into(), true)),
         (bob, Popup::BooksOff),
+        (bob, Popup::Silence(Silence::Show)),
+        (bob, Popup::Silence(Silence::To(plan(), 0))),
+        (bob, Popup::Silence(Silence::Write(plan()))),
+        (bob, Popup::Silence(Silence::Ask(plan()))),
+        (bob, Popup::Silence(Silence::Lock)),
         (bob, Popup::Verify),
         (bob, Popup::VerifyCode),
         (bob, Popup::Delete),
@@ -295,7 +309,11 @@ async fn nearby_asks_before_it_turns_on() {
         signature: [3; 64],
     });
     let s = app.settings.clone();
-    assert_eq!(main(&mut app).settings_rows(&s, 3).len(), 4);
+    assert_eq!(main(&mut app).settings_rows(&s, 3).len(), 5);
+    assert!(label(&mut app, 4).starts_with("if I go silent"));
+    choose(&mut app, 4);
+    let said = &main(&mut app).popup;
+    assert!(matches!(said, Some(Popup::Notice(n)) if n.contains("locked app")));
     choose(&mut app, 2);
     press(&mut app, KeyCode::Esc);
     let back = &main(&mut app).popup;

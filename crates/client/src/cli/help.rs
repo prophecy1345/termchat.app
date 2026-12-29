@@ -192,6 +192,17 @@ unread, ask, ask-secret, watch, hook, page and mcp require it.
 Linux and macOS only.",
     },
     Cmd {
+        name: "alive",
+        group: "Other",
+        about: "say that you are here, for \"If I go silent\"",
+        body: "Usage:
+  termchat alive [--timeout SECS]
+
+Any key in the app says the same. Use this when only a terminal is at hand.
+It asks for the password, also while a daemon runs, and takes it only as
+typed: a script cannot say that you are here.",
+    },
+    Cmd {
         name: "ask",
         group: "Scripts and servers",
         about: "ask a verified contact to approve, and wait",
@@ -396,6 +407,7 @@ pub fn command(name: &str) -> Option<String> {
     let identity = !matches!(
         name,
         "sign"
+            | "alive"
             | "verify"
             | "unread"
             | "pack"

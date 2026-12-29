@@ -12,12 +12,20 @@ pub fn sound(custom: Option<&Path>) {
 }
 
 /// A desktop notification through the terminal, always the same text.
-/// kitty speaks OSC 99; iTerm2, Ghostty, WezTerm and others OSC 9.
 pub fn system() {
-    let kitty = std::env::var_os("KITTY_WINDOW_ID").is_some();
-    match kitty {
-        true => emit("\x1b]99;;termchat: new message\x1b\\"),
-        false => emit("\x1b]9;termchat: new message\x07"),
+    say("termchat: new message");
+}
+
+/// ADR-106: the warning, with nothing about the reason.
+pub fn open_app() {
+    say("Open termchat.app");
+}
+
+/// kitty speaks OSC 99; iTerm2, Ghostty, WezTerm and others OSC 9.
+fn say(text: &str) {
+    match std::env::var_os("KITTY_WINDOW_ID").is_some() {
+        true => emit(&format!("\x1b]99;;{text}\x1b\\")),
+        false => emit(&format!("\x1b]9;{text}\x07")),
     }
 }
 

@@ -9,6 +9,9 @@ use termchat_core::proto::SILENCE_LEVEL;
 /// Days without a sign of life the setup offers.
 pub const SILENCE_DAYS: [u16; 5] = [2, 3, 7, 14, 30];
 pub const MAX_SILENCE_CONTACTS: usize = 5;
+/// Beside every button that turns it on.
+pub const SILENCE_NOTICE: &str =
+    "This is not an emergency service. It sends only if this device is on, online and unlocked.";
 /// The person's own text, in bytes.
 pub const MAX_SILENCE_TEXT: usize = 4000;
 
@@ -94,6 +97,18 @@ impl Engine {
             .collect()
     }
 
+    /// Whether contact `i` can get the message.
+    pub fn silence_takes(&self, i: usize) -> Result<(), String> {
+        let c = self.writable(i)?;
+        if c.notes || c.ai || self.is_request(&c.key) {
+            return Err("choose people from your contacts".into());
+        }
+        if c.no_history {
+            return Err("a chat without history keeps nothing for later".into());
+        }
+        Ok(())
+    }
+
     /// Makes this device the keeper, or changes what it keeps. Another
     /// keeper goes off once it hears of it: ask first.
     pub fn keep_silence(&mut self, to: &[usize], text: &str, days: u16) -> Result<(), String> {
@@ -105,13 +120,8 @@ impl Engine {
         }
         let mut keys = Vec::new();
         for &i in to {
-            let c = self.writable(i)?;
-            if c.notes || c.ai || self.is_request(&c.key) {
-                return Err("choose people from your contacts".into());
-            }
-            if c.no_history {
-                return Err("a chat without history keeps nothing for later".into());
-            }
+            self.silence_takes(i)?;
+            let c = &self.data.contacts[i];
             if !keys.contains(&c.key) {
                 keys.push(c.key);
             }
@@ -165,6 +175,36 @@ impl Engine {
         if self.silence().is_some() {
             self.data.silence.used = now();
         }
+    }
+
+    /// `person_here` for an engine that is open already: the password proves
+    /// that it is them, not a script. `false`: it was the duress password,
+    /// and everything is erased.
+    pub fn alive(&mut self, password: &[u8]) -> Result<bool, String> {
+        use device_state::StateOpenError::Core;
+        match device_state::load_state(&self.path, password, self.device.as_ref()) {
+            Ok(_) => {
+                self.person_here();
+                Ok(true)
+            }
+            Err(Core(CoreError::Duress)) => {
+                self.finish_wipe("");
+                // As at unlock: what cannot be erased is cut to nothing.
+                if !self.gone {
+                    wipe_state(&self.path, self.device.as_ref());
+                    self.gone = true;
+                    self.happened.push(Happened::Wiped(String::new()));
+                }
+                Ok(false)
+            }
+            Err(Core(CoreError::WrongPassword)) => Err("wrong password".into()),
+            Err(e) => Err(e.text()),
+        }
+    }
+
+    /// The keeper is this device, or was told of the last use, or need not be.
+    pub fn sign_given(&self) -> bool {
+        self.silence_run.tried.is_some() || !self.owes_sign(now())
     }
 
     /// Who got the message, and when; until `silence_seen`.
@@ -432,17 +472,28 @@ impl Engine {
             })
     }
 
+    /// Another device is the keeper and has to hear that this one was used.
+    fn owes_sign(&self, t: u64) -> bool {
+        let s = &self.data.silence;
+        let due = s
+            .watch
+            .filter(|w| w.device != self.me())
+            .and_then(|w| w.due);
+        due.is_some_and(|due| {
+            s.used > s.known && (t >= due || s.used >= s.known.saturating_add(GAP))
+        })
+    }
+
     /// On the others: the keeper hears that this one was used.
     fn sign_step(&mut self, t: u64) {
+        if !self.owes_sign(t) {
+            return;
+        }
         let s = &self.data.silence;
         let (Some(w), used) = (s.watch, s.used) else {
             return;
         };
         let warned = w.due.is_some_and(|due| t >= due);
-        let known = s.known;
-        if used <= known || !(warned || used >= known.saturating_add(GAP)) {
-            return;
-        }
         let wait = if warned { RETRY_WARNED } else { RETRY };
         if (self.silence_run.tried).is_some_and(|(at, _)| at.elapsed() < wait) {
             return;
