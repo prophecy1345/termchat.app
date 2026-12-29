@@ -291,9 +291,12 @@ class Model(private val context: Context) : Listener {
         turnTo(r, chapter, spot) { r.leave() }
     }
 
-    /** To the text of a footnote, its first paragraph pointed out. */
-    fun jumpToNote(r: Reading, n: BookNote) =
-        turnTo(r, n.chapter, Spot(n.paragraph.toInt(), found = Int.MAX_VALUE)) { r.leave(n.end) }
+    /** To the text of a footnote, its first paragraph pointed out. One on this page is only pointed out. */
+    fun jumpToNote(r: Reading, n: BookNote) {
+        val spot = Spot(n.paragraph.toInt(), found = Int.MAX_VALUE)
+        if (n.chapter == r.page.chapter && r.page.point(spot)) return
+        turnTo(r, n.chapter, spot) { r.leave(n.end) }
+    }
 
     fun jumpBack(r: Reading) {
         val to = r.back.lastOrNull() ?: return

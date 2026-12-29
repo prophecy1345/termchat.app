@@ -99,6 +99,13 @@ struct Laid {
     chars: Vec<Vec<u32>>,
 }
 
+impl Laid {
+    /// The page with `spot` on it.
+    fn with(&self, spot: Spot) -> usize {
+        (self.spots.partition_point(|s| *s <= spot)).saturating_sub(1)
+    }
+}
+
 /// Where a jump left from.
 struct Left {
     chapter: u32,
@@ -176,13 +183,21 @@ impl Pages {
         Ok(())
     }
 
-    /// To the text of footnote `n`, its first paragraph pointed out.
+    /// To the text of footnote `n`, its first paragraph pointed out. One on
+    /// this page is only pointed out.
     pub fn jump_to_note(&mut self, n: u32) -> Result<(), String> {
         let Note(chapter, paragraph, count) = self.reader.note_at(n)?;
         let spot = Spot { paragraph, into: 0 };
-        self.jump(chapter, spot, 0)?;
+        let in_view = |l: &Laid| l.with(spot) == self.now;
+        let here = chapter == self.chapter && self.laid.as_ref().is_some_and(in_view);
+        if !here {
+            self.jump(chapter, spot, 0)?;
+        }
         let len = (self.text.paragraphs.get(paragraph as usize)).map_or(0, Paragraph::chars);
         self.found = (len > 0).then_some((spot, len as u32));
+        if here {
+            return Ok(());
+        }
         if let Some(left) = self.back.last_mut() {
             left.note = Some(paragraph.saturating_add(count));
         }
@@ -231,16 +246,15 @@ impl Pages {
             self.first = l.spots[to];
             self.paragraph = *self.own(l).start();
             self.found = None;
-            let same = |left: &&mut Left| left.chapter == self.chapter;
-            if let Some(left) = self.back.last_mut().filter(same)
+            if let Some(left) = self.back.last_mut()
                 && let Some(end) = left.note
             {
-                let page = l.spots.partition_point(|s| *s <= left.spot);
-                if page.saturating_sub(1) == to {
+                if left.chapter == self.chapter && l.with(left.spot) == to {
                     // Leafed back to the footnote: the way back is over.
                     self.back.pop();
-                } else if self.first.paragraph >= end {
-                    // Reads on past the note.
+                } else if left.kept.chapter == self.chapter && self.first.paragraph >= end {
+                    // Reads on past the note. By the place kept: a footnote
+                    // in the notes is in their chapter, the reader is not.
                     left.note = None;
                 }
             }
@@ -302,7 +316,7 @@ impl Pages {
     /// On the page with the first words in view.
     fn settle(&mut self) {
         let Some(l) = &self.laid else { return };
-        self.now = (l.spots.partition_point(|s| *s <= self.first)).saturating_sub(1);
+        self.now = l.with(self.first);
         let own = self.own(l);
         if !own.contains(&self.paragraph) {
             self.paragraph = *own.start();
@@ -569,7 +583,7 @@ mod tests {
         };
         let book = Book {
             chapters: vec![chapter(&[1000; 8]), chapter(&[6000]), chapter(&[5])],
-            notes: vec![Note(1, 0, 1), Note(0, 4, 1)],
+            notes: vec![Note(1, 0, 1), Note(0, 4, 1), Note(0, 1, 1)],
             ..Book::default()
         };
         let written = e.begin_book().unwrap().finish(&book).unwrap();
@@ -691,13 +705,17 @@ mod tests {
         lay(&mut p, 100, 25);
         assert_eq!((p.chapter, p.found().unwrap().1), (1, 6000));
         assert_eq!(p.kept(), start);
-        // A footnote in the note, to itself.
+        // A footnote in the note, to itself: in view, then a page on.
+        let ways = p.back.len();
         p.jump_to_note(0).unwrap();
+        assert_eq!((p.back.len(), p.kept()), (ways, start));
+        p.turn(1).unwrap();
+        p.jump_to_note(0).unwrap();
+        assert_eq!(p.back.len(), ways + 1);
         assert_eq!(p.kept(), start);
         p.go_back().unwrap();
         assert_eq!((p.chapter, p.kept()), (1, start));
         // Pages of the notes; then out of them and in again.
-        p.turn(1).unwrap();
         p.turn(1).unwrap();
         assert_eq!(p.kept(), start);
         p.turn(1).unwrap();
@@ -720,14 +738,37 @@ mod tests {
         // One paragraph over three pages: only the footnote's own page counts.
         p.jump(1, Spot::default(), 0).unwrap();
         lay(&mut p, 100, 25);
+        p.turn(1).unwrap();
+        p.turn(1).unwrap();
         p.jump_to_note(0).unwrap();
         let ways = p.back.len();
         p.turn(1).unwrap();
         assert_eq!(p.back.len(), ways);
-        p.turn(-1).unwrap();
+        p.turn(1).unwrap();
         assert_eq!(p.back.len(), ways - 1);
-        assert!(p.jump_to_note(2).is_err());
+        assert!(p.jump_to_note(3).is_err());
         assert_eq!((p.back.len(), p.kept()), (ways - 1, p.place()));
+
+        // Notes in another chapter, one with a footnote to the next: leafing
+        // on from there is still a look at the notes.
+        let place = p.place();
+        p.jump_to_note(2).unwrap();
+        lay(&mut p, 100, 25);
+        p.jump_to_note(1).unwrap();
+        assert_eq!((p.count(), p.kept()), (Some((2, 4)), place));
+        p.turn(1).unwrap();
+        assert_eq!((p.count(), p.kept()), (Some((3, 4)), place));
+
+        // A note in view: nothing to go back from.
+        p.go_back().unwrap();
+        p.go_back().unwrap();
+        p.jump(0, Spot::default(), 0).unwrap();
+        lay(&mut p, 100, 25);
+        let ways = p.back.len();
+        p.jump_to_note(2).unwrap();
+        assert_eq!((p.back.len(), p.found().unwrap().1), (ways, 1000));
+        p.turn(1).unwrap();
+        assert_eq!(p.kept(), p.place());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -319,6 +319,13 @@ class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, spot: Spot) {
         return true
     }
 
+    /** Points [spot] out if it is in view. */
+    fun point(spot: Spot): Boolean {
+        if (laid?.with(spot) != now) return false
+        found = spot
+        return true
+    }
+
     fun go(spot: Spot) {
         first = spot
         found = spot.takeIf { it.found > 0 }
@@ -383,11 +390,12 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
 
     /** A page was turned within the chapter. */
     fun leafed() {
-        val left = noted?.takeIf { it.chapter == page.chapter } ?: return
+        val left = noted ?: return
         val laid = page.laid ?: return
         // Back at the footnote, the way back is over; past the note, one reads on.
-        if (laid.with(left.spot) == page.now) back.removeAt(back.lastIndex)
-        else if (laid.start(page.now).paragraph >= left.note!!.toInt()) left.note = null
+        // By the place kept: a footnote in the notes is in their chapter, the reader is not.
+        if (left.chapter == page.chapter && laid.with(left.spot) == page.now) back.removeAt(back.lastIndex)
+        else if (left.kept.first == page.chapter && laid.start(page.now).paragraph >= left.note!!.toInt()) left.note = null
     }
 }
 
