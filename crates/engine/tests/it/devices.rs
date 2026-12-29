@@ -506,6 +506,23 @@ async fn every_device_of_a_member_reads_and_writes_in_the_group() {
     })
     .await;
 
+    // ADR-101 amendment 1: tasks ticked on two devices add up.
+    let list = "- [ ] milk\n- [ ] tea";
+    e[0].send_group(0, list).unwrap();
+    pump(&mut e, |e| in_group(&e[1], list, true, None)).await;
+    let last = |e: &Engine| e.data.groups[0].messages.len() - 1;
+    let m = last(&e[0]);
+    e[0].switch_group_task(0, m, 0, list).unwrap();
+    let one = "- [x] milk\n- [ ] tea";
+    pump(&mut e, |e| in_group(&e[1], one, true, None)).await;
+    let m = last(&e[1]);
+    e[1].switch_group_task(0, m, 1, one).unwrap();
+    let both = "- [x] milk\n- [x] tea";
+    pump(&mut e, |e| {
+        in_group(&e[0], both, true, None) && in_group(&e[2], both, false, Some(alice))
+    })
+    .await;
+
     let id = e[1]
         .poll(
             0,

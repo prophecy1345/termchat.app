@@ -3765,7 +3765,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         }
                         _ => {
                             // ADR-101: only in one's own message, as Edit.
-                            let live = v.picked.is_none() && pointable && editable();
+                            // Its cheap half first: this runs in every frame.
+                            let live = v.picked.is_none()
+                                && pointable
+                                && m.text.contains("] ")
+                                && editable();
                             let mut task = None;
                             let clicked = live.then_some(&mut task);
                             links.extend(markdown::show(ui, p, &m.text, false, v.packs, clicked));

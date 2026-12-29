@@ -3,8 +3,8 @@
 use crate::common::{engine, pump_two as pump, settle_two as settle, start_relay};
 use std::path::Path;
 
-use termchat_engine::Engine;
 use termchat_engine::engine::{Fetched, OLDER_APP};
+use termchat_engine::{Engine, Happened};
 
 /// Index of the message with `text` in the only chat.
 fn at(e: &Engine, text: &str) -> usize {
@@ -78,8 +78,13 @@ async fn answers_edits_reactions_and_deletes_travel() {
     bob.send(0, list).unwrap();
     pump(&mut alice, &mut bob, |a, _| has(a, list)).await;
     assert!(alice.switch_task(0, at(&alice, list), 1, list).is_err());
+    let unread = alice.data.contacts[0].unread;
+    alice.happened.clear();
     bob.switch_task(0, at(&bob, list), 1, list).unwrap();
     pump(&mut alice, &mut bob, |a, _| has(a, "- [ ] milk\n- [x] tea")).await;
+    assert_eq!(alice.data.contacts[0].unread, unread, "an edit is no news");
+    let alert = |h: &Happened| matches!(h, Happened::Alert { .. });
+    assert!(!alice.happened.iter().any(alert));
     alice.take_new(None);
 
     alice.react(0, m, Some(6)).unwrap();

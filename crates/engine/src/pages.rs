@@ -192,15 +192,12 @@ impl Pages {
         let here = chapter == self.chapter && self.laid.as_ref().is_some_and(in_view);
         if !here {
             self.jump(chapter, spot, 0)?;
+            if let Some(left) = self.back.last_mut() {
+                left.note = Some(paragraph.saturating_add(count));
+            }
         }
         let len = (self.text.paragraphs.get(paragraph as usize)).map_or(0, Paragraph::chars);
         self.found = (len > 0).then_some((spot, len as u32));
-        if here {
-            return Ok(());
-        }
-        if let Some(left) = self.back.last_mut() {
-            left.note = Some(paragraph.saturating_add(count));
-        }
         Ok(())
     }
 

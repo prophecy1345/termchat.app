@@ -3952,7 +3952,14 @@ impl Engine {
                 self.got(i, data::Seen::Message(id));
                 self.happened.push(alert(false));
             }
-            body @ (Body::Edit { .. } | Body::Delete { .. } | Body::React { .. }) => {
+            // No unread, no alert, as in a group: each tick of a task is an edit.
+            body @ Body::Edit { .. } => {
+                if !self.data.contacts[i].change(body) {
+                    return self.persist();
+                }
+                return false;
+            }
+            body @ (Body::Delete { .. } | Body::React { .. }) => {
                 if !self.data.contacts[i].change(body) {
                     return self.persist();
                 }
@@ -4899,6 +4906,10 @@ impl Engine {
         shown: &str,
     ) -> Result<(), String> {
         let group = self.data.groups.get(g).ok_or("no such group")?;
+        // The edit would wait for the end of the mute, the box would not.
+        if self.group_own_muted_until(g).is_some() {
+            return Err("you are muted in this group".into());
+        }
         let text = switched(group.messages.get(m), n, shown)?;
         self.edit_group_message(g, m, &text)
     }

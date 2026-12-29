@@ -135,7 +135,7 @@ Not a new cryptographic protocol: Megolm and Olm as in ADR-027, and device lists
 2. **A removed device leaves its groups itself** when it hears its own list without itself; the admin cannot write to it any more.
 3. **A device joins only groups its own person joined.** The primary sends a new device `OwnGroupJoin` for each of its groups, and the admin's primary does so before inviting its own devices; an invite with nothing like it waits for the person to accept. A roster naming our identity is not enough: the admin signs the roster and could name anyone.
 4. **The admin sends the roster again** with each `GroupDevices`: a new device reads only from that point on.
-5. **Edits, deletes and reactions** made on another device of ours are not mirrored in groups yet; messages are.
+5. **Deletes and reactions** made on another device of ours are not mirrored in groups yet; messages are, and since 2026-12-29 edits too (ADR-101, amendment 1).
 6. **Limits.** The 32 readers of a group are now devices, not people. A move asks the relay for a reader per device at once; past the relay's queue budget for one IP (20 an hour) it waits, as a large removal already did.
 
 ## Implementation notes of 2026-11-19 (maintainer)

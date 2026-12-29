@@ -215,6 +215,9 @@ async fn a_held_edit_does_not_hold_back_a_muted_members_own_delete() {
     })
     .await;
     let row = row_with_text(&e[BOB], "to edit");
+    // A box would show what nobody else sees until the mute ends.
+    let no = e[BOB].switch_group_task(0, row, 0, "to edit").unwrap_err();
+    assert_eq!(no, "you are muted in this group");
     e[BOB].edit_group_message(0, row, "edited").unwrap();
     let row = row_with_text(&e[BOB], "to delete");
     e[BOB].delete_group_message(0, row).unwrap();

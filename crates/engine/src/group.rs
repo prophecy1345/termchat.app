@@ -3418,12 +3418,9 @@ impl Engine {
         let own = self.identity_key();
         let mine = sender == own;
         // The admin's roster and device lists still count from our primary.
-        let change = matches!(
-            body,
-            Body::Edit { .. } | Body::React { .. } | Body::GroupLeave { .. }
-        );
+        let change = matches!(body, Body::React { .. } | Body::GroupLeave { .. });
         if mine && change {
-            // shortcut: edits, deletes and reactions from our other devices
+            // shortcut: deletes and reactions from our other devices
             // are not mirrored in groups; mirror them if people miss them.
             return;
         }
@@ -3838,7 +3835,7 @@ impl Engine {
                 let group = &self.data.groups[g];
                 if let Some(row) = group.messages.iter().position(|m| {
                     m.id == Some(id)
-                        && m.author == Some(sender)
+                        && (m.author == Some(sender) || (mine && m.mine))
                         && !m.deleted
                         && m.poll.is_none()
                         && m.event.is_none()

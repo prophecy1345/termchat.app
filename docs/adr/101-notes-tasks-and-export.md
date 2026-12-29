@@ -58,6 +58,10 @@ Status: **accepted** 2026-12-29 (owner). Changes section 1 and the last item of 
 **Decision.** On the desktop and Android a click on a box switches the task in your own message, in chats and groups as in Notes.
 
 - It is an ordinary edit (ADR-025): the others get the new text, and the message is marked as edited. It works where **Edit** works. The protocol does not change.
+- An edit no longer counts as unread and gives no alert in a chat, as it never did in a group: five ticks are not five new messages.
+- In a group an edit now reaches our own other devices too. Without it a tick made on one was undone by a tick on the other.
+- **Limit:** when two of our own devices switch tasks of one message in a chat or group before they hear of each other (one of them was offline, say), the others keep only the ticks of the edit that comes last, and our devices can show different ticks until the next edit. Unlike in Notes, an edit there carries no version; that needs a change of the protocol.
+- Who is muted in a group cannot switch: the edit would wait for the end of the mute while the box already showed it.
 - In a message of someone else the box still only shows: only the author can change a message.
 - In the terminal Enter answers a message in a chat, so tasks there are changed with `e`, as any text.
 
