@@ -1560,6 +1560,17 @@ pub enum Body {
         #[serde(deserialize_with = "book_highlights_bounded")]
         highlights: Vec<BookHighlight>,
     },
+    /// ADR-106: device `device` of ours keeps a message for the case that the
+    /// person goes silent. `due`: when it starts to warn, Unix seconds; `None`: off.
+    SilenceWatch {
+        seq: u64,
+        device: Ed25519Key,
+        due: Option<u64>,
+    },
+    /// ADR-106: the person used the sending device of ours at `at`.
+    SignOfLife {
+        at: u64,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1675,7 +1686,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 88;
+const KNOWN_KINDS: u32 = 90;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1718,6 +1729,9 @@ pub const BOOKS_LEVEL: u16 = 32;
 /// ADR-104: the level from which our own device takes `BookReplaced` and
 /// `BookHighlights`.
 pub const BOOK_PAGES_LEVEL: u16 = 33;
+/// ADR-106: the level from which our own device takes `SilenceWatch` and
+/// `SignOfLife`.
+pub const SILENCE_LEVEL: u16 = 34;
 /// ADR-103: a book's title, author or the words of a bookmark, in bytes.
 pub const MAX_BOOK_TEXT: usize = 800;
 /// ADR-103: in one message; the sender packs by size, too.
@@ -1895,8 +1909,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 28 = documents with them (ADR-097, amendment 2), 29 = voice calls
 /// (ADR-098), 30 = who does not take voice messages (ADR-100), 31 = edits of
 /// notes in order (ADR-046, amendment 5), 32 = books on our own devices
-/// (ADR-103), 33 = a book replaced by another copy (ADR-104).
-pub const UNDERSTANDS: u16 = BOOK_PAGES_LEVEL;
+/// (ADR-103), 33 = a book replaced by another copy (ADR-104), 34 = a message
+/// for the case that the person goes silent (ADR-106).
+pub const UNDERSTANDS: u16 = SILENCE_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2590,6 +2605,9 @@ fn direct_only(body: &Body) -> bool {
             | Body::BookStop { .. }
             | Body::BookReplaced { .. }
             | Body::BookHighlights { .. }
+            // ADR-106: the same.
+            | Body::SilenceWatch { .. }
+            | Body::SignOfLife { .. }
     )
 }
 
@@ -3498,7 +3516,38 @@ mod tests {
             assert_eq!(u32::from(raw[head.len()]), kind);
         }
         let raw = postcard::to_allocvec(&with(highlighted(0, ""))).unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 87);
+        for (kind, body) in (88..).zip(silence_bodies()) {
+            let raw = postcard::to_allocvec(&with(body)).unwrap();
+            assert_eq!(u32::from(raw[head.len()]), kind);
+        }
+        assert_eq!(KNOWN_KINDS, 90);
+    }
+
+    fn silence_bodies() -> [Body; 2] {
+        [
+            Body::SilenceWatch {
+                seq: 1_798_000_000,
+                device: [4; 32],
+                due: Some(1_798_604_800),
+            },
+            Body::SignOfLife { at: 1_798_000_000 },
+        ]
+    }
+
+    /// ADR-106: between two devices alone, never in a group or a copy.
+    #[test]
+    fn signs_of_life_are_direct_only() {
+        for body in silence_bodies() {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            assert!(group_with(body.clone()).to_padded().is_err());
+            let copy = Body::Copy {
+                contact: [4; 32],
+                body: Box::new(body),
+            };
+            assert!(with(copy).to_padded().is_err());
+        }
     }
 
     fn entry(title: &str) -> BookEntry {

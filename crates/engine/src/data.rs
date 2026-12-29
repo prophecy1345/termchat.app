@@ -382,6 +382,65 @@ pub struct Data {
     /// ADR-068: our own status, the winning write of all our devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<StatusWrite>,
+    /// ADR-106: "If I go silent". Never in a backup: a restored copy would
+    /// send it again.
+    #[serde(default, skip_serializing_if = "Silence::is_empty")]
+    pub silence: Silence,
+}
+
+/// ADR-106.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Silence {
+    /// The latest setup on any of our devices, off or on.
+    pub watch: Option<SilenceWatch>,
+    /// Only on the keeper, while it is on.
+    pub plan: Option<SilencePlan>,
+    /// When the person was last here; on the keeper, on any device.
+    pub used: u64,
+    /// The use the keeper has answered.
+    pub known: u64,
+    /// On the keeper: who got the message, and when.
+    pub sent: Vec<(Ed25519Key, u64)>,
+}
+
+impl Silence {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilenceWatch {
+    /// The later setup wins; the clock, or one more than the last.
+    pub seq: u64,
+    pub device: Ed25519Key,
+    /// When the warning starts; `None`: off.
+    pub due: Option<u64>,
+}
+
+/// What the keeper holds.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilencePlan {
+    /// Who has not got the message yet.
+    pub to: Vec<Ed25519Key>,
+    pub text: String,
+    /// Days without a sign of life.
+    pub days: u16,
+    /// How long the warning has stood, in seconds.
+    pub warned: u32,
+}
+
+impl Drop for SilencePlan {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
+}
+
+/// ADR-106: what a device of ours was told last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilenceTold {
+    pub seq: u64,
+    pub due: Option<u64>,
 }
 
 /// ADR-059: an API key in the encrypted state. `Debug` never shows it.
@@ -1877,6 +1936,9 @@ pub struct Contact {
     /// and who was told "on" must then hear "off".
     #[serde(default, skip_serializing_if = "Choice::is_empty")]
     pub no_voice: Choice,
+    /// ADR-106, of a device of ours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence_told: Option<SilenceTold>,
     /// ADR-095 amendment 1.
     #[serde(default, skip_serializing_if = "Turns::is_empty")]
     pub turns: Turns,
@@ -2676,6 +2738,7 @@ impl Data {
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
         self.books_off.clear();
+        self.silence = Silence::default();
         self.away = None;
         self.read_envelopes.clear();
         for ai in &mut self.ai_contacts {

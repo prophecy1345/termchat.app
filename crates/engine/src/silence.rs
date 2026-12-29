@@ -1,0 +1,508 @@
+//! ADR-106: a message that goes out if the person goes silent. One device of
+//! theirs, the keeper, holds the text and sends it; the others only tell it
+//! that they were used.
+
+use super::*;
+use crate::data::{SilencePlan, SilenceTold, SilenceWatch};
+use termchat_core::proto::SILENCE_LEVEL;
+
+/// Days without a sign of life the setup offers.
+pub const SILENCE_DAYS: [u16; 5] = [2, 3, 7, 14, 30];
+pub const MAX_SILENCE_CONTACTS: usize = 5;
+/// The person's own text, in bytes.
+pub const MAX_SILENCE_TEXT: usize = 4000;
+
+const DAY: u64 = 86_400;
+/// The warning stands so long, online, before anything goes.
+const WARNING: u32 = 86_400;
+/// Between two signs of life, and between two answers to them.
+const GAP: u64 = 12 * 3600;
+/// A sign without an answer goes again, sooner once the warning stands.
+const RETRY: Duration = Duration::from_secs(3600);
+const RETRY_WARNED: Duration = Duration::from_secs(60);
+/// What one tick adds to the warning at most: a stopped program is not running.
+const STEP: Duration = Duration::from_secs(60);
+/// What a crash may forget of the warning, and of the last use.
+const SAVE_WARNED: u32 = 600;
+const SAVE_USED: u64 = 3600;
+/// The messages leave within so many seconds of each other.
+const SPREAD: u64 = 60;
+/// How far ahead of our clock the number of a setup may be.
+const MAX_AHEAD: u64 = 10 * 366 * DAY;
+
+/// What of this is only in memory.
+#[derive(Default)]
+pub(super) struct SilenceRun {
+    ticked: Option<Instant>,
+    /// Less than a second of the warning.
+    ran: Duration,
+    /// The last sign that went to the keeper: when, and of which use.
+    tried: Option<(Instant, u64)>,
+    /// Our devices to tell who the keeper is.
+    asked: BTreeSet<Ed25519Key>,
+    /// When each contact's message goes.
+    go: BTreeMap<Ed25519Key, u64>,
+    saved_used: u64,
+    saved_warned: u32,
+}
+
+/// What the settings of each device show while it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SilenceView {
+    /// The device that sends.
+    pub keeper: Ed25519Key,
+    /// When the warning starts, in Unix seconds, as the keeper last said.
+    pub due: u64,
+    /// The last sign of life; only the keeper knows it.
+    pub seen: Option<u64>,
+    /// The time ran out: any sign of life stops it.
+    pub warning: bool,
+}
+
+/// The message as the contacts get it.
+pub fn silence_message(days: u16, text: &str) -> String {
+    let first = format!("Sent automatically: I have not opened termchat.app for {days} days.");
+    match text.trim() {
+        "" => first,
+        text => format!("{first}\n\n{text}"),
+    }
+}
+
+impl Engine {
+    /// `None`: off.
+    pub fn silence(&self) -> Option<SilenceView> {
+        let w = self.data.silence.watch?;
+        let due = w.due?;
+        Some(SilenceView {
+            keeper: w.device,
+            due,
+            seen: self.silence_plan().map(|_| self.data.silence.used),
+            warning: now() >= due,
+        })
+    }
+
+    /// What this device keeps, if it is the keeper.
+    pub fn silence_plan(&self) -> Option<&SilencePlan> {
+        self.data.silence.plan.as_ref()
+    }
+
+    /// Our devices whose version gives no sign of life.
+    pub fn silence_deaf(&self) -> Vec<Ed25519Key> {
+        let own = self.data.contacts.iter().filter(|c| c.own);
+        own.filter(|c| self.lists(&c.key) && c.understands < SILENCE_LEVEL)
+            .map(|c| c.key)
+            .collect()
+    }
+
+    /// Makes this device the keeper, or changes what it keeps. Another
+    /// keeper goes off once it hears of it: ask first.
+    pub fn keep_silence(&mut self, to: &[usize], text: &str, days: u16) -> Result<(), String> {
+        if !SILENCE_DAYS.contains(&days) {
+            return Err("choose 2, 3, 7, 14 or 30 days".into());
+        }
+        if text.len() > MAX_SILENCE_TEXT {
+            return Err("message too long".into());
+        }
+        let mut keys = Vec::new();
+        for &i in to {
+            let c = self.writable(i)?;
+            if c.notes || c.ai || self.is_request(&c.key) {
+                return Err("choose people from your contacts".into());
+            }
+            if c.no_history {
+                return Err("a chat without history keeps nothing for later".into());
+            }
+            if !keys.contains(&c.key) {
+                keys.push(c.key);
+            }
+        }
+        if keys.is_empty() || keys.len() > MAX_SILENCE_CONTACTS {
+            return Err(format!("choose 1 to {MAX_SILENCE_CONTACTS} contacts"));
+        }
+        let t = now();
+        let last = self.data.silence.watch.map_or(0, |w| w.seq);
+        let before = self.data.silence.clone();
+        self.data.silence = data::Silence {
+            watch: Some(SilenceWatch {
+                seq: t.max(last + 1),
+                device: self.me(),
+                due: Some(t + u64::from(days) * DAY),
+            }),
+            plan: Some(SilencePlan {
+                to: keys,
+                text: text.trim().into(),
+                days,
+                ..Default::default()
+            }),
+            used: t,
+            ..Default::default()
+        };
+        if !self.persist() {
+            self.data.silence = before;
+            return Err(self.take_note());
+        }
+        self.silence_run = SilenceRun::default();
+        Ok(())
+    }
+
+    /// Turns it off, on the keeper.
+    pub fn stop_silence(&mut self) -> Result<(), String> {
+        if self.data.silence.plan.is_none() {
+            return Err("turn it off on the device that keeps the message".into());
+        }
+        let before = self.data.silence.clone();
+        self.silence_over();
+        if !self.persist() {
+            self.data.silence = before;
+            return Err(self.take_note());
+        }
+        Ok(())
+    }
+
+    /// The person is here: a password typed, a key, a click, a touch. Never
+    /// for what a script does or the app does by itself. Cheap.
+    pub fn person_here(&mut self) {
+        if self.silence().is_some() {
+            self.data.silence.used = now();
+        }
+    }
+
+    /// Who got the message, and when; until `silence_seen`.
+    pub fn silence_sent(&self) -> &[(Ed25519Key, u64)] {
+        match self.data.silence.plan {
+            Some(_) => &[],
+            None => &self.data.silence.sent,
+        }
+    }
+
+    pub fn silence_seen(&mut self) {
+        self.data.silence.sent.clear();
+        self.persist();
+    }
+
+    /// The button "I am back": one line to those who got the message.
+    pub fn silence_back(&mut self) -> Result<(), String> {
+        while let Some(&(key, at)) = self.silence_sent().first() {
+            // Gone from the list in the save that sends it.
+            self.data.silence.sent.remove(0);
+            if let Some(i) = self.index(&key).filter(|&i| self.writable(i).is_ok())
+                && let Err(e) = self.send(i, "I am back.")
+            {
+                self.data.silence.sent.insert(0, (key, at));
+                return Err(e);
+            }
+        }
+        self.persist();
+        Ok(())
+    }
+
+    /// Off on this device, the keeper; the others hear it from `tell_watch`.
+    fn silence_over(&mut self) {
+        let s = &mut self.data.silence;
+        s.plan = None;
+        if let Some(w) = &mut s.watch {
+            w.due = None;
+        }
+        self.silence_run = SilenceRun::default();
+    }
+
+    /// Our device `i` was used.
+    pub(super) fn sign_heard(&mut self, i: usize, at: u64) {
+        let s = &mut self.data.silence;
+        // A clock ahead must not buy time.
+        if s.plan.is_some() {
+            s.used = s.used.max(at.min(now()));
+        }
+        // It asks because it does not know better, so it is answered, also by
+        // one that is the keeper no more: a lost word heals here.
+        self.silence_run.asked.insert(self.data.contacts[i].key);
+    }
+
+    /// Our device `i` says who keeps the message. The latest setup wins on
+    /// every device, in whatever order they hear of it.
+    pub(super) fn watch_heard(&mut self, i: usize, heard: SilenceWatch) {
+        let me = self.me();
+        if heard.seq > now().saturating_add(MAX_AHEAD)
+            || !(heard.device == me || self.lists(&heard.device))
+        {
+            return;
+        }
+        let from = self.data.contacts[i].key;
+        let s = &mut self.data.silence;
+        let order = |w: &SilenceWatch| (w.seq, w.device);
+        match &mut s.watch {
+            Some(w) if order(w) > order(&heard) => {
+                self.silence_run.asked.insert(from);
+            }
+            Some(w) if order(w) == order(&heard) => {
+                if w.due.is_none() {
+                    // Off is for good: a setup after it has a later number.
+                    if heard.due.is_some() {
+                        self.silence_run.asked.insert(from);
+                    }
+                } else if w.device != me {
+                    w.due = match heard.due {
+                        Some(due) if w.device != from => w.due.max(Some(due)),
+                        due => due,
+                    };
+                    if w.device == from
+                        && heard.due > Some(now())
+                        && let Some((_, at)) = self.silence_run.tried.take()
+                    {
+                        s.known = at;
+                    }
+                }
+            }
+            w => {
+                *w = Some(heard);
+                s.known = 0;
+                if heard.device == me {
+                    // Of ours, and we know nothing of it: it is off.
+                    w.iter_mut().for_each(|w| w.due = None);
+                    self.silence_run.asked.insert(from);
+                }
+                if s.plan.take().is_some() {
+                    self.silence_run = SilenceRun::default();
+                    self.happened.push(Happened::Notice(
+                        "If I go silent: set up later on another device of yours, so the message kept here is erased.".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(super) fn silence_tick(&mut self) {
+        let last = self.silence_run.ticked.replace(Instant::now());
+        // What was told may have been lost with the program that told it, and
+        // a device that knows of no keeper gives no signs: once more.
+        if last.is_none() && self.silence().is_some() {
+            (self.data.contacts.iter_mut()).for_each(|c| c.silence_told = None);
+        }
+        // shortcut: the clock stops while the device sleeps, so on a sleeping
+        // phone the warning stands for longer; the Android stage of ADR-106
+        // hands over a clock that does not.
+        let ran = last.map_or(Duration::ZERO, |at| at.elapsed());
+        self.silence_step(now(), ran);
+    }
+
+    /// `ran`: the time this program ran since the last step.
+    fn silence_step(&mut self, t: u64, ran: Duration) {
+        let Some(w) = self.data.silence.watch.filter(|_| !self.gone) else {
+            return;
+        };
+        let me = self.me();
+        // Taken off our list, the keeper or this device: nothing is kept.
+        if self.removed() || (w.device != me && !self.lists(&w.device)) {
+            self.data.silence = data::Silence::default();
+            self.silence_run = SilenceRun::default();
+            self.persist();
+            if w.due.is_some() {
+                self.happened.push(Happened::Notice(
+                    "If I go silent is off: the device that kept the message was removed.".into(),
+                ));
+            }
+            return;
+        }
+        if w.due.is_some() {
+            // A clock set back must not leave us silent for years.
+            self.data.silence.used = self.data.silence.used.min(t);
+            match w.device == me {
+                true => {
+                    self.silence_prune();
+                    self.keep_step(t, ran);
+                }
+                false => self.sign_step(t),
+            }
+            let used = self.data.silence.used;
+            if used >= self.silence_run.saved_used.saturating_add(SAVE_USED) {
+                self.silence_run.saved_used = used;
+                self.persist();
+            }
+        }
+        self.tell_watch();
+    }
+
+    /// On the keeper: the warning, then the messages.
+    fn keep_step(&mut self, t: u64, ran: Duration) {
+        let s = &mut self.data.silence;
+        let (Some(w), Some(plan)) = (&mut s.watch, &mut s.plan) else {
+            return;
+        };
+        let due = s.used + u64::from(plan.days) * DAY;
+        w.due = Some(due);
+        if t < due {
+            self.silence_run.go.clear();
+            self.silence_run.saved_warned = 0;
+            if std::mem::take(&mut plan.warned) > 0 && s.sent.is_empty() {
+                self.persist();
+            } else if !s.sent.is_empty() {
+                // Back while the messages were leaving: the rest stay.
+                self.silence_over();
+                self.persist();
+            }
+            return;
+        }
+        if !self.silence_online() {
+            return;
+        }
+        let Some(plan) = &mut self.data.silence.plan else {
+            return;
+        };
+        if plan.warned < WARNING {
+            self.silence_run.ran += ran.min(STEP);
+            let whole = self.silence_run.ran.as_secs();
+            self.silence_run.ran -= Duration::from_secs(whole);
+            plan.warned += whole as u32;
+            if plan.warned >= self.silence_run.saved_warned + SAVE_WARNED {
+                self.silence_run.saved_warned = plan.warned;
+                self.persist();
+            }
+            return;
+        }
+        for key in plan.to.clone() {
+            let at = *(self.silence_run.go.entry(key))
+                .or_insert_with(|| t + getrandom::u64().unwrap_or(0) % SPREAD);
+            if at <= t && !self.silence_send(key, t) {
+                return;
+            }
+        }
+        if (self.data.silence.plan.as_ref()).is_some_and(|p| p.to.is_empty()) {
+            self.silence_over();
+            self.persist();
+        }
+    }
+
+    /// The message to `key`. `false`: not saved, so not sent; try again.
+    fn silence_send(&mut self, key: Ed25519Key, t: u64) -> bool {
+        let before = self.data.silence.clone();
+        let i = self.index(&key);
+        let s = &mut self.data.silence;
+        let (Some(plan), Some(i)) = (&mut s.plan, i) else {
+            return true;
+        };
+        let text = silence_message(plan.days, &plan.text);
+        // Taken off in the save that sends it: a crash sends to nobody twice.
+        plan.to.retain(|k| *k != key);
+        s.sent.push((key, t));
+        let Err(e) = self.send(i, &text) else {
+            return true;
+        };
+        self.data.silence = before;
+        if self.writable(i).is_ok() {
+            return false;
+        }
+        if let Some(plan) = &mut self.data.silence.plan {
+            plan.to.retain(|k| *k != key);
+        }
+        self.note(format!("a message was not sent: {e}"));
+        true
+    }
+
+    /// Who cannot be written to any more is taken off.
+    fn silence_prune(&mut self) {
+        let Some(plan) = &self.data.silence.plan else {
+            return;
+        };
+        let takes = |k: &Ed25519Key| {
+            self.index(k)
+                .map(|i| &self.data.contacts[i])
+                .is_some_and(|c| !c.blocked && !c.left && !c.no_history)
+        };
+        let to: Vec<_> = plan.to.iter().copied().filter(takes).collect();
+        if to.len() == plan.to.len() {
+            return;
+        }
+        if to.is_empty() && self.data.silence.sent.is_empty() {
+            self.silence_over();
+            self.happened.push(Happened::Notice(
+                "If I go silent is off: nobody is left to get the message.".into(),
+            ));
+        } else if let Some(plan) = &mut self.data.silence.plan {
+            plan.to = to;
+        }
+        self.persist();
+    }
+
+    /// No sign of life waits for us at the relay.
+    fn silence_online(&self) -> bool {
+        self.links.values().any(|l| l.connected)
+            && (0..self.data.contacts.len()).all(|i| {
+                let c = &self.data.contacts[i];
+                !c.own || !self.lists(&c.key) || self.caught_up(i)
+            })
+    }
+
+    /// On the others: the keeper hears that this one was used.
+    fn sign_step(&mut self, t: u64) {
+        let s = &self.data.silence;
+        let (Some(w), used) = (s.watch, s.used) else {
+            return;
+        };
+        let warned = w.due.is_some_and(|due| t >= due);
+        let known = s.known;
+        if used <= known || !(warned || used >= known.saturating_add(GAP)) {
+            return;
+        }
+        let wait = if warned { RETRY_WARNED } else { RETRY };
+        if (self.silence_run.tried).is_some_and(|(at, _)| at.elapsed() < wait) {
+            return;
+        }
+        if self.silence_tell(w.device, Body::SignOfLife { at: used }) {
+            self.silence_run.tried = Some((Instant::now(), used));
+        }
+    }
+
+    /// The keeper's word goes to each of our devices when it changed, and
+    /// ours to who asked.
+    fn tell_watch(&mut self) {
+        let Some(w) = self.data.silence.watch else {
+            return;
+        };
+        let word = SilenceTold {
+            seq: w.seq,
+            due: w.due,
+        };
+        let keeper = w.device == self.me();
+        let owed = |c: &Contact| {
+            c.own
+                && c.understands >= SILENCE_LEVEL
+                && self.lists(&c.key)
+                && (self.silence_run.asked.contains(&c.key)
+                    || keeper
+                        && c.silence_told.is_none_or(|told| match (told.due, w.due) {
+                            _ if told.seq != w.seq => true,
+                            (Some(a), Some(b)) => a.abs_diff(b) >= GAP,
+                            (a, b) => a != b,
+                        }))
+        };
+        let keys: Vec<_> = (self.data.contacts.iter().filter(|c| owed(c)))
+            .map(|c| c.key)
+            .collect();
+        for key in keys {
+            let body = Body::SilenceWatch {
+                seq: w.seq,
+                device: w.device,
+                due: w.due,
+            };
+            if self.silence_tell(key, body)
+                && let Some(i) = self.index(&key)
+            {
+                self.silence_run.asked.remove(&key);
+                self.data.contacts[i].silence_told = Some(word);
+                self.persist();
+            }
+        }
+    }
+
+    /// To a device of ours, if its relay can be reached now; `false`: later.
+    fn silence_tell(&mut self, key: Ed25519Key, body: Body) -> bool {
+        if self.own_away(&key) || !self.has_session(&key) {
+            return false;
+        }
+        self.transmit(&key, body).is_ok()
+    }
+}
+
+#[cfg(test)]
+#[path = "silence_tests.rs"]
+mod tests;

@@ -91,6 +91,8 @@ mod join;
 mod search;
 #[path = "shelf.rs"]
 mod shelf;
+#[path = "silence.rs"]
+pub mod silence;
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
@@ -492,6 +494,7 @@ pub struct Engine {
     shelf: Option<shelf::Index>,
     /// ADR-103: the first and the last move in a book not told of yet.
     book_move: Option<(Instant, Instant)>,
+    silence_run: silence::SilenceRun,
     books_moving: shelf::Moving,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
@@ -1480,6 +1483,7 @@ impl Engine {
             arriving: Weak::new(),
             shelf: None,
             book_move: None,
+            silence_run: silence::SilenceRun::default(),
             books_moving: shelf::Moving::default(),
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
@@ -3583,6 +3587,19 @@ impl Engine {
                 }
                 return !part && self.persist();
             }
+            // ADR-106: only between our own devices.
+            body @ (Body::SilenceWatch { .. } | Body::SignOfLife { .. }) => {
+                if self.data.contacts[i].own && self.lists(&sender) {
+                    match body {
+                        Body::SilenceWatch { seq, device, due } => {
+                            self.watch_heard(i, data::SilenceWatch { seq, device, due });
+                        }
+                        Body::SignOfLife { at } => self.sign_heard(i, at),
+                        _ => {}
+                    }
+                }
+                return self.persist();
+            }
             // ADR-045: introductions, between accepted contacts only.
             Body::IntroAsk { .. }
             | Body::IntroGrant { .. }
@@ -4126,6 +4143,7 @@ impl Engine {
         self.call_tick();
         self.choice_tick();
         self.book_tick();
+        self.silence_tick();
         self.finish_ai();
         self.quiet_muted(before);
     }

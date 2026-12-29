@@ -1,0 +1,374 @@
+//! ADR-106: a phone, a laptop that keeps the message, and contacts, over a
+//! real relay. Time passes by moving the last sign of life back.
+
+use super::super::near::tests::{Net, befriend, chat, pump, settle, texts};
+use super::*;
+
+const PHONE: usize = 0;
+const LAPTOP: usize = 1;
+const BOB: usize = 2;
+
+async fn link(e: &mut [Box<Engine>], new: usize) {
+    pump(e, |e| e[new].data.invite_queue.is_some()).await;
+    let code = e[new].link_code().unwrap();
+    let at_phone = e[PHONE].add_device(&code).unwrap();
+    pump(e, |e| e[new].pending_link().is_some()).await;
+    let at_new = e[new].pending_link().unwrap();
+    e[new].confirm_link(at_new);
+    e[PHONE].confirm_link(at_phone);
+    let (phone, me) = (e[PHONE].me(), e[new].me());
+    pump(e, |e| e[new].lists(&phone) && e[PHONE].lists(&me)).await;
+}
+
+/// The phone, its linked laptop, bob and carol.
+async fn four(net: &Net) -> Vec<Box<Engine>> {
+    let mut e: Vec<_> = (["alice", "laptop", "bob", "carol"].iter())
+        .map(|n| net.engine(n))
+        .collect();
+    befriend(&mut e, PHONE, BOB).await;
+    befriend(&mut e, PHONE, 3).await;
+    link(&mut e, LAPTOP).await;
+    let (phone, laptop) = (e[PHONE].me(), e[LAPTOP].me());
+    let (bob, carol) = (e[BOB].me(), e[3].me());
+    pump(&mut e, |e| {
+        let writes = |k| {
+            e[LAPTOP]
+                .index(k)
+                .is_some_and(|i| e[LAPTOP].writable(i).is_ok())
+        };
+        writes(&bob)
+            && writes(&carol)
+            && chat(&e[PHONE], laptop).understands >= SILENCE_LEVEL
+            && chat(&e[LAPTOP], phone).understands >= SILENCE_LEVEL
+    })
+    .await;
+    settle(&mut e).await;
+    e
+}
+
+fn keep(e: &mut [Box<Engine>], keeper: usize, to: &[Ed25519Key]) {
+    let to: Vec<_> = to.iter().map(|k| e[keeper].index(k).unwrap()).collect();
+    e[keeper].keep_silence(&to, "Call my sister.", 7).unwrap();
+}
+
+/// The last sign of life the keeper has was `days` ago.
+fn quiet(x: &mut Engine, days: u64) {
+    let s = &mut x.data.silence;
+    s.used = now() - days * DAY;
+    s.watch.as_mut().unwrap().due = Some(s.used + 7 * DAY);
+    s.known = 0;
+    x.silence_run.tried = None;
+}
+
+/// The warning stands for `secs` more, a minute at a time.
+fn stand(x: &mut Engine, secs: u32) {
+    for _ in 0..secs / 60 {
+        x.silence_step(now(), STEP);
+    }
+}
+
+/// The random moment of each message has come.
+fn now_go(x: &mut Engine) {
+    x.silence_step(now() + SPREAD, Duration::ZERO);
+}
+
+fn warned(x: &Engine) -> bool {
+    x.silence().unwrap().warning
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_is_warned_of_then_told_once() {
+    let net = Net::new("silence").await;
+    let mut e = four(&net).await;
+    let (phone, laptop, bob) = (e[PHONE].me(), e[LAPTOP].me(), e[BOB].me());
+    let carol = e[3].me();
+    assert!(e[PHONE].silence().is_none() && e[LAPTOP].silence_deaf().is_empty());
+    keep(&mut e, LAPTOP, &[bob, carol]);
+    pump(&mut e, |e| e[PHONE].silence().is_some()).await;
+    let seen_by_phone = e[PHONE].silence().unwrap();
+    assert_eq!(seen_by_phone.keeper, laptop);
+    assert!(seen_by_phone.due.abs_diff(now() + 7 * DAY) < 60);
+    assert!(e[PHONE].silence_plan().is_none(), "the text stays there");
+    assert!(seen_by_phone.seen.is_none() && e[LAPTOP].silence().unwrap().seen.is_some());
+    assert!(e[PHONE].stop_silence().is_err());
+
+    // Off for a month: it warns, for a whole day, and sends nothing.
+    quiet(&mut e[LAPTOP], 30);
+    stand(&mut e[LAPTOP], WARNING - 60);
+    now_go(&mut e[LAPTOP]);
+    assert!(warned(&e[LAPTOP]) && e[LAPTOP].silence_plan().unwrap().to.len() == 2);
+    settle(&mut e).await;
+    assert!(texts(&e[BOB], phone).is_empty());
+
+    stand(&mut e[LAPTOP], 120);
+    now_go(&mut e[LAPTOP]);
+    let text = silence_message(7, "Call my sister.");
+    pump(&mut e, |e| {
+        texts(&e[BOB], phone) == [&text] && texts(&e[3], phone) == [&text]
+    })
+    .await;
+    // Once, and it is off everywhere; the phone has its copy of the message.
+    pump(&mut e, |e| {
+        e[PHONE].silence().is_none() && texts(&e[PHONE], bob) == [&text]
+    })
+    .await;
+    assert!(e[LAPTOP].silence().is_none() && e[LAPTOP].silence_plan().is_none());
+    let mut got: Vec<_> = e[LAPTOP].silence_sent().iter().map(|s| s.0).collect();
+    got.sort_unstable();
+    let mut both = [bob, carol];
+    both.sort_unstable();
+    assert_eq!(got, both);
+    stand(&mut e[LAPTOP], WARNING * 2);
+    settle(&mut e).await;
+    assert_eq!(texts(&e[BOB], phone).len(), 1);
+    e[LAPTOP].silence_back().unwrap();
+    assert!(e[LAPTOP].silence_sent().is_empty());
+    pump(&mut e, |e| {
+        texts(&e[BOB], phone).last() == Some(&"I am back.") && texts(&e[3], phone).len() == 2
+    })
+    .await;
+}
+
+/// The phone in the hand stops the warning at home, also after the first
+/// answer was lost, and one between two messages keeps the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_of_life_from_another_device_stops_it() {
+    let net = Net::new("silencesign").await;
+    let mut e = four(&net).await;
+    let (phone, bob, carol) = (e[PHONE].me(), e[BOB].me(), e[3].me());
+    keep(&mut e, LAPTOP, &[bob, carol]);
+    pump(&mut e, |e| e[PHONE].silence().is_some()).await;
+    // Used again and again: one word in 12 hours, and it is answered.
+    e[PHONE].person_here();
+    pump(&mut e, |e| e[PHONE].data.silence.known > 0).await;
+    e[PHONE].data.silence.used += 1;
+    e[PHONE].silence_step(now() + 5, STEP);
+    assert!(e[PHONE].silence_run.tried.is_none());
+
+    // The phone does not know how late it is: its own count says so.
+    for n in [LAPTOP, PHONE] {
+        quiet(&mut e[n], 8);
+    }
+    stand(&mut e[LAPTOP], 600);
+    assert!(warned(&e[LAPTOP]) && warned(&e[PHONE]));
+    e[PHONE].person_here();
+    pump(&mut e, |e| !warned(&e[LAPTOP]) && !warned(&e[PHONE])).await;
+    assert_eq!(e[LAPTOP].silence_plan().unwrap().warned, 0);
+
+    // A clock far ahead buys no time.
+    let i = e[LAPTOP].index(&phone).unwrap();
+    e[LAPTOP].sign_heard(i, u64::MAX);
+    assert!(e[LAPTOP].data.silence.used <= now());
+
+    quiet(&mut e[LAPTOP], 8);
+    stand(&mut e[LAPTOP], WARNING);
+    e[LAPTOP].silence_run.go = [(bob, 0), (carol, u64::MAX)].into();
+    e[LAPTOP].silence_step(now(), Duration::ZERO);
+    assert_eq!(e[LAPTOP].silence_plan().unwrap().to, [carol]);
+    e[LAPTOP].person_here();
+    pump(&mut e, |e| {
+        e[PHONE].silence().is_none() && texts(&e[BOB], phone).len() == 1
+    })
+    .await;
+    assert_eq!(e[LAPTOP].silence_sent().len(), 1);
+    settle(&mut e).await;
+    assert!(texts(&e[3], phone).is_empty());
+}
+
+/// Set up on both while they cannot hear each other: the later one stays, on
+/// every device, in whatever order the words come.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_keeper_wins() {
+    let net = Net::new("silencetwo").await;
+    let mut e = four(&net).await;
+    let (phone, laptop, bob) = (e[PHONE].me(), e[LAPTOP].me(), e[BOB].me());
+    keep(&mut e, LAPTOP, &[bob]);
+    keep(&mut e, PHONE, &[bob]);
+    e[PHONE].data.silence.watch.as_mut().unwrap().seq += 5;
+    pump(&mut e, |e| {
+        e[LAPTOP].silence_plan().is_none() && e[LAPTOP].silence().is_some_and(|s| s.keeper == phone)
+    })
+    .await;
+    settle(&mut e).await;
+    assert!(e[PHONE].silence_plan().is_some());
+    // An old word, passed on late, changes nothing and is answered.
+    let old = SilenceWatch {
+        seq: 1,
+        device: laptop,
+        due: Some(now() + DAY),
+    };
+    let i = e[PHONE].index(&laptop).unwrap();
+    e[PHONE].watch_heard(i, old);
+    assert!(e[PHONE].silence_plan().is_some() && e[PHONE].silence_run.asked.contains(&laptop));
+    for bad in [
+        SilenceWatch {
+            seq: u64::MAX,
+            ..old
+        },
+        SilenceWatch {
+            seq: now() + 99,
+            device: bob,
+            ..old
+        },
+    ] {
+        e[PHONE].watch_heard(i, bad);
+        assert!(e[PHONE].silence_plan().is_some());
+    }
+
+    // Off, and on again on the laptop at once: both words come.
+    e[PHONE].stop_silence().unwrap();
+    pump(&mut e, |e| e[LAPTOP].silence().is_none()).await;
+    keep(&mut e, LAPTOP, &[bob]);
+    pump(&mut e, |e| {
+        e[PHONE].silence().is_some_and(|s| s.keeper == laptop)
+    })
+    .await;
+    assert!(e[LAPTOP].silence_plan().is_some());
+
+    // The laptop taken off the list: it erases, the phone says it is off.
+    e[PHONE].remove_device(&laptop).unwrap();
+    pump(&mut e, |e| e[LAPTOP].silence_plan().is_none()).await;
+    pump(&mut e, |e| e[PHONE].silence().is_none()).await;
+}
+
+/// A contact, or a device not on our list, says nothing here.
+#[tokio::test]
+async fn a_contact_has_no_say_in_it() {
+    let mut e = crate::engine::carry::tests::two("silence-contact");
+    let (a, b) = (e[0].me(), e[1].me());
+    keep(&mut e, 1, &[a]);
+    quiet(&mut e[1], 8);
+    let before = e[1].data.silence.clone();
+    let off = Body::SilenceWatch {
+        seq: now() + 9,
+        device: b,
+        due: None,
+    };
+    for body in [Body::SignOfLife { at: now() }, off] {
+        let envelope = e[0].core().encrypt(&b, body).unwrap();
+        e[1].receive(a, &envelope, &mut |_, _| {});
+    }
+    assert!(e[1].data.silence == before && e[1].silence_run.asked.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keeper_waits_online_and_loses_nothing() {
+    let net = Net::new("silenceoffline").await;
+    let mut e = vec![net.engine("alice"), net.engine("bob")];
+    befriend(&mut e, 0, 1).await;
+    let a = e[0].me();
+    let x = &mut e[1];
+    let i = x.index(&a).unwrap();
+    // What cannot be set up.
+    assert!(x.keep_silence(&[], "", 7).is_err());
+    assert!(x.keep_silence(&[i], "", 5).is_err());
+    let long = "x".repeat(MAX_SILENCE_TEXT + 1);
+    assert!(x.keep_silence(&[i], &long, 7).is_err());
+    assert!(x.keep_silence(&[i], &long[1..], 7).is_ok());
+    x.data.contacts[i].no_history = true;
+    assert!(x.keep_silence(&[i], "", 7).is_err());
+    x.data.contacts[i].no_history = false;
+    x.keep_silence(&[i], "", 7).unwrap();
+    assert!(!silence_message(7, " ").contains('\n'));
+
+    // Offline the warning does not count.
+    x.links.values_mut().for_each(|l| l.connected = false);
+    quiet(x, 8);
+    stand(x, WARNING * 2);
+    assert_eq!(x.silence_plan().unwrap().warned, 0);
+    x.links.values_mut().for_each(|l| l.connected = true);
+    // A program stopped for a week ran for no more than a step of it, and
+    // short ticks add up.
+    x.silence_step(now(), Duration::from_secs(7 * DAY));
+    (0..10).for_each(|_| x.silence_step(now(), Duration::from_millis(300)));
+    assert_eq!(x.silence_plan().unwrap().warned, 63);
+    // A clock ahead warns; back in time, the count starts over.
+    x.data.silence.used = now() + 99 * DAY;
+    x.silence_step(now(), STEP);
+    assert_eq!(x.silence_plan().unwrap().warned, 0);
+    assert!(x.silence().unwrap().due <= now() + 7 * DAY);
+
+    // Not saved, not sent, still kept.
+    quiet(x, 8);
+    stand(x, WARNING);
+    x.broken_disk = true;
+    now_go(x);
+    assert_eq!(x.silence_plan().unwrap().to, [a]);
+    assert!(x.data.contacts[i].messages.iter().all(|m| !m.mine));
+    x.broken_disk = false;
+    // Nor in a backup.
+    let mut copy = x.data.clone();
+    copy.strip_conversations();
+    assert!(copy.silence == data::Silence::default());
+
+    // Nobody left: off, and it says so.
+    x.happened.clear();
+    x.data.contacts[i].blocked = true;
+    x.silence_step(now(), Duration::ZERO);
+    assert!(x.silence().is_none() && x.silence_plan().is_none());
+    assert!(matches!(&x.happened[..], [Happened::Notice(n)] if n.contains("nobody is left")));
+}
+
+/// After a restart the rest goes, not all of it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_between_two_messages_repeats_none() {
+    let net = Net::new("silencecrash").await;
+    let mut e = four(&net).await;
+    let (phone, bob, carol) = (e[PHONE].me(), e[BOB].me(), e[3].me());
+    keep(&mut e, LAPTOP, &[bob, carol]);
+    quiet(&mut e[LAPTOP], 8);
+    stand(&mut e[LAPTOP], WARNING);
+    e[LAPTOP].silence_run.go = [(bob, 0), (carol, u64::MAX)].into();
+    e[LAPTOP].silence_step(now(), Duration::ZERO);
+    pump(&mut e, |e| texts(&e[BOB], phone).len() == 1).await;
+    drop(e.remove(LAPTOP));
+    e.insert(LAPTOP, net.restart("laptop"));
+    pump(&mut e, |e| e[LAPTOP].silence_online()).await;
+    now_go(&mut e[LAPTOP]);
+    now_go(&mut e[LAPTOP]);
+    pump(&mut e, |e| texts(&e[3], phone).len() == 1).await;
+    settle(&mut e).await;
+    assert_eq!(texts(&e[BOB], phone).len(), 1);
+    assert_eq!(e[LAPTOP].silence_sent().len(), 2);
+}
+
+/// The word of the setup is lost with the program: a phone that knows of no
+/// keeper gives no signs, so the next start says it again. And a sign that
+/// waits at the relay is read before anything goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_word_and_a_late_sign_do_not_cry_wolf() {
+    let net = Net::new("silencelost").await;
+    let mut e = four(&net).await;
+    let (phone, bob) = (e[PHONE].me(), e[BOB].me());
+    keep(&mut e, LAPTOP, &[bob]);
+    e[LAPTOP].tell_watch();
+    assert!(chat(&e[LAPTOP], phone).silence_told.is_some());
+    // The phone never got it.
+    settle(&mut e).await;
+    e[PHONE].data.silence = data::Silence::default();
+    drop(e.remove(LAPTOP));
+    e.insert(LAPTOP, net.restart("laptop"));
+    pump(&mut e, |e| e[PHONE].silence().is_some()).await;
+
+    // Connected, but a sign may still wait at the relay.
+    quiet(&mut e[LAPTOP], 8);
+    (e[LAPTOP].links.values_mut()).for_each(|l| l.caught_up.clear());
+    stand(&mut e[LAPTOP], WARNING);
+    assert_eq!(e[LAPTOP].silence_plan().unwrap().warned, 0);
+
+    e[LAPTOP].data.silence.plan.as_mut().unwrap().warned = WARNING;
+    e[LAPTOP].persist();
+    drop(e.remove(LAPTOP));
+    e[PHONE].data.silence.known = 0;
+    e[PHONE].silence_run.tried = None;
+    e[PHONE].person_here();
+    e[PHONE].silence_step(now(), STEP);
+    assert!(e[PHONE].silence_run.tried.is_some());
+    settle(&mut e).await;
+    e.insert(LAPTOP, net.restart("laptop"));
+    now_go(&mut e[LAPTOP]);
+    pump(&mut e, |e| !warned(&e[LAPTOP])).await;
+    assert_eq!(e[LAPTOP].silence_plan().unwrap().to, [bob]);
+    settle(&mut e).await;
+    assert!(texts(&e[BOB], phone).is_empty());
+}

@@ -617,7 +617,7 @@ impl Engine {
         }
         let mut waiting = std::mem::take(&mut self.data.books_off);
         waiting.retain(|k| self.lists(k));
-        let up: Vec<_> = (waiting.iter().filter(|k| !self.book_away(k)))
+        let up: Vec<_> = (waiting.iter().filter(|k| !self.own_away(k)))
             .copied()
             .collect();
         self.data.books_off = waiting;
@@ -776,7 +776,7 @@ impl Engine {
 
     /// What goes to `key` would wait in memory: the relay it reads from is
     /// out of reach, which need not be ours.
-    fn book_away(&self, key: &Ed25519Key) -> bool {
+    pub(in crate::engine) fn own_away(&self, key: &Ed25519Key) -> bool {
         let to = self.index(key).and_then(|i| self.out_addr(i));
         !to.and_then(|a| self.live(key, &a.relay_url))
             .is_some_and(|l| l.connected)
@@ -790,7 +790,7 @@ impl Engine {
             Body::BookHighlights { .. } | Body::BookReplaced { .. }
         );
         let (up, away): (Vec<_>, Vec<_>) =
-            (self.book_peers().into_iter()).partition(|k| !self.book_away(k));
+            (self.book_peers().into_iter()).partition(|k| !self.own_away(k));
         for key in up {
             if !new || self.takes_pages(&key) {
                 self.book_send(key, body.clone());
@@ -809,7 +809,7 @@ impl Engine {
     /// Sends all to the devices that were out of reach.
     fn catch_up(&mut self) {
         let peers = self.shelf.iter().flat_map(|index| &index.peers);
-        let behind = peers.filter(|p| p.behind && !self.book_away(&p.key));
+        let behind = peers.filter(|p| p.behind && !self.own_away(&p.key));
         let behind: Vec<_> = behind.map(|p| p.key).collect();
         for key in behind {
             let marked = self.merge_shelf(|index| {
@@ -904,7 +904,7 @@ impl Engine {
             Body::BookPlace { place, .. } if !sane(&place.version) => return,
             _ => {}
         }
-        let away = self.book_away(&from);
+        let away = self.own_away(&from);
         if !matches!(
             body,
             Body::BookSync { .. }
@@ -1038,7 +1038,7 @@ impl Engine {
             (peers.iter()).any(|p| p.key == *k && now.abs_diff(p.asked) < ASK_AGAIN)
         };
         let ask: Vec<_> = (ours.into_iter())
-            .filter(|k| !fresh(k) && !self.book_away(k))
+            .filter(|k| !fresh(k) && !self.own_away(k))
             .collect();
         if !ask.is_empty() || !left.is_empty() {
             let saved = self.merge_shelf(|index| {

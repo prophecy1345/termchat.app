@@ -487,6 +487,18 @@ note at most 8000 bytes, cut to 2000 characters. The larger version wins, as for
 bookmarks. The marked text itself is not sent. What goes over the receiver's limits
 (2 MiB of marks and notes in all books) is dropped.
 
+```
+Body += SilenceWatch { seq: u64, device: [u8; 32], due: Option<u64> }
+      | SignOfLife { at: u64 }
+```
+
+"If I go silent" (ADR-106, `Understands` level 34), directly between devices on our
+own list, never to a contact, in a group or a `Copy`. `device` keeps the message and
+starts to warn at `due`, in Unix seconds; `None`: off. The larger `(seq, device)`
+wins, and off is final for its `seq`. An older word is answered with the later one.
+`SignOfLife` says that the sending device was used at `at`; the keeper takes no
+time later than its own clock and answers with `SilenceWatch`.
+
 A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256
