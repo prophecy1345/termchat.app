@@ -416,6 +416,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             if (p == null || Nearby.allowed(context)) m.nearbyOn(true) else allowNearby.launch(p)
         }
     }
+    var askStay by remember { mutableStateOf(false) }
+    if (askStay) Confirm(m, "Turn off \"Stay connected\"?", app.termchat.engine.silenceLock(), "Turn off", { askStay = false }) { m.stayOn(false) }
+    var silence by remember { mutableStateOf(false) }
+    if (silence) Silence(m, a) { silence = false }
     var askBooks by remember { mutableStateOf(false) }
     if (askBooks) BooksOff(m) { askBooks = false }
     var askCarry by remember { mutableStateOf(false) }
@@ -555,7 +559,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             "\"termchat.app is connected\" notice, and keeps your keys in memory: " +
             "the app no longer locks itself in the background. " +
             "A restart does not ask for the password while the app is unlocked.",
-    ) { m.stayOn(!m.stay) }
+    ) { if (m.stay && a.silenceKeeps()) askStay = true else m.stayOn(!m.stay) }
     MenuRow(
         "Lock after ${m.lockMinutes} min without a touch",
         "Tap to change: 1, 5, 15 or 30 minutes. A longer time gives whoever " +
@@ -621,6 +625,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             "Messages and documents to a contact in a file, on a USB stick, when there is no network at all. Not for groups.",
         ) { if (m.carryOn) m.carryOn(false) else askCarry = true }
     }
+    MenuRow(
+        "If I go silent: ${if (a.silenceDue() != null) "on" else "off"}",
+        "A message for people you choose, sent once if you use none of your devices for days.",
+    ) { silence = true }
     }
     if (tab == 3) {
     MenuRow("Back up your identity", "Identity and contacts, no messages. Keep it off this phone.", dot = !a.backedUp()) { open("backup") }

@@ -140,7 +140,7 @@ internal fun EventChoices(event: EventView, mine: Boolean, picking: Boolean, act
 
 /** One answer or reminder: outlined, the chosen one in the accent colour. */
 @Composable
-private fun Chip(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun Chip(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val color = when {
         !enabled -> Tc.dim
         on -> Tc.lime

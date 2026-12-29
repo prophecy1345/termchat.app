@@ -27,6 +27,7 @@ uniffi::setup_scaffolding!();
 
 mod books;
 mod call;
+mod silence;
 mod voice;
 
 /// How often the relay's events are taken in.
@@ -4276,6 +4277,23 @@ mod tests {
 
     fn wrapper() -> Arc<dyn StateWrapper> {
         Arc::new(TestWrap)
+    }
+
+    /// A fresh account in `dir`, without its loop.
+    pub(crate) fn account(dir: &Path) -> Arc<Account> {
+        let a = setup(
+            dir.display().to_string(),
+            "ws://localhost:1/".into(),
+            None,
+            false,
+            "ffi".into(),
+            "correct horse battery staple 42".into(),
+            Arc::new(Quiet),
+            wrapper(),
+        )
+        .unwrap();
+        a.poll.abort();
+        a
     }
 
     #[test]

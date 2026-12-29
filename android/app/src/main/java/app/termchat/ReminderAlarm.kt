@@ -8,8 +8,9 @@ import android.content.Intent
 
 /**
  * PLAN Q4: Android freezes a backgrounded app, and a frozen one runs no
- * timers. This alarm wakes it when the soonest reminder is due; [Model.alarm]
- * rings it and sets the next one: within ten minutes, later in deep sleep.
+ * timers. This alarm wakes it when the soonest reminder is due, or the warning of
+ * "If I go silent" (ADR-106); [Model.alarm] rings it and sets the next one:
+ * within ten minutes, later in deep sleep.
  * Gone after a restart of the phone: the next unlock rings what is due.
  */
 class ReminderAlarm : BroadcastReceiver() {

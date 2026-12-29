@@ -26,6 +26,14 @@ const RETRY: Duration = Duration::from_secs(3600);
 const RETRY_WARNED: Duration = Duration::from_secs(60);
 /// What one tick adds to the warning at most: a stopped program is not running.
 const STEP: Duration = Duration::from_secs(60);
+/// After sleep the links look alive and may be dead: a sign of life that waits
+/// at the relay is heard, or the loss of a link noticed, before anything goes.
+const HOLD: Duration = Duration::from_secs(10);
+/// While the warning stands, it is said again this often.
+const AGAIN: u64 = 3600;
+/// Sleep between two contacts with the relay counts up to this: a phone back
+/// from days without a network does not send at once.
+const MAX_SLEPT: Duration = Duration::from_secs(2 * AGAIN);
 /// What a crash may forget of the warning, and of the last use.
 const SAVE_WARNED: u32 = 600;
 const SAVE_USED: u64 = 3600;
@@ -37,11 +45,18 @@ const MAX_AHEAD: u64 = 10 * 366 * DAY;
 /// What of this is only in memory.
 #[derive(Default)]
 pub(super) struct SilenceRun {
-    ticked: Option<Instant>,
+    /// The last step: by `clock`, and by the wall clock.
+    ticked: Option<(Duration, u64)>,
+    /// The time had run out at the last step.
+    standing: bool,
+    /// Sleep that counts once the relay proves to be in reach.
+    slept: Duration,
+    /// Nothing goes for so long.
+    hold: Duration,
     /// Less than a second of the warning.
     ran: Duration,
-    /// The last sign that went to the keeper: when, and of which use.
-    tried: Option<(Instant, u64)>,
+    /// The last sign that went to the keeper: when (`clock`), and of which use.
+    tried: Option<(Duration, u64)>,
     /// Our devices to tell who the keeper is.
     asked: BTreeSet<Ed25519Key>,
     /// When each contact's message goes.
@@ -63,9 +78,35 @@ pub struct SilenceView {
     pub warning: bool,
 }
 
+/// Time that passed, whatever the wall clock was set to. On Android also while
+/// the phone slept: it wakes for moments only, and the warning on its screen
+/// stands all the while. A computer that slept showed nothing to anybody.
+#[cfg(target_os = "android")]
+fn clock() -> Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    Duration::try_from(t).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "android"))]
+fn clock() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// When an app that may be asleep looks again: at `due`, then each hour.
+pub fn silence_alarm(due: u64, now: u64) -> u64 {
+    match now.checked_sub(due) {
+        None => due,
+        Some(late) => due.saturating_add((late / AGAIN + 1).saturating_mul(AGAIN)),
+    }
+}
+
 /// Asked before the automatic lock goes on where the message is kept.
 pub const SILENCE_LOCK: &str =
     "This device keeps the message for when you go silent. Once it locks, it sends nothing.";
+
+/// The same for a phone: there the lock never goes off (ADR-012).
+pub const SILENCE_STAY: &str = "A locked app sends nothing, and this phone locks it in the background. First turn on \"Stay connected in the background\" in Settings, Notifications.\n\nBetter still, keep the message on a computer that is always on.";
 
 /// Why an app that locks by itself after `minutes` cannot keep the message.
 pub fn silence_locks(minutes: u64) -> String {
@@ -267,8 +308,14 @@ impl Engine {
     /// The person is here: a password typed, a key, a click, a touch. Never
     /// for what a script does or the app does by itself. Cheap.
     pub fn person_here(&mut self) {
-        if self.silence().is_some() {
-            self.data.silence.used = now();
+        let s = &mut self.data.silence;
+        let Some(w) = s.watch.as_mut().filter(|w| w.due.is_some()) else {
+            return;
+        };
+        s.used = now();
+        // The keeper knows at once; the others wait for its word.
+        if let Some(plan) = &s.plan {
+            w.due = Some(s.used + u64::from(plan.days) * DAY);
         }
     }
 
@@ -407,17 +454,33 @@ impl Engine {
     }
 
     pub(super) fn silence_tick(&mut self) {
-        let last = self.silence_run.ticked.replace(Instant::now());
+        let (at, t) = (clock(), now());
+        let last = self.silence_run.ticked.replace((at, t));
         // What was told may have been lost with the program that told it, and
         // a device that knows of no keeper gives no signs: once more.
         if last.is_none() && self.silence().is_some() {
             (self.data.contacts.iter_mut()).for_each(|c| c.silence_told = None);
         }
-        // shortcut: the clock stops while the device sleeps, so on a sleeping
-        // phone the warning stands for longer; the Android stage of ADR-106
-        // hands over a clock that does not.
-        let ran = last.map_or(Duration::ZERO, |at| at.elapsed());
-        self.silence_step(now(), ran);
+        let (was, wall) = last.unwrap_or((at, t));
+        let mut ran = at.saturating_sub(was);
+        if ran > STEP || t.abs_diff(wall) > STEP.as_secs() {
+            self.silence_woke(ran);
+            ran = Duration::ZERO;
+        }
+        self.silence_step(t, ran);
+    }
+
+    /// The device slept, or its clock was set. `slept`: by `clock`.
+    fn silence_woke(&mut self, slept: Duration) {
+        let run = &mut self.silence_run;
+        run.hold = HOLD;
+        // A phone often wakes for a second, too short to reach the relay.
+        if run.standing {
+            run.slept = run.slept.saturating_add(slept).min(MAX_SLEPT);
+        }
+        if self.silence().is_some() {
+            self.links.values().for_each(|l| l.relay.check());
+        }
     }
 
     /// `ran`: the time this program ran since the last step.
@@ -465,7 +528,9 @@ impl Engine {
         };
         let due = s.used + u64::from(plan.days) * DAY;
         w.due = Some(due);
+        self.silence_run.standing = t >= due;
         if t < due {
+            self.silence_run.slept = Duration::ZERO;
             self.silence_run.go.clear();
             self.silence_run.saved_warned = 0;
             if std::mem::take(&mut plan.warned) > 0 && s.sent.is_empty() {
@@ -480,14 +545,20 @@ impl Engine {
         if !self.silence_online() {
             return;
         }
+        let ran = ran.min(STEP);
+        self.silence_run.hold = self.silence_run.hold.saturating_sub(ran);
+        if !self.silence_run.hold.is_zero() {
+            return;
+        }
+        let slept = std::mem::take(&mut self.silence_run.slept);
         let Some(plan) = &mut self.data.silence.plan else {
             return;
         };
         if plan.warned < WARNING {
-            self.silence_run.ran += ran.min(STEP);
+            self.silence_run.ran += ran + slept;
             let whole = self.silence_run.ran.as_secs();
             self.silence_run.ran -= Duration::from_secs(whole);
-            plan.warned += whole as u32;
+            plan.warned = plan.warned.saturating_add(whole.min(WARNING.into()) as u32);
             if plan.warned >= self.silence_run.saved_warned + SAVE_WARNED {
                 self.silence_run.saved_warned = plan.warned;
                 self.persist();
@@ -590,11 +661,11 @@ impl Engine {
         };
         let warned = w.due.is_some_and(|due| t >= due);
         let wait = if warned { RETRY_WARNED } else { RETRY };
-        if (self.silence_run.tried).is_some_and(|(at, _)| at.elapsed() < wait) {
+        if (self.silence_run.tried).is_some_and(|(at, _)| clock().saturating_sub(at) < wait) {
             return;
         }
         if self.silence_tell(w.device, Body::SignOfLife { at: used }) {
-            self.silence_run.tried = Some((Instant::now(), used));
+            self.silence_run.tried = Some((clock(), used));
         }
     }
 

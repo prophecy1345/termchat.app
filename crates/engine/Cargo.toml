@@ -52,7 +52,7 @@ serialport = { version = "4.10.1", default-features = false }
 rustls-native-certs = "0.8.5"
 
 [target."cfg(unix)".dependencies]
-rustix = { version = "1.1.5", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "1.1.5", default-features = false, features = ["fs", "process", "std", "time"] }
 
 # Android has no certificate bundle rustls-native-certs can read (ADR-011).
 [target.'cfg(target_os = "android")'.dependencies]

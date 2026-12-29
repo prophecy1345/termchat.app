@@ -392,3 +392,95 @@ async fn only_the_password_says_alive() {
     assert_eq!(x.alive(b"another long phrase of words"), Ok(false));
     assert!(x.gone && !x.path.exists());
 }
+
+/// A phone sleeps between two alarms: its sleep counts while the warning
+/// stands, and nothing goes before the relay has proved to be in reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn sleep_counts_only_with_the_relay_in_reach() {
+    let net = Net::new("silencesleep").await;
+    let mut e = four(&net).await;
+    let bob = e[BOB].me();
+    keep(&mut e, LAPTOP, &[bob]);
+    let x = &mut e[LAPTOP];
+    let warned = |x: &Engine| x.silence_plan().unwrap().warned;
+    let sleep = |x: &mut Engine, secs: u64| {
+        x.silence_woke(Duration::from_secs(secs));
+        x.silence_step(now(), Duration::ZERO);
+    };
+    let awake = |x: &mut Engine| x.silence_step(now(), HOLD);
+
+    // The time ran out in the sleep: the warning begins now.
+    quiet(x, 8);
+    sleep(x, 5 * DAY);
+    awake(x);
+    let start = warned(x);
+    assert!(start <= HOLD.as_secs() as u32);
+    // An hour of sleep counts, but only when the relay answered after it.
+    sleep(x, 3600);
+    assert_eq!(warned(x), start);
+    awake(x);
+    assert!(warned(x) >= start + 3600);
+    // Nor are the sleeps between wakes of a second lost.
+    let before = warned(x);
+    (0..6).for_each(|_| sleep(x, 600));
+    awake(x);
+    assert!((before + 3600..before + 3700).contains(&warned(x)));
+    // Without a network for days: two hours count, not all of them.
+    let before = warned(x);
+    x.links.values_mut().for_each(|l| l.connected = false);
+    for _ in 0..40 {
+        sleep(x, 3600);
+        awake(x);
+    }
+    assert_eq!(warned(x), before);
+    x.links.values_mut().for_each(|l| l.connected = true);
+    awake(x);
+    assert!((before + 7200..before + 7300).contains(&warned(x)));
+
+    // The day is over: after a sleep the message still waits for the relay.
+    stand(x, WARNING);
+    assert_eq!(x.silence_plan().unwrap().to, [bob]);
+    x.silence_run.go = [(bob, 0)].into();
+    sleep(x, 3600);
+    x.silence_step(now(), HOLD / 2);
+    assert_eq!(x.silence_plan().unwrap().to, [bob]);
+    // A sign that waited there stops it.
+    let mut other = x.silence_run.go.clone();
+    x.person_here();
+    awake(x);
+    assert!(x.silence_plan().is_some_and(|p| p.warned == 0));
+    // Without one it goes.
+    quiet(x, 8);
+    stand(x, WARNING);
+    x.silence_run.go.append(&mut other);
+    awake(x);
+    assert!(x.silence_plan().is_none() && x.silence_sent().len() == 1);
+}
+
+/// `silence_tick` itself notices a sleep, or a clock that was set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jump_of_the_clock_holds_the_message() {
+    let net = Net::new("silencejump").await;
+    let mut e = four(&net).await;
+    let bob = e[BOB].me();
+    keep(&mut e, LAPTOP, &[bob]);
+    let x = &mut e[LAPTOP];
+    x.silence_tick();
+    x.silence_run.hold = Duration::ZERO;
+    x.silence_tick();
+    assert!(x.silence_run.hold.is_zero());
+    let (at, _) = x.silence_run.ticked.unwrap();
+    x.silence_run.ticked = Some((at, now() - 3600));
+    x.silence_tick();
+    assert!(!x.silence_run.hold.is_zero());
+}
+
+#[test]
+fn the_alarm_comes_at_the_time_then_hourly() {
+    assert_eq!(silence_alarm(1000, 10), 1000);
+    assert_eq!(silence_alarm(1000, 1000), 4600);
+    // The same moment however often it is asked, so arming again delays nothing.
+    assert_eq!(silence_alarm(1000, 4599), 4600);
+    assert_eq!(silence_alarm(1000, 4600), 8200);
+    assert_eq!(silence_alarm(u64::MAX, u64::MAX), u64::MAX);
+}

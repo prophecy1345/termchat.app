@@ -81,6 +81,20 @@ Taken only from a confirmed device on the person's own list; from anyone else th
 
 An alarm (as for reminders) wakes the app near the time; days are long enough for Android's inexact alarms. After a restart of the phone the app must be opened once. "Force stop" and some makers' battery savers cancel alarms. Whether the network answers in deep sleep has to be tried on a real phone before release; if it does not, the message goes when the phone next wakes. The setup recommends a computer when the person has one linked.
 
+### Amendment 1 (found while building stage 4): a phone that sleeps
+
+Status: **accepted** 2026-12-29 (owner).
+
+A phone in a pocket sleeps nearly all the time and wakes for moments. Its monotonic clock stops meanwhile, so 24 hours of warning would take weeks. And after a sleep the connection looks alive when it may be dead: a sign of life from another device could wait at the relay while the message leaves.
+
+1. **On Android the sleep counts** towards the 24 hours, by the system's clock that runs on in sleep (`CLOCK_BOOTTIME`; setting the time does not move it). It counts only if the warning had begun before that sleep and the relay is in reach after it. Between two contacts with the relay at most two hours of sleep count, so a phone that was away from a network for days does not send at once on its return.
+2. **After a sleep or a jump of the clock nothing goes at first**, on any system: the app checks its connections, and must have been awake with the relay for 10 seconds.
+3. **While the warning stands the phone wakes each hour**, warns again and tries. Android may put this off in deep sleep.
+4. **The date of the warning lies unencrypted in the app's settings**, as the times of reminders do, so that a locked app can warn. Only the date: no text and no contacts. A wipe erases it. Whoever can read the app's files learns that the feature is on and when the phone was last used, to about ten minutes.
+5. The setup asks for **Stay connected** and for permission to notify, and does not go on without them.
+
+A computer that sleeps showed the warning to nobody, so there the sleep does not count, as before.
+
 ## Rejected
 
 - **The contact's app keeps watch** and raises the alarm when our signs stop. It is the only way that survives the loss of all our devices. But a contact's modified app would see every day whether we were active, which ADR-068 refused, and the text would have to lie with them in advance.

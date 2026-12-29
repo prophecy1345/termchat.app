@@ -62,6 +62,7 @@ class Main : ComponentActivity() {
 
     /** ADR-104: up is a page back, down a page on. A held key turns one page. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) model.here()
         val by = when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> -1
             KeyEvent.KEYCODE_VOLUME_DOWN -> 1
@@ -155,7 +156,7 @@ private fun Root(m: Model) {
     LaunchedEffect(m.screen) { if (m.screen != Screen.Book) m.closeBook() }
     Box(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { awaitPointerEvent(); m.touch() } }
+            awaitPointerEventScope { while (true) { awaitPointerEvent(); m.touch(); m.here() } }
         },
     ) {
         Column {
@@ -203,6 +204,7 @@ private fun Root(m: Model) {
     // ADR-028: a device waiting for the fingerprint check asks over any screen.
     @Suppress("UNUSED_EXPRESSION") m.version
     m.account?.let { a ->
+        SilenceNews(m, a)
         a.pendingLink()?.let { i ->
             AlertDialog(
                 onDismissRequest = {},

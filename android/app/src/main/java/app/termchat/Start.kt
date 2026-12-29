@@ -145,7 +145,11 @@ fun Start(m: Model) {
                         m.wipedNote = ""
                         error = ""
                         // No account back: the duress password erased everything (ADR-003).
-                        if (a == null) m.wiped("") else m.opened(a)
+                        if (a == null) m.wiped("") else {
+                            // ADR-106: a typed password, unlike a reopening without one, is a sign of life.
+                            a.personHere()
+                            m.opened(a)
+                        }
                     }.onFailure { error = it.message ?: "$it" }
                 }
             }

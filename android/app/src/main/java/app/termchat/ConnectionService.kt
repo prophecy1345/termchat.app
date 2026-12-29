@@ -44,6 +44,7 @@ const val ID_MESSAGE = 2
 const val ID_REMINDER = 3
 const val ID_CALL = 4
 const val ID_RING = 5
+const val ID_SILENCE = 6
 const val CHANNEL_CALLS = "calls"
 
 fun channels(context: Context) {

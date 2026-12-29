@@ -598,7 +598,7 @@ class Model(private val context: Context) : Listener {
 
     // Runs as long as the process does, with or without a screen.
     private val idleCheck = object : Runnable {
-        override fun run() { lockIfIdle(); main.postDelayed(this, 10_000) }
+        override fun run() { lockIfIdle(); silenceSync(); main.postDelayed(this, 10_000) }
     }
 
     /** Plain, like the TUI's settings.json, so the lock screen has it before the password. */
@@ -633,7 +633,7 @@ class Model(private val context: Context) : Listener {
         }
     }.let {}
 
-    override fun onChange() = main.post { version++; syncPush(); armReminder(); nearbySync(); callSync(); voiceSync() }.let {}
+    override fun onChange() = main.post { version++; syncPush(); silenceSync(); armReminder(); nearbySync(); callSync(); voiceSync() }.let {}
 
     /** PLAN Q4: when the reminders come due, kept plain like the lock time, so a
      *  locked app can ring each in turn. Times only: never which chat or what. */
@@ -645,12 +645,77 @@ class Model(private val context: Context) : Listener {
     private fun keepReminders(at: List<Long>) {
         val list = at.joinToString(",")
         if (list != prefs.getString("reminders", "")) prefs.edit().putString("reminders", list).apply()
-        ReminderAlarm.arm(context, at.firstOrNull()?.toULong())
+        armAlarm()
+    }
+
+    /** One alarm for both: the soonest reminder, or the next look at "If I go silent". */
+    private fun armAlarm() {
+        val reminder = prefs.getString("reminders", "").orEmpty().substringBefore(',').toULongOrNull()
+        val silence = silenceDue().takeIf { it != 0L }?.let { app.termchat.engine.silenceAlarm(it.toULong(), unixNow().toULong()) }
+        ReminderAlarm.arm(context, listOfNotNull(reminder, silence).minOrNull())
+    }
+
+    // ADR-106: "If I go silent".
+    /** The time ran out: any sign of life stops the message, or the warning on another device. */
+    var silenceLate by mutableStateOf(false)
+        private set
+    /** A sign was given since; the keeper, if another device, may not have heard it yet. */
+    var silenceHere by mutableStateOf(false)
+        private set
+    /** "Your message went out" was put off until the next unlock. */
+    var silencePutOff by mutableStateOf(false)
+    /** When the warning is said again; -1 after a start: one of an earlier process may still show. */
+    private var silenceNext = -1L
+    private var hereAt = 0L
+
+    private fun unixNow() = System.currentTimeMillis() / 1000
+
+    /** When the warning starts, 0: off. A locked app has it from before it locked. */
+    private fun silenceDue(): Long = account.let { a -> if (a == null) prefs.getLong("silence_due", 0) else a.silenceDue()?.toLong() ?: 0L }
+
+    /** A touch or a key: the person is here. Never for what the app does by itself. */
+    fun here() {
+        val now = SystemClock.elapsedRealtime()
+        if ((!silenceLate || silenceHere) && now - hereAt < 10_000) return
+        val a = account ?: return
+        hereAt = now
+        a.personHere()
+        silenceHere = true
+        silenceSync()
+    }
+
+    /** Warns when the time ran out, whatever the setting for new messages says: this was asked for. */
+    private fun silenceSync() {
+        val due = silenceDue()
+        val saved = prefs.getLong("silence_due", 0)
+        // Kept plain, like the reminders: a time only. Not at every touch.
+        val moved = (due == 0L) != (saved == 0L) || kotlin.math.abs(due - saved) >= 600
+        if (moved) prefs.edit().apply { if (due == 0L) remove("silence_due") else putLong("silence_due", due) }.apply()
+        val now = unixNow()
+        silenceLate = due != 0L && now >= due
+        if (!silenceLate) silenceHere = false
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        val ring = silenceLate && now >= silenceNext
+        if (ring) {
+            silenceNext = app.termchat.engine.silenceAlarm(due.toULong(), now.toULong()).toLong()
+            nm.notify(ID_SILENCE, notification(context, CHANNEL_MESSAGES, "Open termchat.app"))
+            // Time to reach the relay, to hear a sign that waits there, and to send. Here, not at
+            // the alarm: a phone awake for a moment gets here first and moves the alarm on.
+            if (account?.silenceKeeps() == true) {
+                context.getSystemService(android.os.PowerManager::class.java)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "termchat:silence").acquire(120_000)
+            }
+        } else if (!silenceLate && silenceNext != 0L) {
+            silenceNext = 0
+            nm.cancel(ID_SILENCE)
+        }
+        if (moved || ring) armAlarm()
     }
 
     /** The alarm went off. Unlocked, the engine rings what is due. Locked, nothing can
      *  tell which chat: "Reminder" for what is due, then the alarm for the next. */
     fun alarm() {
+        silenceSync()
         account?.let { return it.due() }
         val saved = prefs.getString("reminders", "").orEmpty().split(',').mapNotNull { it.toULongOrNull() }
         val step = app.termchat.engine.lockedAlarm(saved, prefs.getLong("reminded_until", 0).toULong(), (System.currentTimeMillis() / 1000).toULong())
@@ -683,6 +748,7 @@ class Model(private val context: Context) : Listener {
 
     fun opened(a: Account) {
         account = a
+        silencePutOff = false
         a.setReceipts(receipts, readReceipts)
         a.setStatusEnabled(statusEnabled)
         a.setNearby(nearbyOn)
@@ -815,8 +881,9 @@ class Model(private val context: Context) : Listener {
         lastInput = SystemClock.elapsedRealtime()
     }
 
-    /** After the user changed something: the engine only reports the relay's changes. */
-    fun changed() { version++; armReminder(); callSync(); voiceSync() }
+    /** After the user changed something: the engine only reports the relay's changes.
+     *  A sign of life too: what a screen reader presses comes without a touch. */
+    fun changed() { here(); version++; armReminder(); callSync(); voiceSync() }
 
     private fun voiceSync() { account?.let(voices::check) }
 
@@ -890,9 +957,14 @@ class Model(private val context: Context) : Listener {
         context.getSystemService(android.app.NotificationManager::class.java).run {
             cancel(ID_MESSAGE)
             cancel(ID_REMINDER)
+            cancel(ID_SILENCE)
         }
         LockAlarm.disarm(context)
         ReminderAlarm.arm(context, null)
+        silenceLate = false
+        silenceHere = false
+        silenceNext = -1
+        silencePutOff = false
         push = null
         link()
     }
