@@ -229,10 +229,12 @@ impl Pages {
     }
 
     pub fn go_back(&mut self) -> Result<(), String> {
-        match self.back.pop() {
-            Some(left) => self.go(left.chapter, left.spot, 0),
-            None => Ok(()),
+        if let Some(&Left { chapter, spot, .. }) = self.back.last() {
+            self.go(chapter, spot, 0)?;
+            // Only now: a chapter that cannot be read must not lose the place kept.
+            self.back.pop();
         }
+        Ok(())
     }
 
     /// Past the last page of a chapter comes the next one, past the first the
@@ -769,6 +771,17 @@ mod tests {
         assert_eq!((p.back.len(), p.found().unwrap().1), (ways, 1000));
         p.turn(1).unwrap();
         assert_eq!(p.kept(), p.place());
+
+        // The chapter to go back to cannot be read: the place kept stays.
+        let place = p.place();
+        p.jump_to_note(0).unwrap();
+        let ways = p.back.len();
+        let books = std::fs::read_dir(crate::data::books_dir(&dir.join("state"))).unwrap();
+        for file in books {
+            std::fs::write(file.unwrap().path(), "").unwrap();
+        }
+        assert!(p.go_back().is_err());
+        assert_eq!((p.chapter, p.back.len(), p.kept()), (1, ways, place));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

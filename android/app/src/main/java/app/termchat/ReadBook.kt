@@ -786,7 +786,7 @@ private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointer
             // Held at the edge, the page turns and the selection goes on.
             val by = if (at.y > size.height - 32.dp.toPx()) 1 else if (at.y < 24.dp.toPx()) -1 else 0
             val time = SystemClock.elapsedRealtime()
-            if (by == 0) edge = 0 else if (edge == 0L) edge = time else if (time - edge > 700) { now().page.turn(by); edge = time }
+            if (by == 0) edge = 0 else if (edge == 0L) edge = time else if (time - edge > 700) { if (now().page.turn(by)) r.leafed(); edge = time }
             if (event == null) continue
             val word = now().let { it.laid?.word(it.pieces, inside(at)) } ?: continue
             val from = if (word.first < anchor.first) word.first else anchor.first
