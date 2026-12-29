@@ -50,10 +50,12 @@ A book is shown by pages, as many lines as fit your screen.
 
 On Android a press in the middle hides and shows the bar over the page. The screen stays on while you read, until 10 minutes pass without a turn; **Lock after** works as before. **Volume keys turn pages** in ⋮ is off until you turn it on; during a call or a voice message the keys change the volume.
 
+**Brightness** on Android: move a finger up or down along the right edge of the page. It lasts until you close the book; then the screen is as the system has it.
+
 - **Two numbers.** `3 of 12` are the pages of this chapter on this screen. `p. 142 of 380` are pages of 1,800 characters, the same on all your devices whatever the text size. Beside them is how much you have read, in percent.
 - **A bookmark** shows as a ribbon in the corner of its page.
 - **Search** looks through the whole book in any case of letters, and takes `ё` and `е` for one letter. What you look for is not kept.
-- **Footnotes** open over the page; **Go to note** leads to the notes. They work in books added from 0.101.0 on. Add an older book again, and the app offers to **Replace** the copy you have: when the text and the pictures are the same, your place, bookmarks and highlights move to the new one.
+- **A footnote** leads to its note at once on the desktop and Android, and the note is marked. **Back to p. 12** returns to the page you pressed it on; on Android so does the system's Back. While you read the note, your place in the book stays where it was. In the terminal the note opens over the page, and **Enter** goes to it. Footnotes work in books added from 0.101.0 on. Add an older book again, and the app offers to **Replace** the copy you have: when the text and the pictures are the same, your place, bookmarks and highlights move to the new one.
 - **A book opens where you stopped.** The terminal shows `[picture]` for every picture, but keeps them: they show on a phone or computer restored from its backup.
 
 The list of books has an **Order**: recent, title or author (**o** in the terminal). Recent means the one you opened last comes first.

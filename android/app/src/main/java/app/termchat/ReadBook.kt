@@ -4,7 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,8 +16,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -41,7 +46,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -49,7 +56,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -83,7 +89,6 @@ import androidx.compose.ui.unit.sp
 import app.termchat.engine.BookFace
 import app.termchat.engine.BookLook
 import app.termchat.engine.BookLookStep
-import app.termchat.engine.BookNote
 import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
 import app.termchat.engine.CharPlace
@@ -98,6 +103,7 @@ import app.termchat.engine.cutPages
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -323,7 +329,8 @@ class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, spot: Spot) {
 
 /** ADR-102: the open book. [open] holds the file key: [Model.closeBook] frees it. */
 class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>, val pages: UInt, first: Page) {
-    class Left(val chapter: UInt, val spot: Spot, val number: UInt?)
+    /** [note]: by a footnote, the chapter its note is in. */
+    class Left(val chapter: UInt, val spot: Spot, val number: UInt?, val place: UInt, val note: UInt?)
 
     var page by mutableStateOf(first)
 
@@ -356,10 +363,19 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
 
     fun turned() { turns++; bars = false; jumped = false; selected = null }
 
-    fun leave() {
+    /** Where a footnote was pressed, while its note is being read. */
+    val noted get() = back.lastOrNull()?.takeIf { it.note == page.chapter }
+
+    /** The place to keep: a look at a note does not move it. */
+    val kept get() = noted?.let { it.chapter to it.place } ?: (page.chapter to page.place.toUInt())
+
+    /** How bright the screen is while the book is open; `null`: as the system has it. */
+    var light by mutableStateOf<Float?>(null)
+
+    fun leave(note: UInt? = null) {
         turned()
         if (back.size >= 20) back.removeAt(0)
-        back += Left(page.chapter, page.spot, page.laid?.numbers?.getOrNull(page.now))
+        back += Left(page.chapter, page.spot, page.laid?.numbers?.getOrNull(page.now), page.place.toUInt(), note)
         jumped = true
     }
 }
@@ -396,10 +412,15 @@ fun ReadBook(m: Model) {
     var over by remember(r) { mutableStateOf<Over?>(null) }
     SideEffect { r.covered = over != null }
     var asked by remember(r) { mutableStateOf(false) }
-    var note by remember(r) { mutableStateOf<BookNote?>(null) }
     val query = remember(r) { mutableStateOf("") }
     val found = remember(r) { mutableStateOf<List<FoundView>?>(null) }
-    BackHandler(enabled = over != null || r.selected != null) { if (over != null) over = null else r.selected = null }
+    BackHandler(enabled = over != null || r.selected != null || r.noted != null) {
+        if (over != null) over = null else if (r.selected != null) r.selected = null else if (!m.busy) m.jumpBack(r)
+    }
+    val window = LocalActivity.current?.window
+    val lit = { light: Float -> window?.run { attributes = attributes.apply { screenBrightness = light } } }
+    LaunchedEffect(window, r.light) { r.light?.let(lit) }
+    DisposableEffect(window) { onDispose { lit(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) } }
     val rgb = { c: UInt?, else_: Color -> c?.let { Color(0xFF000000 or it.toLong()) } ?: else_ }
     val back = rgb(look.back, Tc.bg)
     val ink = rgb(look.text, Tc.text)
@@ -437,7 +458,7 @@ fun ReadBook(m: Model) {
             null -> {
                 Column {
                     BookPage(m, r, page, style, SIDES[look.margins.toInt()], accent, highlights.filter { it.chapter == page.chapter }, colours, Modifier.weight(1f)) { n ->
-                        runCatching { r.open.note(n) }.onSuccess { note = it }.onFailure { m.notice = it.message ?: "$it" }
+                        runCatching { r.open.note(n) }.onSuccess { m.jumpToNote(r, it) }.onFailure { m.notice = it.message ?: "$it" }
                     }
                     Foot(m, r, page, style, accent)
                 }
@@ -479,7 +500,6 @@ fun ReadBook(m: Model) {
             }
         }
     }
-    note?.let { n -> NoteWindow(n, look.text(Tc.text, remember(r) { r.open.lang() }), { note = null }) { note = null; go(n.chapter, Spot(n.paragraph.toInt())) } }
     if (asked) GoToPage(r, { asked = false }) { asked = false; m.jumpToPage(r, it) }
 }
 
@@ -555,7 +575,7 @@ private fun Foot(m: Model, r: Reading, page: Page, style: TextStyle, accent: Col
                 Text("You read on another device", style = small, modifier = Modifier.weight(1f))
                 tap("Go there") { m.goThere(r) }
             }
-            r.jumped && before != null -> tap(backTo(before)) { m.jumpBack(r) }
+            before != null && (r.jumped || r.noted != null) -> tap(backTo(before)) { m.jumpBack(r) }
         }
         if (r.away == null && laid != null) {
             // A lock may free the book meanwhile.
@@ -619,6 +639,7 @@ private fun BookPage(m: Model, r: Reading, page: Page, style: TextStyle, side: D
                     onDragEnd = { if (moved < -40.dp.toPx()) m.turn(r, 1) else if (moved > 40.dp.toPx()) m.turn(r, -1) },
                 ) { _, by -> moved += by }
             }
+            .brightening(r)
             .selecting(r, side) { now }
             .semantics {
                 if (laid != null) text = AnnotatedString(laid.words(page.now))
@@ -680,6 +701,28 @@ private class Shown(
     val page: Page, val laid: Laid?, val pieces: List<Laid.Piece>, val at: (Spot) -> HighlightView?,
     val pick: (Spot, Spot, HighlightView?) -> Selection,
 )
+
+/** A finger up or down along the right edge makes the screen brighter or darker. */
+@Composable
+private fun Modifier.brightening(r: Reading): Modifier {
+    val context = LocalContext.current
+    return pointerInput(r) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // The handle of a selection may be there.
+            if (down.isConsumed || down.position.x < size.width - 40.dp.toPx()) return@awaitEachGesture
+            // The eye tells dark steps better: the finger moves the square root.
+            var at = sqrt(r.light ?: (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f))
+            val by = { change: PointerInputChange, y: Float ->
+                change.consume()
+                at = (at - y / size.height).coerceIn(0.1f, 1f)
+                r.light = at * at
+            }
+            val start = awaitVerticalTouchSlopOrCancellation(down.id, by) ?: return@awaitEachGesture
+            verticalDrag(start.id) { by(it, it.positionChange().y) }
+        }
+    }
+}
 
 /** A long press takes a word, or the highlight there; dragged on, or by its ends, the text up to the finger. */
 private fun Modifier.selecting(r: Reading, side: Dp, now: () -> Shown) = pointerInput(r, side) {
@@ -888,31 +931,6 @@ private fun words(p: BookParagraph.Text, accent: Color) = buildAnnotatedString {
         )
         withStyle(look) { append(s.text) }
     }
-}
-
-@Composable
-private fun NoteWindow(note: BookNote, style: TextStyle, close: () -> Unit, go: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = close,
-        containerColor = Tc.surface,
-        shape = corner,
-        title = { Text("Footnote", style = Tc.name) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                for (p in note.text) when (p) {
-                    is BookParagraph.Text -> Text(
-                        words(p, Tc.text),
-                        style = if (p.heading) headed(style) else style,
-                        modifier = Modifier.padding(start = if (p.quote || p.verse) 24.dp else 0.dp, bottom = if (p.spaced) 12.dp else 0.dp)
-                            .semantics { if (p.heading) heading() },
-                    )
-                    is BookParagraph.Picture -> Text("[picture]", style = style)
-                }
-            }
-        },
-        confirmButton = { Flat("Close", onClick = close) },
-        dismissButton = { Flat("Go to note", color = Tc.dim, onClick = go) },
-    )
 }
 
 @Composable

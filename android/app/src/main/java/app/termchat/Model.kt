@@ -15,6 +15,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.termchat.engine.BookNote
+import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
 import app.termchat.engine.BookmarkView
 import app.termchat.engine.HighlightView
@@ -279,7 +281,12 @@ class Model(private val context: Context) : Listener {
     /** A page on, or back if [by] is -1; past the chapter's end is the next one. */
     fun turn(r: Reading, by: Int) {
         r.turned()
-        if (r.page.laid == null || r.page.turn(by)) return
+        if (r.page.laid == null) return
+        if (r.page.turn(by)) {
+            // Leafed back to the footnote: the way back is over.
+            r.noted?.let { if (it.chapter == r.page.chapter && it.place.toInt() in r.page.laid!!.own(r.page.now)) r.back.removeAt(r.back.lastIndex) }
+            return
+        }
         val chapter = r.page.chapter.toInt() + by
         if (chapter in r.chapters.indices) turnTo(r, chapter.toUInt(), if (by < 0) Spot.END else Spot(0))
     }
@@ -288,6 +295,15 @@ class Model(private val context: Context) : Listener {
     fun jump(r: Reading, chapter: UInt, spot: Spot) {
         r.leave()
         turnTo(r, chapter, spot)
+    }
+
+    /** To the text of a footnote, its first paragraph pointed out. */
+    fun jumpToNote(r: Reading, n: BookNote) {
+        // A second press while the chapter is read.
+        if (busy) return
+        val len = (n.text.first() as? BookParagraph.Text)?.spans?.sumOf { it.text.codePointCount(0, it.text.length) } ?: 0
+        r.leave(note = n.chapter)
+        turnTo(r, n.chapter, Spot(n.paragraph.toInt(), found = len))
     }
 
     fun jumpBack(r: Reading) {
@@ -356,7 +372,8 @@ class Model(private val context: Context) : Listener {
     fun savePlace() {
         val a = account ?: return
         val r = reading ?: return
-        runCatching { a.setBookPlace(r.open, r.page.chapter, r.page.place.toUInt()) }
+        val (chapter, paragraph) = r.kept
+        runCatching { a.setBookPlace(r.open, chapter, paragraph) }
             .onFailure { note = it.message ?: "$it" }
     }
 
@@ -364,7 +381,8 @@ class Model(private val context: Context) : Listener {
     fun followBook(r: Reading) {
         val a = account ?: return
         if (reading !== r) return
-        if (a.followBook(r.open, r.page.chapter, r.page.place.toUInt())) {
+        val (chapter, paragraph) = r.kept
+        if (a.followBook(r.open, chapter, paragraph)) {
             r.away = r.open.away()
             return
         }

@@ -3,7 +3,6 @@
 
 use eframe::egui::{self, Color32, RichText, vec2};
 use termchat_engine::Engine;
-use termchat_engine::books::Paragraph;
 use termchat_engine::data;
 use termchat_engine::engine::{
     AddingBook, BOOK_SIZES, BookColours, BookFont, BookId, BookInfo, BookOrder, BookStep,
@@ -52,8 +51,6 @@ pub struct Reading {
     /// The words typed, and what they found.
     words: String,
     search: Search,
-    /// The footnote open over the page.
-    note: Option<(Place, Vec<Paragraph>)>,
     /// The page of the book asked for, while that window is open.
     ask: Option<u32>,
     follow: Follow,
@@ -68,7 +65,7 @@ impl Reading {
     }
 
     fn keep(&mut self, engine: &mut Engine) -> Result<(), String> {
-        let place = self.place();
+        let place = self.pages.kept();
         self.follow.keep(engine, &self.id, place)
     }
 
@@ -84,7 +81,7 @@ impl Reading {
 
     /// The page is in view again, whatever was over it.
     fn shut(&mut self) {
-        (self.list, self.note, self.ask) = (None, None, None);
+        (self.list, self.ask) = (None, None);
         self.unselect();
     }
 }
@@ -149,7 +146,7 @@ impl Chat {
     pub(crate) fn follow_book(&mut self) {
         let Some(books) = &mut self.books else { return };
         if let Some(r) = &mut books.reading {
-            let place = r.place();
+            let place = r.pages.kept();
             if !r.follow.tick(&mut self.engine, &r.id, place) {
                 books.reading = None;
                 self.status = "this book was removed on your other device".into();
@@ -291,7 +288,6 @@ impl Chat {
             list: None,
             words: String::new(),
             search: Search::default(),
-            note: None,
             ask: None,
             follow: Follow::new(place),
             chosen: None,
@@ -540,9 +536,9 @@ impl Chat {
                     List::Highlights => highlight_list(ui, r, &colour),
                     _ => book_marks(ui, r, list, marks),
                 });
-            return asked.inner.or(press).or(over_page(ui.ctx(), p, r, face));
+            return asked.inner.or(press).or(over_page(ui.ctx(), r));
         }
-        let keys = self.dialog.is_none() && r.note.is_none() && r.ask.is_none();
+        let keys = self.dialog.is_none() && r.ask.is_none();
         let chapter = r.pages.chapter;
         let here = highlights.into_iter().filter(|h| h.chapter == chapter);
         let marks = Marks {
@@ -565,7 +561,7 @@ impl Chat {
             Touch::Unselect => Press::Unselect,
         });
         let press = press.or_else(|| selection_bar(ui, p, r, &colour, keys));
-        press.or(touch).or(over_page(ui.ctx(), p, r, face))
+        press.or(touch).or(over_page(ui.ctx(), r))
     }
 
     /// False: the book closes.
@@ -602,7 +598,7 @@ impl Chat {
                         }
                     })
             }
-            Press::Note(n) => (r.pages.reader.note(n)).map(|note| r.note = Some(note)),
+            Press::Note(n) => r.pages.jump_to_note(n).map(|()| r.shut()),
             Press::Ribbon => self.switch_ribbon(r),
             Press::Unmark(place) => (self.engine.switch_bookmark(&r.id, place, "")).map(drop),
             Press::Search => self.look_for(r),
@@ -880,43 +876,9 @@ fn page_numbers(ui: &mut egui::Ui, r: &Reading, colour: Color32) {
     });
 }
 
-/// A footnote or the question for a page, over the page.
-fn over_page(ctx: &egui::Context, p: &Pal, r: &mut Reading, face: Face) -> Option<Press> {
+/// The question for a page, over the page.
+fn over_page(ctx: &egui::Context, r: &mut Reading) -> Option<Press> {
     let mut press = None;
-    if let Some((place, text)) = &r.note {
-        let modal = egui::Modal::new(egui::Id::unique("footnote")).show(ctx, |ui| {
-            ui.set_width(480.0);
-            ui.heading("Footnote");
-            let ink = Ink {
-                text: p.text,
-                accent: p.text,
-            };
-            let points = face.points();
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.6)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for p in text {
-                        let galley = book_page::galley(ui, p, ui.available_width(), face, ink);
-                        ui.horizontal(|ui| {
-                            ui.add_space(book_page::indent(p, points));
-                            ui.add(egui::Label::new(galley).selectable(false));
-                        });
-                        ui.add_space(book_page::gap(p, points));
-                    }
-                });
-            ui.horizontal(|ui| {
-                if ui.button("Go to note").raised().clicked() {
-                    press = Some(Press::Go(*place));
-                }
-                ui.button("Close").raised().clicked()
-            })
-            .inner
-        });
-        if modal.inner || modal.should_close() {
-            r.note = None;
-        }
-    }
     let last = r.pages.reader.pages();
     if let Some(n) = &mut r.ask {
         let modal = egui::Modal::new(egui::Id::unique("go-to-page")).show(ctx, |ui| {
@@ -1395,18 +1357,13 @@ mod tests {
         w.click("Long Way — Ann");
         assert!(!w.shown().contains("Back"));
 
-        // Under an open footnote keys do not turn the page.
+        // A footnote leads to its note at once; the place kept stays.
         let mark = w.find("[7]") + vec2(4.0, 0.0);
         w.press(mark);
-        let shown = w.shown();
-        assert!(shown.contains("What the note says."), "{shown}");
-        w.key(Key::Space);
-        w.click("Close");
-        assert!(!w.shown().contains("What the note says."));
-        assert_eq!(w.reading().pages.count().unwrap().0, 1);
-        w.press(mark);
-        w.click("Go to note");
+        assert!(w.shown().contains("What the note says."));
         assert_eq!(w.reading().pages.chapter, 2);
+        w.chat.save_place();
+        assert_eq!(w.chat.engine.books_here()[0].place, Place::default());
         w.click("Back to p. 1");
         assert_eq!(w.reading().place(), Place::default());
         assert!(!w.shown().contains("Back"));

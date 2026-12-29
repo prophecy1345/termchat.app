@@ -104,6 +104,9 @@ struct Left {
     chapter: u32,
     spot: Spot,
     number: Option<u32>,
+    place: Place,
+    /// By a footnote: the chapter its note is in.
+    note: Option<u32>,
 }
 
 /// An open book, on one of the pages of a chapter. An app lays the chapter
@@ -161,6 +164,8 @@ impl Pages {
             chapter: self.chapter,
             spot: self.first,
             number: self.number(),
+            place: self.place(),
+            note: None,
         };
         self.go(chapter, spot, found)?;
         if self.back.len() >= BACK {
@@ -168,6 +173,27 @@ impl Pages {
         }
         self.back.push(left);
         Ok(())
+    }
+
+    /// To the text of footnote `n`, its first paragraph pointed out.
+    pub fn jump_to_note(&mut self, n: u32) -> Result<(), String> {
+        let (place, text) = self.reader.note(n)?;
+        let len = text.first().map_or(0, |p| p.plain().chars().count());
+        self.jump(place.chapter, place.into(), len as u32)?;
+        if let Some(left) = self.back.last_mut() {
+            left.note = Some(place.chapter);
+        }
+        Ok(())
+    }
+
+    /// Where a footnote was pressed, while its note is being read.
+    fn noted(&self) -> Option<&Left> {
+        (self.back.last()).filter(|left| left.note == Some(self.chapter))
+    }
+
+    /// The place to keep: a look at a note does not move it.
+    pub fn kept(&self) -> Place {
+        self.noted().map_or(self.place(), |left| left.place)
     }
 
     pub fn jump_to_page(&mut self, number: u32) -> Result<(), String> {
@@ -202,6 +228,10 @@ impl Pages {
             self.first = l.spots[to];
             self.paragraph = *self.own(l).start();
             self.found = None;
+            // Leafed back to the footnote: the way back is over.
+            if self.noted().is_some_and(|left| self.has(left.place)) {
+                self.back.pop();
+            }
             return Ok(());
         }
         let spot = if by < 0 { Spot::END } else { Spot::default() };
@@ -630,6 +660,23 @@ mod tests {
             p.jump(0, Spot::default(), 0).unwrap();
         }
         assert_eq!(p.back.len(), BACK);
+        // As by a footnote: the place kept is the one it was pressed at.
+        p.jump(1, Spot::default(), 0).unwrap();
+        let place = p.place();
+        p.back.last_mut().unwrap().note = Some(1);
+        assert!(p.kept() != place && p.kept().chapter == 0);
+        p.go_back().unwrap();
+        assert_eq!(p.kept(), p.place());
+        // The note is in the same chapter: leafing back ends the way back.
+        lay(&mut p, 100, 25);
+        let ways = p.back.len();
+        p.jump(0, Spot::END, 0).unwrap();
+        p.back.last_mut().unwrap().note = Some(0);
+        for _ in 0..3 {
+            assert_eq!((p.back.len(), p.kept().paragraph), (ways + 1, 0));
+            p.turn(-1).unwrap();
+        }
+        assert_eq!((p.back.len(), p.kept()), (ways, p.place()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

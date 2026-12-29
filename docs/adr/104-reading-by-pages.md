@@ -192,3 +192,13 @@ Status: **accepted** 2026-12-28 (owner). Found by an audit of the code before it
 **Cost.** Two copies in the list of a device that is not updated. Nothing on the wire changes.
 
 **Not chosen.** Keeping the marks of a removed book for a late `BookReplaced`: what a person removed must go. Refusing **Replace** until all devices are updated: one that is off for good would block it forever.
+
+## Amendment 3: A footnote leads to its note at once; brightness
+
+Status: **accepted** 2026-12-29 (owner's request). Changes section 4.
+
+- On Android and the desktop a press on a footnote goes to its note, without a window over the page. The first paragraph of the note is pointed out.
+- **Back to p. N** stays while the person is in the chapter of the note, also after turning pages. On Android the system's Back does the same instead of closing the book. Leafing back to the footnote ends it.
+- While the note is being read, the place kept, here and on other devices, is the page of the footnote.
+- The terminal stays as it was: `f` walks over the footnotes of a page, Enter goes to the note.
+- On Android a finger moved up or down along the right edge (40 dp) changes the brightness of the app's window. It needs no permission, is not saved, and ends when the book closes.
