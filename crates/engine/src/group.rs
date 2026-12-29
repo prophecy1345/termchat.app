@@ -16,7 +16,9 @@ use termchat_core::{check_admin_change, verify_moderators};
 use zeroize::Zeroizing;
 
 /// Group messages kept while their sender's key is on its way.
-const MAX_EARLY: usize = 50;
+const MAX_EARLY: usize = 1000;
+/// And their bytes in one group: as many as 50 of the largest.
+const MAX_EARLY_BYTES: usize = 50 * proto::MAX_GROUP_BODY_BYTES;
 /// Keys from members a roster has not named yet; a group has at most 32.
 const MAX_PENDING_KEYS: usize = 32;
 /// ADR-073: one key share per device and group after a restart, an hour apart.
@@ -3145,7 +3147,11 @@ impl Engine {
                 }
                 Err(termchat_core::Error::UnknownSender) => {
                     let early = &mut self.data.groups[g].early;
-                    if early.len() < MAX_EARLY {
+                    let bytes: usize = early.iter().map(Vec::len).sum();
+                    // shortcut: past this they are lost, and `group_gaps`
+                    // says so once their sender writes again. Leave them at
+                    // the relay if that is ever reported.
+                    if early.len() < MAX_EARLY && bytes + envelope.body.len() <= MAX_EARLY_BYTES {
                         early.push(envelope.body.clone());
                     }
                 }
@@ -3264,6 +3270,8 @@ impl Engine {
         self.seen_on_new_queue(g, &sender);
         // What came before the key reads now.
         let early = std::mem::take(&mut self.data.groups[g].early);
+        // One save for all of them, below.
+        let observing = std::mem::take(&mut self.observing);
         for bytes in early {
             let env = Envelope {
                 version: proto::VERSION,
@@ -3272,6 +3280,7 @@ impl Engine {
             };
             self.group_receive(g, &env);
         }
+        self.observing = observing;
         self.persist();
     }
 
@@ -7144,6 +7153,72 @@ mod tests {
             password: "correct horse battery staple violin",
         };
         (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
+    }
+
+    /// More than 50 messages before their sender's key are read when it comes
+    /// (0.102.1). Past the bounds they are lost, and the chat says so.
+    #[tokio::test]
+    async fn what_comes_before_a_key_is_kept_within_bounds() {
+        let (mut e, dir) = offline_engine("early-bounds");
+        let mut ann = Client::default();
+        let id = ann.identity();
+        let g = e.create_group("ops").unwrap();
+        let gid = e.data.groups[g].id;
+        let roster = e.data.groups[g].roster.as_mut().unwrap();
+        roster.members.push(roster_member(&id, 8, "ann"));
+        let key = ann.group_start(gid, now()).unwrap().to_vec();
+        let say = |ann: &mut Client, id: usize, text: String| {
+            let body = Body::Message {
+                id: id as u64,
+                sent_at: now(),
+                expires_in: None,
+                reply_to: None,
+                text,
+            };
+            Envelope {
+                version: proto::VERSION,
+                olm_type: OLM_TYPE_MEGOLM,
+                body: ann.group_encrypt(gid, body).unwrap(),
+            }
+        };
+        for n in 1..=MAX_EARLY + 2 {
+            e.group_receive(g, &say(&mut ann, n, "hi".into()));
+        }
+        assert_eq!(e.data.groups[g].early.len(), MAX_EARLY);
+        // As when a daemon listens: one save, not one for each message.
+        e.observing = true;
+        let saves = e.saves;
+        e.group_key_from(
+            id.ed25519,
+            Body::GroupKey {
+                group: gid,
+                key: SecretBytes(key),
+            },
+        );
+        assert!(e.observing && e.saves - saves <= 2, "{}", e.saves - saves);
+        e.observing = false;
+        let read = |e: &Engine| {
+            let rows = e.data.groups[g].messages.iter();
+            rows.filter(|m| m.author == Some(id.ed25519)).count()
+        };
+        assert_eq!(read(&e), MAX_EARLY);
+        assert!(e.data.groups[g].early.is_empty());
+        assert_eq!(e.data.groups[g].missed, 0);
+        e.group_receive(g, &say(&mut ann, MAX_EARLY + 3, "hi".into()));
+        assert_eq!(read(&e), MAX_EARLY + 1);
+        assert_eq!(e.data.groups[g].missed, 2, "the gap shows");
+
+        // Large ones reach the bound in bytes first.
+        ann.group_start(gid, now()).unwrap();
+        for n in 1..=100 {
+            let text = "x".repeat(proto::MAX_TEXT_BYTES);
+            e.group_receive(g, &say(&mut ann, n, text));
+        }
+        let early = &e.data.groups[g].early;
+        let bytes: usize = early.iter().map(Vec::len).sum();
+        assert!((50..100).contains(&early.len()), "{}", early.len());
+        assert!(bytes <= MAX_EARLY_BYTES && bytes + early[0].len() > MAX_EARLY_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// CI 2026-12-22: Carol's group key reached Bob's reader before the proof

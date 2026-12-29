@@ -1088,12 +1088,7 @@ async fn a_channel_burst_keeps_every_row_in_its_channel() {
         e.iter().all(|x| x.data.groups[0].channel_write_open(&dev))
     })
     .await;
-    // Both read bob: of what comes before his key only 50 are kept (`MAX_EARLY`).
-    e[1].send_group_in_channel(0, dev, "ready").unwrap();
-    pump(&mut e, |e| {
-        said(&e[0], 0, "ready") && said(&e[2], 0, "ready")
-    })
-    .await;
+    settle(&mut e).await;
     for n in 0..51 {
         e[1].send_group_in_channel(0, dev, &format!("burst-{n}"))
             .unwrap();

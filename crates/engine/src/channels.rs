@@ -2787,8 +2787,8 @@ mod tests {
                 (id as usize - 1) % sender_count
             }
         };
-        // Fifty-one posts spread over the full group, one past the early
-        // cap. Post 39 comes from a session its sender rotated just before.
+        // Fifty-one posts spread over the full group, all before their
+        // senders' keys. Post 39 comes from a session its sender rotated just before.
         // Ids repeat across members, as they may.
         let mut key2 = None;
         let mut early = Vec::new();
@@ -2810,8 +2810,7 @@ mod tests {
             early.push(frame);
         }
         let key2 = key2.unwrap();
-        assert_eq!(e.data.groups[g].early.len(), 50, "the early cap holds");
-        assert_eq!(e.data.groups[g].early, early[..50]);
+        assert_eq!(e.data.groups[g].early, early);
 
         // The mixed batch is quiet row by row in a muted channel; only the
         // one personal mention may alert, while every row counts unread once.
@@ -2838,10 +2837,10 @@ mod tests {
             },
         );
         let replay = replay_started.elapsed();
-        eprintln!("32-device channel burst: 50 early posts, key replay in {replay:?}");
+        eprintln!("32-device channel burst: 51 early posts, key replay in {replay:?}");
 
         assert_eq!(e.data.groups[g].early.len(), 0);
-        for id in 1..=50u64 {
+        for id in 1..=51u64 {
             let author = sender_ids[sender_of(id)];
             let row = e.data.groups[g]
                 .messages
@@ -2850,7 +2849,6 @@ mod tests {
                 .unwrap();
             assert_eq!(row.channel, dev);
         }
-        assert!(!e.data.groups[g].messages.iter().any(|m| m.id == Some(51)));
         let authors: std::collections::BTreeSet<_> = e.data.groups[g]
             .messages
             .iter()
@@ -2868,10 +2866,10 @@ mod tests {
                 .iter()
                 .filter(|m| m.channel == dev && m.id.is_some())
                 .count(),
-            50,
-            "memory stays bounded instead of promising the whole burst"
+            51,
+            "each post once"
         );
-        assert_eq!(e.data.groups[g].channel_unread(&dev), 50);
+        assert_eq!(e.data.groups[g].channel_unread(&dev), 51);
         let gid = e.data.groups[g].id;
         assert_eq!(
             e.happened
