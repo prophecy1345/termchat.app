@@ -78,11 +78,11 @@ The first release that has the workflow is tried by hand as a draft, before the 
 
 Accepted 2026-12-28 (owner). The approval of section 2 stays; what changes is where the owner gives it.
 
-`scripts/play-approve.sh <tag> <draft|completed>` runs on the owner's Mac as the last step of a release. It finds the waiting run, checks the hash and the attestation of the AAB itself, and sends the version, the status and the release notes with `termchat ask` to the owner's verified contact.
+`scripts/play-approve.sh <tag> <draft|completed>...` runs on the owner's Mac as the last step of a release. It finds the waiting run, checks the hash and the attestation of the AAB itself, and sends the version, the status and the release notes with `termchat ask` to the owner's verified contact.
 
 - **Yes** approves the run at GitHub. When it ends, the result comes as a message.
 - **No** rejects the run.
-- **No answer in an hour**, or any failure before the answer, changes nothing: the run waits, and the button on GitHub works as before.
+- **No answer in 12 hours**, or any failure before the answer, changes nothing: the run waits, and the button on GitHub works as before.
 
 The run carries its tag and status in its name, and the script goes on only if exactly one waiting run has the name asked about, so a yes to a draft cannot approve a production upload.
 
@@ -93,3 +93,5 @@ What it means:
 - The question and the notes go end-to-end encrypted. They hold nothing that is not public with the release.
 
 Not chosen: the same on the VPS, which would have to keep a GitHub token with access to the repository.
+
+Changed 2026-12-29 (owner): the first real release stood still between the draft and the publication until the owner was back at the computer. Now one start takes both, `play-approve.sh <tag> draft completed`: when the draft is uploaded, the result and the question about the publication come by themselves. Every upload still needs its own yes. The question can carry a report of what was checked, and it waits 12 hours, not one.
