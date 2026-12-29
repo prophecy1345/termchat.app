@@ -47,7 +47,7 @@ Turn off **Show formatting** to see the source in the chat. Search always looks 
 Since version 0.9, between apps that both run 0.9 or newer:
 
 - **Answer** a particular message. The answer shows the first line of what it answers; it carries a pointer, not the text, so a disappearing message still disappears on time.
-- **Edit** your own message. The other side sees the new text and an "edited" mark. No history is kept, and the timer of a disappearing message does not move.
+- **Edit** your own message. The other side sees the new text and an "edited" mark, without a notification. No history is kept, and the timer of a disappearing message does not move.
 - **Delete** your own message for both of you. A line "message deleted" stays. A delete is a request: a modified app, a screenshot or a backup on the other side keeps what it kept.
 - **React** with one of seven signs: like, love, laugh, wow, sad, thanks, dislike. The same one again takes it back. One reaction each per message.
 

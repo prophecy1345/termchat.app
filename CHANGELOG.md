@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.102.0
+
+- **A footnote leads to its note at once** (ADR-104, amendment 3), on the
+  desktop and Android, and the note is marked. **Back to p. 12** returns to the
+  page you pressed it on; on Android so does the system's Back. Your place in
+  the book stays where it was while you read the note.
+- **Brightness** on Android: move a finger up or down along the right edge of
+  the page. It lasts until you close the book.
+- **Tasks switch in your own messages** (ADR-101, amendment 1), in chats and
+  groups as in Notes: click the box on the desktop or Android. The others get
+  it as an edit. In a message of someone else the box only shows.
+- **An edited message** no longer counts as unread and gives no notification.
+- **Edits in a group** now reach your other devices too.
+- The box of a task stands level with its words.
+
 ## 0.101.0
 
 - **Books are read by pages** (ADR-104): turn them with a swipe or a press on the
