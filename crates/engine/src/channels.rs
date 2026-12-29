@@ -990,6 +990,49 @@ mod tests {
         link
     }
 
+    /// ADR-073 amendment 2: nobody gets our key while the relay may hand out
+    /// keys we cannot read, also not after a connection that broke halfway.
+    #[tokio::test]
+    async fn stale_reader_keys_hold_the_group_until_none_is_left() {
+        let (mut e, dir) = offline("stale-keys");
+        let (g, ..) = channel_group(&mut e);
+        let link = fake_group_link(&mut e, g);
+        let gid = e.data.groups[g].id;
+        let count = |e: &mut Engine, left| {
+            let frame = ServerFrame::KeyCount {
+                recv_id: [8; 16],
+                one_time_left: left,
+                fallback_used: false,
+            };
+            e.on_relay((link.clone(), Event::Frame(frame)));
+        };
+        e.data.groups[g].stale_keys = Some([8; 16]);
+        for _connection in 0..2 {
+            e.group_read.remove(&gid);
+            count(&mut e, 2);
+            count(&mut e, 1);
+            assert!(!e.group_link_up(g));
+            assert_eq!(e.data.groups[g].stale_keys, Some([8; 16]));
+        }
+        count(&mut e, 0);
+        assert!(e.group_link_up(g));
+        assert_eq!(e.data.groups[g].stale_keys, None);
+
+        // The relay refuses: waiting on would help nobody.
+        e.data.groups[g].stale_keys = Some([8; 16]);
+        let refused = ServerFrame::Error {
+            client_id: None,
+            code: proto::ErrorCode::NoKeys,
+        };
+        e.on_relay((link.clone(), Event::Frame(refused)));
+        assert!(e.group_link_up(g));
+        // A move gave us a new reader: the old one's keys do not matter.
+        e.data.groups[g].stale_keys = Some([1; 16]);
+        assert!(e.group_link_up(g));
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn channel_writes_require_bound_main_admin_and_fresh_clock() {
         let (mut e, dir) = offline("admin");

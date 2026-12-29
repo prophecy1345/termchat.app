@@ -1941,6 +1941,46 @@ impl Engine {
         }
     }
 
+    /// ADR-073 amendment 2: after a restore the relay may hold invite keys
+    /// newer than the backup, which we cannot read. It keeps the newest
+    /// `MAX_KEYS_PER_PUBLISH`, so as many new ones push them out. `true`: sent.
+    /// `first`: the relay's first count on this connection; the count that
+    /// answers us comes later.
+    fn replace_stale_keys(&mut self, slot: usize, left: usize, first: bool) -> bool {
+        let stale = match slot {
+            0 => &mut self.data.stale_keys,
+            n => &mut self.data.profiles[n - 1].stale_keys,
+        };
+        if !*stale {
+            return false;
+        }
+        if !first {
+            if left >= proto::MAX_KEYS_PER_PUBLISH {
+                *stale = false;
+                self.persist();
+            }
+            return false;
+        }
+        let Some(q) = self.invite_queue(slot).cloned() else {
+            return false;
+        };
+        let one_time = (self.core_at(slot)).one_time_keys(proto::MAX_KEYS_PER_PUBLISH);
+        if !self.persist() {
+            return false;
+        }
+        let who = self.key_of(slot);
+        self.send_home(
+            &who,
+            ClientFrame::PublishKeys {
+                recv_id: q.recv_id,
+                token: q.token,
+                one_time,
+                fallback: None,
+            },
+        );
+        true
+    }
+
     /// Tops up identity `slot`'s one-time keys on its invite queue and
     /// replaces its fallback key when due, given what the relay says it has
     /// (ADR-002, ADR-019).
@@ -2759,11 +2799,12 @@ impl Engine {
                 let Some(owner) = self.owner_of(&recv_id) else {
                     return;
                 };
-                if let Some(l) = self.links.get_mut(link) {
-                    l.caught_up.insert(recv_id);
-                }
+                let first = (self.links.get_mut(link)).is_some_and(|l| l.caught_up.insert(recv_id));
                 match (self.slot_of(&owner), self.index(&owner)) {
                     (Some(slot), _) => {
+                        if self.replace_stale_keys(slot, one_time_left as usize, first) {
+                            return;
+                        }
                         self.publish_keys(slot, one_time_left as usize, fallback_used);
                     }
                     (None, Some(i)) => self.top_up_contact_keys(i, one_time_left),

@@ -299,6 +299,9 @@ pub struct Data {
     pub nickname: String,
     /// Where strangers write to the main identity (ADR-023).
     pub invite_queue: Option<Queue>,
+    /// ADR-073 amendment 2: as `Group::stale_keys`, for `invite_queue`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale_keys: bool,
     pub fallback_published: bool,
     /// When a fallback key was rotated out; forgotten a day after the relay TTL.
     pub old_fallback_since: Option<u64>,
@@ -871,6 +874,10 @@ pub struct Group {
     /// until a newer roster of another admin or the user's Resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restore_hold: bool,
+    /// ADR-073 amendment 2: our reader whose one-time keys on the relay may be
+    /// newer than the backup we came from. A move's new reader has none such.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_keys: Option<QueueId>,
     /// ADR-087: devices and members to move the group without on Resume:
     /// our own linked devices the restore dropped, and removals while held.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1238,6 +1245,13 @@ pub struct GroupInvite {
 }
 
 impl Group {
+    /// Our Megolm session is new: nobody has its key, and everyone in the
+    /// group will read it from its start.
+    pub fn session_started(&mut self) {
+        self.shared.clear();
+        self.since = self.devices().iter().map(|m| (m.ed25519, 0)).collect();
+    }
+
     pub fn name(&self) -> &str {
         self.roster.as_ref().map_or("", |r| r.name.as_str())
     }
@@ -1712,6 +1726,9 @@ pub struct Profile {
     pub push: Option<String>,
     /// Where its stranger writes (ADR-023).
     pub invite_queue: Option<Queue>,
+    /// As `Data::stale_keys`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale_keys: bool,
     pub fallback_published: bool,
     pub old_fallback_since: Option<u64>,
     pub fallback_since: Option<u64>,
@@ -2804,6 +2821,8 @@ impl Data {
             }
             p.code.is_none()
         });
+        self.stale_keys = true;
+        self.profiles.iter_mut().for_each(|p| p.stale_keys = true);
         for c in &mut self.group_join_codes {
             c.code.zeroize();
         }
@@ -2811,6 +2830,7 @@ impl Data {
         self.join_admissions.clear();
         for g in self.groups.iter_mut().filter(|g| !g.left) {
             g.restore_hold = true;
+            g.stale_keys = g.reader.as_ref().map(|r| r.recv_id);
             // Our dropped devices leave with the move on Resume; a list of
             // ours older than this one is never taken again.
             let ours = (g.member_devices.iter())
@@ -2820,6 +2840,11 @@ impl Data {
             g.member_devices.retain(|(m, ..)| *m != me.ed25519);
             g.member_devices
                 .push((me.ed25519, list.clone(), Vec::new()));
+            // Without a session of ours the core takes no member's key, and
+            // one may come over a chat before the group's own link is up.
+            if core.group_start(g.id, crate::engine::now()).is_ok() {
+                g.session_started();
+            }
             g.messages.push(Msg {
                 text: RESTORE_HOLD_LINE.into(),
                 at: crate::engine::now(),
@@ -5772,6 +5797,8 @@ mod tests {
         });
 
         d.reset_after_restore(&mut core).unwrap();
+        // Before any link is up: a member's key may come over a chat first.
+        assert!(core.group_index(&[7; 16]).is_some());
         let list = d.devices.clone().unwrap();
         assert_eq!(list.devices.len(), 1);
         assert_eq!(list.devices[0].ed25519, me.ed25519);

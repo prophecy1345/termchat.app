@@ -81,6 +81,11 @@ fn queues(e: &Engine) -> Vec<QueueId> {
         .collect()
 }
 
+/// The key handed out when no one-time key is left, if the queue has one.
+fn fallback(db: &Db, queue: &QueueId) -> Option<[u8; 32]> {
+    db.claim(queue, false).unwrap().map(|k| k.key)
+}
+
 fn their_list(e: &Engine, of: &[u8; 32]) -> (usize, u64) {
     let c = &e.data.contacts[e.index(of).unwrap()];
     let list = c.their_devices.as_ref().unwrap();
@@ -381,6 +386,76 @@ async fn a_restored_group_waits_for_a_newer_roster_of_another_admin() {
     assert_eq!(lines(&e[0]), 0);
     e[0].send_group(0, "back").unwrap();
     pump(&mut e, |e| said(&e[1], "back") && said(&e[2], "back")).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR-073 amendment 2: keys a later copy of the same backup left on the
+/// relay cannot be read, so they are gone before anyone is answered: from the
+/// group reader while the group is still held, and from the invite queue.
+/// The mark survives an app that closed before it got online.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_device_replaces_keys_newer_than_its_backup() {
+    let dir = tmp("stale-keys");
+    let url = start_relay(&dir).await;
+    let mut e = vec![
+        engine(&dir, "alice", &url),
+        engine(&dir, "bob", &url),
+        engine(&dir, "carol", &url),
+    ];
+    group_of_three(&mut e).await;
+    let db = Db::open(Some(&dir.join("relay.db"))).unwrap();
+    let reader = readers(&e).0[0];
+    let invites = e[1].data.invite_queue.as_ref().unwrap().recv_id;
+    let backup = dir.join("backup");
+    e[1].backup(&backup, BACKUP_PASSWORD, None).unwrap();
+    settle(&mut e, 500).await;
+    let fresh = |e: &[Box<Engine>]| {
+        let d = &e[1].data;
+        d.groups[0].stale_keys.is_none() && !d.stale_keys
+    };
+    // Every key the relay holds for a queue; they stay there.
+    let held = |q: &QueueId| {
+        let all: Vec<_> = std::iter::from_fn(|| db.claim(q, true).unwrap())
+            .take_while(|k| Some(k.key) != fallback(&db, q))
+            .collect();
+        db.publish(q, &all, None, 100).unwrap();
+        all.iter().map(|k| k.key).collect::<Vec<_>>()
+    };
+
+    drop(e.remove(1));
+    e.insert(1, restored(&dir, "bob-new", &backup));
+    pump(&mut e, fresh).await;
+    settle(&mut e, 500).await;
+    let old = [held(&reader), held(&invites)];
+    assert!(!old[0].is_empty() && !old[1].is_empty());
+
+    drop(e.remove(1));
+    drop(restored(&dir, "bob-again", &backup));
+    let Unlocked::Open(bob) =
+        Engine::unlock(&dir.join("bob-again"), BACKUP_PASSWORD.as_bytes()).unwrap()
+    else {
+        panic!("wiped");
+    };
+    assert_eq!(bob.data.groups[0].stale_keys, Some(reader));
+    assert!(bob.data.stale_keys);
+    e.insert(1, bob);
+    pump(&mut e, fresh).await;
+    settle(&mut e, 500).await;
+    assert!(e[1].data.groups[0].restore_hold);
+    for (queue, old) in [reader, invites].iter().zip(&old) {
+        let now = held(queue);
+        assert!(!now.is_empty());
+        assert!(now.iter().all(|k| !old.contains(k)), "an old key is left");
+    }
+
+    e[1].resume_group(0).unwrap();
+    e[1].send_group(0, "back").unwrap();
+    pump(&mut e, |e| said(&e[0], "back") && said(&e[2], "back")).await;
+    e[2].send_group(0, "welcome back").unwrap();
+    pump(&mut e, |e| said(&e[1], "welcome back")).await;
+    e.push(engine(&dir, "dave", &url));
+    pump(&mut e, |e| e[3].data.invite_queue.is_some()).await;
+    befriend(&mut e, 3, 1).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

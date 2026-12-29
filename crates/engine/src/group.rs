@@ -2287,7 +2287,24 @@ impl Engine {
         self.persist();
     }
 
-    fn group_link_up(&self, g: usize) -> bool {
+    /// ADR-073 amendment 2: our reader's keys on the relay may be newer than
+    /// the backup we came from. Until they are gone nothing goes to the
+    /// group: whoever answers us would take one, and we could not read it.
+    fn keys_stale(&self, g: usize) -> bool {
+        let group = &self.data.groups[g];
+        let reader = group.reader.as_ref().map(|r| r.recv_id);
+        reader.is_some() && group.stale_keys == reader
+    }
+
+    /// The stale keys are gone: what waited goes.
+    fn stale_keys_gone(&mut self, g: usize) {
+        self.data.groups[g].stale_keys = None;
+        self.persist();
+        self.share_key(g);
+        self.flush_group(g);
+    }
+
+    pub(super) fn group_link_up(&self, g: usize) -> bool {
         let group = &self.data.groups[g];
         let link = Link {
             who: link_who(&group.id),
@@ -2296,7 +2313,9 @@ impl Engine {
         self.links.get(&link).is_some_and(|l| l.connected)
             && group.send_id != [0; 16]
             // A goodbye from a group we left does not wait: we read no more.
-            && (group.reader.is_none() || group.left || self.group_read.contains(&group.id))
+            && (group.reader.is_none()
+                || group.left
+                || (self.group_read.contains(&group.id) && !self.keys_stale(g)))
     }
 
     /// A new Megolm session for group `g`.
@@ -2305,10 +2324,7 @@ impl Engine {
         if self.core().group_start(gid, now()).is_err() {
             return;
         }
-        let group = &mut self.data.groups[g];
-        group.shared.clear();
-        // Everyone in the group now reads the new session from its start.
-        group.since = group.devices().iter().map(|m| (m.ed25519, 0)).collect();
+        self.data.groups[g].session_started();
     }
 
     /// Our key for member `who`: from the message they joined at, so they
@@ -2353,6 +2369,9 @@ impl Engine {
     /// they are our contact, else through their reader, with a key claimed
     /// from it (the answer comes as `ClaimedKey`).
     pub(super) fn share_key(&mut self, g: usize) {
+        if self.keys_stale(g) {
+            return;
+        }
         // ADR-042, amendment 2: words for readers that still lack a key.
         let waiting: Vec<QueueId> = self.data.groups[g]
             .reader_outbox
@@ -2858,7 +2877,19 @@ impl Engine {
                     return;
                 }
                 // ADR-042, amendment 3: what waited for us is read; we write now.
-                if self.group_read.insert(self.data.groups[g].id) {
+                let first = self.group_read.insert(self.data.groups[g].id);
+                let stale = self.keys_stale(g);
+                if stale && one_time_left > 0 {
+                    // Taken by ourselves and thrown away. The relay counts
+                    // down after each; at none left they are gone.
+                    if first {
+                        for _ in 0..one_time_left.min(proto::MAX_KEYS_PER_PUBLISH as u32) {
+                            self.group_send(g, ClientFrame::ClaimKey { send_id: r.send_id });
+                        }
+                    }
+                    return;
+                }
+                if first {
                     self.flush_group(g);
                 }
                 if one_time_left >= CONTACT_KEYS {
@@ -2877,7 +2908,13 @@ impl Engine {
                         fallback: None,
                     },
                 );
+                if stale {
+                    self.stale_keys_gone(g);
+                }
             }
+            // One of our own, taken to be gone.
+            ServerFrame::ClaimedKey { send_id, .. }
+                if (self.data.groups[g].reader.as_ref()).is_some_and(|r| r.send_id == send_id) => {}
             ServerFrame::ClaimedKey { send_id, key } => {
                 // ADR-042, amendment 2: a word for a reader, maybe in a queue
                 // the group has left.
@@ -3098,6 +3135,12 @@ impl Engine {
                 }
                 self.persist();
             }
+            // The relay gives us no more of our own stale keys: it gives the
+            // members none either, so waiting for them would help nobody.
+            ServerFrame::Error {
+                client_id: None,
+                code: ErrorCode::NoKeys | ErrorCode::RateLimited,
+            } if self.keys_stale(g) => self.stale_keys_gone(g),
             // A member's reader has no key yet: try again shortly, as for a contact.
             ServerFrame::Error {
                 code: ErrorCode::NoKeys,
@@ -7003,7 +7046,9 @@ impl Engine {
             .reader_outbox
             .push((*who, body, send_id));
         self.persist();
-        if self.has_session(who) {
+        if self.keys_stale(g) {
+            // `share_key` asks for their key once ours are new.
+        } else if self.has_session(who) {
             self.flush_reader_outbox(g, who);
         } else {
             self.group_send(g, ClientFrame::ClaimKey { send_id });

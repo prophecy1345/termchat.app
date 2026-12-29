@@ -1,6 +1,6 @@
 # ADR-073: group keys after a restored backup
 
-Status: **accepted on 2026-12-11**, amendment 1 on 2026-12-29. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
+Status: **accepted on 2026-12-11**, amendments 1 and 2 on 2026-12-29. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
 
 ## Context
 
@@ -64,3 +64,40 @@ A peer on 0.71.0 or older does not answer a restart. Their messages stay unreada
 **What remains.** After three re-shares in an hour, the next restore waits for the hour to pass and a new session, or for the rotation.
 
 **Not chosen.** Counting answers to a restore apart from the others: an Olm message does not say why its sender started a new session.
+
+## Amendment 2 (2026-12-29, accepted by the owner): a restored device burns its old one-time keys
+
+**The problem.** The relay keeps a few one-time public keys for each of our queues, so that others can start a session with us, and hands out the oldest first. A backup holds the secrets of the keys made before it. Keys published after the backup was made stay on the relay after a restore, and the restored device cannot read what is sealed with them.
+
+In a group this hits members who are not our contacts, because their key comes through our reader. We write, they answer with their group key as section 2 says, and seal it with such an old key. We cannot open it. They believe we have it (`shared`), so their messages stay unreadable until our next restart signal or their rotation.
+
+**How it was found.** `a_member_reads_the_group_again_after_restoring_a_backup` failed in about 1 run of 25, on 0.102.1 too. A trace showed the unreadable key: published by the first restored copy, used after the second restore. The bound of amendment 1 was not reached: the answer was sent, but could not be opened.
+
+**The decision.**
+
+1. A restore marks every group reader. The mark is saved with the state.
+2. When a marked reader comes online and the relay reports how many one-time keys it holds, the device takes that many itself with the ordinary `ClaimKey` on its own reader, throws them away, and publishes new ones. The mark goes once the relay has answered, so a broken connection starts it again.
+3. Until then the device hands nobody its group key and sends nothing to that group. The order matters: in a trial that wrote first and burned after, members still got old keys.
+4. The invite queue holds up to 50 keys, too many to take one by one. There a restore publishes two full stocks, 100 new keys. The relay keeps the newest 100, so the old ones fall out.
+
+A group held after a restore (ADR-087) burns its old keys while it is held: this writes nothing to the members.
+
+**The trial.** 100 runs with this order, points 1 to 3: no failure, against 1 in 44 before it with the same build. That alone could be luck. In 17 of these runs a member's app still received an old key around the burning. Two of them were read step by step: the member's request had reached the relay just before the burning, and the next one got a new key that could be read. Point 4 comes from reading the code and is not tried yet.
+
+**Found while building.** The core takes a member's group key only once we have a session of our own in that group. Waiting for the burning moved the start of that session, and a key that came over a chat meanwhile was lost: the first version failed in 16 runs of 24. The session now starts in the restore itself, before any connection. It is handed to nobody until the burning is done.
+
+**The price.** One more round trip per group after a restore. Usually two or three claims of the 30 an hour the relay allows a connection, and each group has its own. The relay can tell from a reader that claims its own keys that this device was restored. It does not learn which groups belong together. Nothing changes in the protocol or on the relay, so it works with older relays and older members.
+
+**What remains.**
+
+- A message sealed with an old key before the burning stays unreadable, as today. The next answer of that member repairs it, within the bound of amendment 1.
+- With several groups in common, a restart seen in one group makes the member answer in all of them, also in one whose old keys are not burned yet.
+- A contact's queue keeps its old keys, at most two. They matter only when the contact has lost their session too, as when both sides restore.
+
+**Not chosen.**
+
+- Raising the bound of amendment 1: the answer was sent, it could not be read.
+- A new frame that deletes our keys on the relay: cleaner, but every relay would need the update first.
+- Asking the member again after an unreadable message: the relay could forge such messages and make us write.
+
+**Tests.** Old keys left on the relay by a later copy of the same device are gone before the first group key leaves, also after the connection breaks in between; a request sent to the invite of a restored device arrives; and the test above.
