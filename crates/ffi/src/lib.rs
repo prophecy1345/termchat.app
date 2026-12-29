@@ -5005,7 +5005,7 @@ mod tests {
             panic!("a paragraph");
         };
         let note = open.note(spans[1].note.unwrap()).unwrap();
-        assert_eq!((note.chapter, note.paragraph, note.text.len()), (1, 0, 1));
+        assert_eq!((note.chapter, note.paragraph, note.end), (1, 0, 1));
         assert!(open.note(1).is_err());
         let places = vec![books::CharPlace {
             chapter: 0,

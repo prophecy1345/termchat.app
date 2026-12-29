@@ -329,8 +329,10 @@ class Page(val chapter: UInt, val paragraphs: List<BookParagraph>, spot: Spot) {
 
 /** ADR-102: the open book. [open] holds the file key: [Model.closeBook] frees it. */
 class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>, val pages: UInt, first: Page) {
-    /** [note]: by a footnote, the chapter its note is in. */
-    class Left(val chapter: UInt, val spot: Spot, val number: UInt?, val place: UInt, val note: UInt?)
+    /** [kept]: what was kept then; [note]: a footnote's note is being read, the paragraph after it. */
+    class Left(val chapter: UInt, val spot: Spot, val number: UInt?, val kept: Pair<UInt, UInt>, note: UInt?) {
+        var note by mutableStateOf(note)
+    }
 
     var page by mutableStateOf(first)
 
@@ -364,10 +366,10 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
     fun turned() { turns++; bars = false; jumped = false; selected = null }
 
     /** Where a footnote was pressed, while its note is being read. */
-    val noted get() = back.lastOrNull()?.takeIf { it.note == page.chapter }
+    val noted get() = back.lastOrNull()?.takeIf { it.note != null }
 
     /** The place to keep: a look at a note does not move it. */
-    val kept get() = noted?.let { it.chapter to it.place } ?: (page.chapter to page.place.toUInt())
+    val kept get() = noted?.kept ?: (page.chapter to page.place.toUInt())
 
     /** How bright the screen is while the book is open; `null`: as the system has it. */
     var light by mutableStateOf<Float?>(null)
@@ -375,8 +377,17 @@ class Reading(val book: BookView, val open: OpenBook, val chapters: List<String>
     fun leave(note: UInt? = null) {
         turned()
         if (back.size >= 20) back.removeAt(0)
-        back += Left(page.chapter, page.spot, page.laid?.numbers?.getOrNull(page.now), page.place.toUInt(), note)
+        back += Left(page.chapter, page.spot, page.laid?.numbers?.getOrNull(page.now), kept, note)
         jumped = true
+    }
+
+    /** A page was turned within the chapter. */
+    fun leafed() {
+        val left = noted?.takeIf { it.chapter == page.chapter } ?: return
+        val laid = page.laid ?: return
+        // Back at the footnote, the way back is over; past the note, one reads on.
+        if (laid.with(left.spot) == page.now) back.removeAt(back.lastIndex)
+        else if (laid.start(page.now).paragraph >= left.note!!.toInt()) left.note = null
     }
 }
 

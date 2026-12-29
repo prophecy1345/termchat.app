@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use termchat_engine::books::{Chapter, Kind, Paragraph};
+use termchat_engine::books::{Chapter, Kind, Note, Paragraph};
 use termchat_engine::engine::{
     AddingBook, BOOK_SIZES, BookColours, BookFont, BookId, BookInfo, BookReader, Follow,
     HIGHLIGHT_NAMES, Highlight, Place, quoted,
@@ -114,12 +114,12 @@ pub enum BookParagraph {
     Picture { number: Option<u32> },
 }
 
-/// ADR-104: a footnote: where it is, and its text.
+/// ADR-104: where a footnote's text is; `end`: the paragraph after it.
 #[derive(uniffi::Record)]
 pub struct BookNote {
     pub chapter: u32,
     pub paragraph: u32,
-    pub text: Vec<BookParagraph>,
+    pub end: u32,
 }
 
 /// Where the book has the words looked for: `len` characters from `at`;
@@ -314,11 +314,11 @@ impl OpenBook {
     }
 
     pub fn note(&self, n: u32) -> Result<BookNote> {
-        let (place, text) = self.read(|r| r.note(n))?;
+        let Note(chapter, paragraph, count) = self.read(|r| r.note_at(n))?;
         Ok(BookNote {
-            chapter: place.chapter,
-            paragraph: place.paragraph,
-            text: text.into_iter().map(shown).collect(),
+            chapter,
+            paragraph,
+            end: paragraph.saturating_add(count),
         })
     }
 

@@ -198,7 +198,8 @@ Status: **accepted** 2026-12-28 (owner). Found by an audit of the code before it
 Status: **accepted** 2026-12-29 (owner's request). Changes section 4.
 
 - On Android and the desktop a press on a footnote goes to its note, without a window over the page. The first paragraph of the note is pointed out.
-- **Back to p. N** stays while the person is in the chapter of the note, also after turning pages. On Android the system's Back does the same instead of closing the book. Leafing back to the footnote ends it.
-- While the note is being read, the place kept, here and on other devices, is the page of the footnote.
+- **Back to p. N** stays while the note is being read, also after turning pages. On Android the system's Back does the same instead of closing the book. Leafing back to the footnote ends it.
+- While the note is being read, the place kept, here and on other devices, is the page of the footnote. A footnote inside a note leads on, and the place kept is still the first one.
+- The note is no longer being read once the person turns the page into another chapter, or, when the note is in the chapter of its footnote, past the end of the note. From then on the place kept is the page in view; the way back is still in the list.
 - The terminal stays as it was: `f` walks over the footnotes of a page, Enter goes to the note.
 - On Android a finger moved up or down along the right edge (40 dp) changes the brightness of the app's window. It needs no permission, is not saved, and ends when the book closes.

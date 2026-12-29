@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use crate::books::{Chapter, Paragraph};
+use crate::books::{Chapter, Note, Paragraph};
 use crate::engine::{BookReader, Found, Place};
 
 /// Places to go back to after a jump.
@@ -104,8 +104,9 @@ struct Left {
     chapter: u32,
     spot: Spot,
     number: Option<u32>,
-    place: Place,
-    /// By a footnote: the chapter its note is in.
+    /// What was kept then.
+    kept: Place,
+    /// Its note is being read: the paragraph after that note.
     note: Option<u32>,
 }
 
@@ -164,7 +165,7 @@ impl Pages {
             chapter: self.chapter,
             spot: self.first,
             number: self.number(),
-            place: self.place(),
+            kept: self.kept(),
             note: None,
         };
         self.go(chapter, spot, found)?;
@@ -177,23 +178,25 @@ impl Pages {
 
     /// To the text of footnote `n`, its first paragraph pointed out.
     pub fn jump_to_note(&mut self, n: u32) -> Result<(), String> {
-        let (place, text) = self.reader.note(n)?;
-        let len = text.first().map_or(0, |p| p.plain().chars().count());
-        self.jump(place.chapter, place.into(), len as u32)?;
+        let Note(chapter, paragraph, count) = self.reader.note_at(n)?;
+        let spot = Spot { paragraph, into: 0 };
+        self.jump(chapter, spot, 0)?;
+        let len = (self.text.paragraphs.get(paragraph as usize)).map_or(0, Paragraph::chars);
+        self.found = (len > 0).then_some((spot, len as u32));
         if let Some(left) = self.back.last_mut() {
-            left.note = Some(place.chapter);
+            left.note = Some(paragraph.saturating_add(count));
         }
         Ok(())
     }
 
     /// Where a footnote was pressed, while its note is being read.
     fn noted(&self) -> Option<&Left> {
-        (self.back.last()).filter(|left| left.note == Some(self.chapter))
+        (self.back.last()).filter(|left| left.note.is_some())
     }
 
     /// The place to keep: a look at a note does not move it.
     pub fn kept(&self) -> Place {
-        self.noted().map_or(self.place(), |left| left.place)
+        self.noted().map_or(self.place(), |left| left.kept)
     }
 
     pub fn jump_to_page(&mut self, number: u32) -> Result<(), String> {
@@ -228,15 +231,30 @@ impl Pages {
             self.first = l.spots[to];
             self.paragraph = *self.own(l).start();
             self.found = None;
-            // Leafed back to the footnote: the way back is over.
-            if self.noted().is_some_and(|left| self.has(left.place)) {
-                self.back.pop();
+            let same = |left: &&mut Left| left.chapter == self.chapter;
+            if let Some(left) = self.back.last_mut().filter(same)
+                && let Some(end) = left.note
+            {
+                let page = l.spots.partition_point(|s| *s <= left.spot);
+                if page.saturating_sub(1) == to {
+                    // Leafed back to the footnote: the way back is over.
+                    self.back.pop();
+                } else if self.first.paragraph >= end {
+                    // Reads on past the note.
+                    left.note = None;
+                }
             }
             return Ok(());
         }
         let spot = if by < 0 { Spot::END } else { Spot::default() };
         match self.chapter_beside(by) {
-            Some(chapter) => self.go(chapter, spot, 0),
+            Some(chapter) => {
+                self.go(chapter, spot, 0)?;
+                if let Some(left) = self.back.last_mut() {
+                    left.note = None;
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -551,6 +569,7 @@ mod tests {
         };
         let book = Book {
             chapters: vec![chapter(&[1000; 8]), chapter(&[6000]), chapter(&[5])],
+            notes: vec![Note(1, 0, 1), Note(0, 4, 1)],
             ..Book::default()
         };
         let written = e.begin_book().unwrap().finish(&book).unwrap();
@@ -660,23 +679,55 @@ mod tests {
             p.jump(0, Spot::default(), 0).unwrap();
         }
         assert_eq!(p.back.len(), BACK);
-        // As by a footnote: the place kept is the one it was pressed at.
-        p.jump(1, Spot::default(), 0).unwrap();
-        let place = p.place();
-        p.back.last_mut().unwrap().note = Some(1);
-        assert!(p.kept() != place && p.kept().chapter == 0);
-        p.go_back().unwrap();
-        assert_eq!(p.kept(), p.place());
-        // The note is in the same chapter: leafing back ends the way back.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_look_at_a_note_keeps_the_place() {
+        let (mut p, dir) = book("pages-notes");
+        let start = Place::default();
         lay(&mut p, 100, 25);
+        p.jump_to_note(0).unwrap();
+        lay(&mut p, 100, 25);
+        assert_eq!((p.chapter, p.found().unwrap().1), (1, 6000));
+        assert_eq!(p.kept(), start);
+        // A footnote in the note, to itself.
+        p.jump_to_note(0).unwrap();
+        assert_eq!(p.kept(), start);
+        p.go_back().unwrap();
+        assert_eq!((p.chapter, p.kept()), (1, start));
+        // Pages of the notes; then out of them and in again.
+        p.turn(1).unwrap();
+        p.turn(1).unwrap();
+        assert_eq!(p.kept(), start);
+        p.turn(1).unwrap();
+        assert_eq!((p.chapter, p.kept()), (2, p.place()));
+        lay(&mut p, 100, 25);
+        p.turn(-1).unwrap();
+        assert_eq!((p.chapter, p.kept()), (1, p.place()));
+        p.go_back().unwrap();
+        assert_eq!((p.kept(), p.back_name()), (start, None));
+
+        // The note is in the same chapter: whoever reads on past it moves.
+        lay(&mut p, 100, 25);
+        p.jump_to_note(1).unwrap();
+        assert_eq!((p.count(), p.kept()), (Some((2, 4)), start));
+        p.turn(1).unwrap();
+        assert_eq!(p.kept(), p.place());
+        assert!(p.back_name().is_some());
+        p.go_back().unwrap();
+
+        // One paragraph over three pages: only the footnote's own page counts.
+        p.jump(1, Spot::default(), 0).unwrap();
+        lay(&mut p, 100, 25);
+        p.jump_to_note(0).unwrap();
         let ways = p.back.len();
-        p.jump(0, Spot::END, 0).unwrap();
-        p.back.last_mut().unwrap().note = Some(0);
-        for _ in 0..3 {
-            assert_eq!((p.back.len(), p.kept().paragraph), (ways + 1, 0));
-            p.turn(-1).unwrap();
-        }
-        assert_eq!((p.back.len(), p.kept()), (ways, p.place()));
+        p.turn(1).unwrap();
+        assert_eq!(p.back.len(), ways);
+        p.turn(-1).unwrap();
+        assert_eq!(p.back.len(), ways - 1);
+        assert!(p.jump_to_note(2).is_err());
+        assert_eq!((p.back.len(), p.kept()), (ways - 1, p.place()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

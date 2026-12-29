@@ -648,10 +648,15 @@ impl BookReader {
         &self.contents.lang
     }
 
+    /// Where footnote `n` is.
+    pub fn note_at(&self, n: u32) -> Result<Note, String> {
+        let note = self.contents.notes.get(n as usize);
+        note.copied().ok_or_else(|| DAMAGED.into())
+    }
+
     /// Footnote `n`: where it is, and its text.
     pub fn note(&mut self, n: u32) -> Result<(Place, Vec<Paragraph>), String> {
-        let note = self.contents.notes.get(n as usize);
-        let &Note(chapter, paragraph, count) = note.ok_or(DAMAGED)?;
+        let Note(chapter, paragraph, count) = self.note_at(n)?;
         let mut room = MAX_NOTE;
         let all = self.chapter(chapter)?.paragraphs.into_iter();
         let mut text: Vec<_> = (all.skip(paragraph as usize).take(count as usize))

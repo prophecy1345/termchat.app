@@ -16,7 +16,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.termchat.engine.BookNote
-import app.termchat.engine.BookParagraph
 import app.termchat.engine.BookView
 import app.termchat.engine.BookmarkView
 import app.termchat.engine.HighlightView
@@ -282,34 +281,23 @@ class Model(private val context: Context) : Listener {
     fun turn(r: Reading, by: Int) {
         r.turned()
         if (r.page.laid == null) return
-        if (r.page.turn(by)) {
-            // Leafed back to the footnote: the way back is over.
-            r.noted?.let { if (it.chapter == r.page.chapter && it.place.toInt() in r.page.laid!!.own(r.page.now)) r.back.removeAt(r.back.lastIndex) }
-            return
-        }
+        if (r.page.turn(by)) return r.leafed()
         val chapter = r.page.chapter.toInt() + by
-        if (chapter in r.chapters.indices) turnTo(r, chapter.toUInt(), if (by < 0) Spot.END else Spot(0))
+        if (chapter in r.chapters.indices) turnTo(r, chapter.toUInt(), if (by < 0) Spot.END else Spot(0)) { r.back.lastOrNull()?.note = null }
     }
 
     /** By the contents, a bookmark or the like: [Reading.back] leads back. */
     fun jump(r: Reading, chapter: UInt, spot: Spot) {
-        r.leave()
-        turnTo(r, chapter, spot)
+        turnTo(r, chapter, spot) { r.leave() }
     }
 
     /** To the text of a footnote, its first paragraph pointed out. */
-    fun jumpToNote(r: Reading, n: BookNote) {
-        // A second press while the chapter is read.
-        if (busy) return
-        val len = (n.text.first() as? BookParagraph.Text)?.spans?.sumOf { it.text.codePointCount(0, it.text.length) } ?: 0
-        r.leave(note = n.chapter)
-        turnTo(r, n.chapter, Spot(n.paragraph.toInt(), found = len))
-    }
+    fun jumpToNote(r: Reading, n: BookNote) =
+        turnTo(r, n.chapter, Spot(n.paragraph.toInt(), found = Int.MAX_VALUE)) { r.leave(n.end) }
 
     fun jumpBack(r: Reading) {
-        val to = r.back.removeLastOrNull() ?: return
-        r.turned()
-        turnTo(r, to.chapter, to.spot)
+        val to = r.back.lastOrNull() ?: return
+        turnTo(r, to.chapter, to.spot) { r.back.remove(to); r.turned() }
     }
 
     fun jumpToPage(r: Reading, number: UInt) = slow({ r.open.pagePlace(number) }) { p ->
@@ -329,9 +317,11 @@ class Model(private val context: Context) : Listener {
         }
     }
 
-    private fun turnTo(r: Reading, chapter: UInt, spot: Spot) {
+    /** [arrive]: once the chapter is read, before it is shown; without it nothing has changed. */
+    private fun turnTo(r: Reading, chapter: UInt, spot: Spot, arrive: () -> Unit) {
         if (chapter == r.page.chapter) {
             r.asked++
+            arrive()
             r.page.go(spot)
             return
         }
@@ -339,7 +329,7 @@ class Model(private val context: Context) : Listener {
         slow({ Page(chapter, r.open.chapter(chapter), spot) }) { page ->
             // Went elsewhere meanwhile.
             if (reading !== r || r.asked != asked) return@slow
-            page.onSuccess { r.page = it; savePlace() }.onFailure { notice = it.message ?: "$it" }
+            page.onSuccess { arrive(); r.page = it; savePlace() }.onFailure { notice = it.message ?: "$it" }
         }
     }
 
