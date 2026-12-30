@@ -54,6 +54,9 @@ pub struct Limits {
     /// ADR-098: calls at once, half of them for everyone on Tor; 0 for none.
     pub calls: usize,
     pub calls_per_ip: usize,
+    /// ADR-107: calls with video at once, none over Tor; 0 for none.
+    pub videos: usize,
+    pub videos_per_ip: usize,
     /// How long one waits alone in a room, a call lasts, and a side may send nothing.
     pub call_alone: Duration,
     pub call_time: Duration,
@@ -144,6 +147,8 @@ impl Default for Limits {
             idle_timeout: Duration::from_secs(3600),
             calls: 200,
             calls_per_ip: 4,
+            videos: 20,
+            videos_per_ip: 2,
             call_alone: Duration::from_secs(60),
             call_time: Duration::from_secs(4 * 3600),
             call_silence: Duration::from_secs(20),
@@ -323,7 +328,7 @@ struct Relay {
     /// ADR-060: bytes per direct IP; forgotten once full again.
     ingress: HashMap<IpAddr, Bucket>,
     puzzles: Puzzles,
-    /// ADR-098: the calls going on.
+    /// ADR-098, ADR-107: the calls going on, their video in rooms of its own.
     rooms: HashMap<CallRoom, Arc<call::Room>>,
     next_conn: u64,
     stats: Stats,
@@ -774,8 +779,13 @@ async fn serve_client(
                         // budget too (audit 2026-12-11, finding 5).
                         charge(shared, &mut mine, origin, bytes.len())?;
                         let frame = ClientFrame::decode(&bytes).map_err(ErrorCode::from)?;
-                        if let ClientFrame::JoinCall { room } = frame {
-                            return call::serve(shared, ws, conn, &mut mine, origin, room).await;
+                        let joins = match frame {
+                            ClientFrame::JoinCall { room } => Some((room, call::Kind::Voice)),
+                            ClientFrame::JoinVideo { room } => Some((room, call::Kind::Video)),
+                            _ => None,
+                        };
+                        if let Some(to) = joins {
+                            return call::serve(shared, ws, conn, &mut mine, origin, to).await;
                         }
                         let (replies, backlog) = handle(shared, conn, &mut mine, origin, frame)?;
                         for reply in replies {
@@ -902,10 +912,12 @@ fn handle(
     let reply = |frames| Ok((frames, None));
 
     match frame {
-        // `JoinCall` took its connection away from here (ADR-098).
-        ClientFrame::Hello { .. } | ClientFrame::JoinCall { .. } | ClientFrame::CallPacket(_) => {
-            Err(ErrorCode::Malformed)
-        }
+        // The two joins took their connection away from here (ADR-098).
+        ClientFrame::Hello { .. }
+        | ClientFrame::JoinCall { .. }
+        | ClientFrame::CallPacket(_)
+        | ClientFrame::JoinVideo { .. }
+        | ClientFrame::VideoPacket(_) => Err(ErrorCode::Malformed),
 
         ClientFrame::CreateQueue => {
             if !created(relay, limits, origin, now) {

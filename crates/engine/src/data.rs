@@ -1949,6 +1949,9 @@ pub struct Contact {
     /// ADR-098: voice calls with them.
     #[serde(default, skip_serializing_if = "Choice::is_empty")]
     pub calls: Choice,
+    /// ADR-107: video in them.
+    #[serde(default, skip_serializing_if = "Choice::is_empty")]
+    pub video: Choice,
     /// ADR-100: no voice messages. Stays in a backup: the settings do not,
     /// and who was told "on" must then hear "off".
     #[serde(default, skip_serializing_if = "Choice::is_empty")]
@@ -2705,6 +2708,7 @@ impl Data {
             c.near = Near::default();
             c.lora = Lora::default();
             c.calls = Choice::default();
+            c.video = Choice::default();
             c.turns = Turns::default();
             c.silence_told = None;
         }

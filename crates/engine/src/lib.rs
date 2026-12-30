@@ -26,6 +26,7 @@ mod relay;
 pub mod settings;
 pub mod ssh;
 pub mod themes;
+pub mod video;
 mod voice;
 pub mod voice_file;
 
@@ -35,6 +36,7 @@ pub use engine::{
 };
 pub use nearby::Bind as BindSocket;
 pub use relay::*;
+pub use video::{CallCamera, CallScreen, VideoNow};
 pub use voice::{CallAudio, PACKET_TIME, Voice};
 
 /// Keys must not end up in a core file after a crash.

@@ -1,9 +1,9 @@
 //! Settings of ours that contacts are told, each on a word of its own: that we
-//! take calls (ADR-098), that we take no voice messages (ADR-100).
+//! take calls (ADR-098) and video in them (ADR-107), that we take no voice messages (ADR-100).
 
 use super::*;
 use crate::data::{Choice, ChoiceTold};
-use termchat_core::proto::{CALLS_LEVEL, NO_VOICE_LEVEL};
+use termchat_core::proto::{CALLS_LEVEL, NO_VOICE_LEVEL, VIDEO_LEVEL};
 
 /// What the sender reads on the microphone, or when one cannot go.
 pub const NO_VOICE_PLEASE: &str = "This contact does not take voice messages";
@@ -12,15 +12,17 @@ pub const NO_VOICE_PLEASE: &str = "This contact does not take voice messages";
 pub(super) enum About {
     Calls,
     NoVoice,
+    Video,
 }
 
-const ALL: [About; 2] = [About::Calls, About::NoVoice];
+const ALL: [About; 3] = [About::Calls, About::NoVoice, About::Video];
 
 impl About {
     fn level(self) -> u16 {
         match self {
             Self::Calls => CALLS_LEVEL,
             Self::NoVoice => NO_VOICE_LEVEL,
+            Self::Video => VIDEO_LEVEL,
         }
     }
 
@@ -28,6 +30,7 @@ impl About {
         match self {
             Self::Calls => Body::Calls { on },
             Self::NoVoice => Body::NoVoice { on },
+            Self::Video => Body::Video { on },
         }
     }
 
@@ -35,6 +38,7 @@ impl About {
         match self {
             Self::Calls => &c.calls,
             Self::NoVoice => &c.no_voice,
+            Self::Video => &c.video,
         }
     }
 
@@ -42,6 +46,7 @@ impl About {
         match self {
             Self::Calls => &mut c.calls,
             Self::NoVoice => &mut c.no_voice,
+            Self::Video => &mut c.video,
         }
     }
 }
@@ -168,6 +173,7 @@ impl Engine {
         let on = match about {
             About::Calls => self.calls.on,
             About::NoVoice => self.choices.no_voice,
+            About::Video => self.takes_video(),
         };
         let devices = self.data.contacts[i].their_devices.as_ref();
         ChoiceTold {

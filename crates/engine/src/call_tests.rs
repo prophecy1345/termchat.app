@@ -388,3 +388,142 @@ async fn on_and_off_at_once_agree() {
     e[0].call_heard(i, b, Body::Calls { on: true });
     assert!(!e[0].owes_choice(i, About::Calls));
 }
+
+/// In a call, with video on at both.
+async fn watchers(net: &Net) -> (Vec<Box<Engine>>, [Ed25519Key; 2]) {
+    let (mut e, keys) = callers(net).await;
+    e.iter_mut().for_each(|x| x.set_video(true));
+    pump(&mut e, |e| {
+        e[0].video_with(&keys[1]) && e[1].video_with(&keys[0])
+    })
+    .await;
+    e[0].start_call(&keys[1]).unwrap();
+    let id = e[0].call_id().unwrap();
+    assert!(e[0].set_camera(id, true).is_err());
+    pump(&mut e, |e| stage(&e[1]) == Some(CallStage::Ringing)).await;
+    answer(&mut e[1]).unwrap();
+    talking(&mut e).await;
+    (e, keys)
+}
+
+fn camera(x: &mut Engine, on: bool) -> Result<(), String> {
+    x.set_camera(x.call_id().unwrap(), on)
+}
+
+/// Films until `n` pictures came at the other side.
+async fn film(e: &mut [Box<Engine>], camera: &CallCamera, screen: &mut CallScreen, n: u8) {
+    let start = Instant::now();
+    let mut came = 0;
+    while came < n {
+        assert!(start.elapsed() < Duration::from_secs(30), "{came}");
+        if let Some((step, whole)) = camera.want() {
+            camera.send(&termchat_core::Picture {
+                whole: whole.then_some(step),
+                slice: Zeroizing::new(vec![7; 5000]),
+            });
+        }
+        pump(e, |_| true).await;
+        if let Ok(p) = tokio::time::timeout(Duration::from_millis(20), screen.next()).await {
+            let p = p.unwrap();
+            assert_eq!((p.slice.len(), p.whole.is_some()), (5000, came == 0));
+            came += 1;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_in_a_call() {
+    let net = Net::new("video").await;
+    let (mut e, _) = watchers(&net).await;
+    assert!(e[0].video().is_none() && e[0].call_video().is_none());
+    camera(&mut e[0], true).unwrap();
+    pump(&mut e, |e| e[1].video().is_some_and(|v| v.theirs)).await;
+    let now = e[1].video().unwrap();
+    assert!(!now.ours && !now.shown);
+    let (at_a, mut from_b) = e[0].call_video().unwrap();
+    let (at_b, mut from_a) = e[1].call_video().unwrap();
+    assert!(at_b.want().is_none());
+    // Not before Show.
+    let id = e[1].call_id().unwrap();
+    e[1].show_video(id + 1, true);
+    assert!(!e[1].video().unwrap().shown);
+    e[1].show_video(id, true);
+    film(&mut e, &at_a, &mut from_a, 5).await;
+    // The other camera needs no new room.
+    camera(&mut e[1], true).unwrap();
+    pump(&mut e, |e| e[0].video().unwrap().theirs).await;
+    let id = e[0].call_id().unwrap();
+    e[0].show_video(id, true);
+    film(&mut e, &at_b, &mut from_b, 5).await;
+    camera(&mut e[0], false).unwrap();
+    pump(&mut e, |e| !e[1].video().unwrap().theirs).await;
+    assert!(at_a.want().is_none());
+    e[0].hang_up();
+    pump(&mut e, |e| e.iter().all(|x| x.call().is_none())).await;
+    // What came before is there, then it ends.
+    let end = async { while from_b.next().await.is_some() {} };
+    (tokio::time::timeout(Duration::from_secs(5), end).await).unwrap();
+}
+
+/// Both press Camera at once: one room comes of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn crossed_cameras_meet() {
+    let net = Net::new("videocross").await;
+    let (mut e, _) = watchers(&net).await;
+    e.iter_mut().for_each(|x| camera(x, true).unwrap());
+    pump(&mut e, |e| {
+        e.iter()
+            .all(|x| x.video().is_some_and(|v| v.ours && v.theirs))
+    })
+    .await;
+    assert!(e.iter().all(|x| stage(x) == Some(CallStage::Talking)));
+}
+
+/// The video goes away on one side: the voice stays, and it can come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn video_ends_without_the_call() {
+    let net = Net::new("videoend").await;
+    let (mut e, [a, b]) = watchers(&net).await;
+    camera(&mut e[0], true).unwrap();
+    pump(&mut e, |e| e[1].video().is_some_and(|v| v.theirs)).await;
+    // Bob turns video off for good.
+    e[1].set_video(false);
+    assert!(e[1].video().is_none());
+    pump(&mut e, |e| e[0].video().is_none()).await;
+    pump(&mut e, |e| !e[0].video_with(&b)).await;
+    assert!(camera(&mut e[0], true).is_err() && camera(&mut e[1], true).is_err());
+    assert!(e.iter().all(|x| stage(x) == Some(CallStage::Talking)));
+    e[1].set_video(true);
+    pump(&mut e, |e| e[0].video_with(&b) && e[1].video_with(&a)).await;
+    camera(&mut e[1], true).unwrap();
+    pump(&mut e, |e| e[0].video().is_some_and(|v| v.theirs)).await;
+}
+
+/// Only the device in the call, for the call that goes on, with video on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strange_camera_does_nothing() {
+    let net = Net::new("videoodd").await;
+    let (mut e, [a, _]) = watchers(&net).await;
+    let i = e[1].index(&a).unwrap();
+    let room = e[1].calls.now.as_ref().unwrap().rooms[0].1;
+    let key = CallSealer::new().key().to_vec();
+    let camera = |room, key: &[u8]| Body::CallVideo {
+        room,
+        video: [5; 32],
+        key: proto::SecretBytes(key.to_vec()),
+    };
+    e[1].call_heard(i, a, camera([9; 32], &key));
+    e[1].call_heard(i, [8; 32], camera(room, &key));
+    e[1].call_heard(i, a, camera(room, &[1, 2, 3]));
+    e[1].calls.video = false;
+    e[1].call_heard(i, a, camera(room, &key));
+    e[1].calls.video = true;
+    assert!(e[1].video().is_none());
+    // Tor on: no video is offered or taken.
+    e[1].data.tor = true;
+    e[1].call_heard(i, a, camera(room, &key));
+    assert!(e[1].video().is_none() && !e[1].video_with(&a));
+    e[1].data.tor = false;
+    e[1].call_heard(i, a, camera(room, &key));
+    assert!(e[1].video().is_some());
+}

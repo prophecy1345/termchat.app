@@ -209,6 +209,12 @@ pub enum ClientFrame {
     },
     /// ADR-098: 60 ms of voice for the other one in the room.
     CallPacket(Vec<u8>),
+    /// ADR-107: like `JoinCall`, a room for the video of a call. An older relay
+    /// says `Malformed`.
+    JoinVideo {
+        room: CallRoom,
+    },
+    VideoPacket(Vec<u8>),
 }
 
 /// Relay to client. `Error` stays variant 7, as in version 1, so an old
@@ -283,6 +289,8 @@ pub enum ServerFrame {
     CallPacket(Vec<u8>),
     /// ADR-098: the other one left, or the room's time is up.
     CallEnded,
+    /// ADR-107.
+    VideoPacket(Vec<u8>),
 }
 
 /// protocol.md, section 12.
@@ -339,6 +347,7 @@ impl ClientFrame {
                 return Err(Error::Malformed);
             }
             Self::CallPacket(p) if p.len() > MAX_CALL_PACKET => return Err(Error::TooLarge),
+            Self::VideoPacket(p) if p.len() > MAX_VIDEO_PACKET => return Err(Error::TooLarge),
             _ => {}
         }
         Ok(frame)
@@ -358,6 +367,7 @@ impl ServerFrame {
         match &frame {
             Self::Deliver { envelope, .. } => envelope.check()?,
             Self::CallPacket(p) if p.len() > MAX_CALL_PACKET => return Err(Error::TooLarge),
+            Self::VideoPacket(p) if p.len() > MAX_VIDEO_PACKET => return Err(Error::TooLarge),
             _ => {}
         }
         Ok(frame)
@@ -369,6 +379,9 @@ pub type CallRoom = [u8; 32];
 
 /// The largest `CallPacket`, in bytes.
 pub const MAX_CALL_PACKET: usize = 1024;
+
+/// ADR-107: the largest `VideoPacket`, in bytes.
+pub const MAX_VIDEO_PACKET: usize = 4096;
 
 /// ADR-091: what one side presents to a contact nearby on one day.
 pub type NearTag = [u8; 16];
@@ -1573,6 +1586,17 @@ pub enum Body {
         at: u64,
         ago: u64,
     },
+    /// ADR-107: whether the sender takes video in calls.
+    Video {
+        on: bool,
+    },
+    /// ADR-107: in the call of `room`, the sender goes to room `video` of the
+    /// same relay. `key`: the Megolm session of their video.
+    CallVideo {
+        room: CallRoom,
+        video: CallRoom,
+        key: SecretBytes,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -1688,7 +1712,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 90;
+const KNOWN_KINDS: u32 = 92;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1734,6 +1758,8 @@ pub const BOOK_PAGES_LEVEL: u16 = 33;
 /// ADR-106: the level from which our own device takes `SilenceWatch` and
 /// `SignOfLife`.
 pub const SILENCE_LEVEL: u16 = 34;
+/// ADR-107: the level from which a contact takes `Video` and `CallVideo`.
+pub const VIDEO_LEVEL: u16 = 35;
 /// ADR-103: a book's title, author or the words of a bookmark, in bytes.
 pub const MAX_BOOK_TEXT: usize = 800;
 /// ADR-103: in one message; the sender packs by size, too.
@@ -1912,8 +1938,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// (ADR-098), 30 = who does not take voice messages (ADR-100), 31 = edits of
 /// notes in order (ADR-046, amendment 5), 32 = books on our own devices
 /// (ADR-103), 33 = a book replaced by another copy (ADR-104), 34 = a message
-/// for the case that the person goes silent (ADR-106).
-pub const UNDERSTANDS: u16 = SILENCE_LEVEL;
+/// for the case that the person goes silent (ADR-106), 35 = video in calls
+/// (ADR-107).
+pub const UNDERSTANDS: u16 = VIDEO_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -2592,6 +2619,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::CallOffer { .. }
             | Body::CallAnswer { .. }
             | Body::CallEnd { .. }
+            | Body::Video { .. }
+            | Body::CallVideo { .. }
             // ADR-100: a word to one contact.
             | Body::NoVoice { .. }
             | Body::NoteEdit { .. }
@@ -3103,12 +3132,12 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             Ok(())
         }
-        Body::CallOffer { key, .. } | Body::CallAnswer { key, .. } => {
-            match key.0.len() > MAX_GROUP_KEY_BYTES {
-                true => Err(Error::TooLarge),
-                false => Ok(()),
-            }
-        }
+        Body::CallOffer { key, .. }
+        | Body::CallAnswer { key, .. }
+        | Body::CallVideo { key, .. } => match key.0.len() > MAX_GROUP_KEY_BYTES {
+            true => Err(Error::TooLarge),
+            false => Ok(()),
+        },
         Body::Lora { have, .. } | Body::Carry { have } => match have.len() > MAX_NEAR_SESSIONS {
             true => Err(Error::Malformed),
             false => check_haves(have),
@@ -3523,7 +3552,19 @@ mod tests {
             let raw = postcard::to_allocvec(&with(body)).unwrap();
             assert_eq!(u32::from(raw[head.len()]), kind);
         }
-        assert_eq!(KNOWN_KINDS, 90);
+        let raw = postcard::to_allocvec(&with(Body::Video { on: true })).unwrap();
+        assert_eq!(raw[head.len()], 90);
+        let raw = postcard::to_allocvec(&with(call_video(1))).unwrap();
+        assert_eq!(raw[head.len()], 91);
+        assert_eq!(KNOWN_KINDS, 92);
+    }
+
+    fn call_video(key: usize) -> Body {
+        Body::CallVideo {
+            room: [3; 32],
+            video: [5; 32],
+            key: SecretBytes(vec![9; key]),
+        }
     }
 
     fn silence_bodies() -> [Body; 2] {
@@ -4719,7 +4760,16 @@ mod tests {
             why: CallEnd::Elsewhere,
         };
         let (calls, no_voice) = (Body::Calls { on: true }, Body::NoVoice { on: true });
-        for body in [offer(229), answer(229), end, calls, no_voice] {
+        let video = Body::Video { on: true };
+        for body in [
+            offer(229),
+            answer(229),
+            end,
+            calls,
+            no_voice,
+            video,
+            call_video(229),
+        ] {
             let inner = with(body.clone());
             assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
             assert!(group_with(body.clone()).to_padded().is_err());
@@ -4732,6 +4782,7 @@ mod tests {
         for bad in [
             offer(MAX_GROUP_KEY_BYTES + 1),
             answer(MAX_GROUP_KEY_BYTES + 1),
+            call_video(MAX_GROUP_KEY_BYTES + 1),
         ] {
             assert!(with(bad).to_padded().is_err());
         }
@@ -4747,6 +4798,16 @@ mod tests {
         assert_eq!(sent, Err(Error::TooLarge));
         let got = ServerFrame::decode(&got(MAX_CALL_PACKET + 1));
         assert_eq!(got, Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn a_video_packet_is_bounded() {
+        for (n, fits) in [(MAX_VIDEO_PACKET, true), (MAX_VIDEO_PACKET + 1, false)] {
+            let sent = ClientFrame::VideoPacket(vec![7; n]).encode();
+            assert_eq!(ClientFrame::decode(&sent).is_ok(), fits);
+            let got = ServerFrame::VideoPacket(vec![7; n]).encode();
+            assert_eq!(ServerFrame::decode(&got).is_ok(), fits);
+        }
     }
 
     fn carry_file(name: &str, size: u32, key: usize) -> Body {

@@ -381,6 +381,7 @@ impl Engine {
                 | Body::CallOffer { .. }
                 | Body::CallAnswer { .. }
                 | Body::CallEnd { .. }
+                | Body::CallVideo { .. }
         ) && self.near_first(i)
     }
 

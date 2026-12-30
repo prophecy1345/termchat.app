@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stage 1 is measured, no code in the apps yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done, no button in the apps yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -65,7 +65,7 @@ AV1 has a royalty-free licence from its makers, but the prototype ruled out its 
 
 ## Measured in the prototype
 
-Apple M4, one thread, no hand-written SIMD, 15 frames a second. Two public test clips of 10 seconds: a calm speaker (*akiyo*) and a moving one with a shaking camera (*foreman*). The 640×360 clips are scaled up from 352×288, so real cameras will be harder.
+Apple M4, one thread, 15 frames a second, H.264 with the SIMD crate on in both the encoder and the decoder (an earlier text here said without it, which was wrong). Two public test clips of 10 seconds: a calm speaker (*akiyo*) and a moving one with a shaking camera (*foreman*). The 640×360 clips are scaled up from 352×288, so real cameras will be harder.
 
 | 640×360, aim 300 kbit/s | Encode, half / 95% | Decode, half | Real bitrate | Frames held back |
 |---|---|---|---|---|
@@ -94,9 +94,11 @@ The same over UDP: nothing late, but at 3% loss 17–18% of the pictures are inc
 
 **Not measured** (for phones see stage 1 below): how fast a call drains the battery, a real camera, a real mobile network, x86 processors, our relay, voice and video in one app.
 
+Without SIMD the picture is the same and the time longer: 6.9–8.7 ms to encode (3.0–4.4 ms with the fast preset) and 0.4–0.8 ms to decode. So the encoder, which sees only our camera, keeps its SIMD. The damaged streams above went through a decoder with SIMD; for one without it see amendment 2.
+
 ## Measured in stage 1
 
-Xiaomi Mi MIX 2S (2018, Android 10), the moving clip at the pace of a call, each picture encoded and decoded once on one thread. "Late" is the share of pictures not finished before the next one was due.
+Xiaomi Mi MIX 2S (2018, Android 10), the moving clip at the pace of a call, each picture encoded and decoded once on one thread, with SIMD in both. "Late" is the share of pictures not finished before the next one was due.
 
 | Run | Encode, half / 95% | Decode, half | Late |
 |---|---|---|---|
@@ -136,3 +138,40 @@ Each starts after the owner's yes to the one before.
 3. Packets of one size, at the price of 180 MB an hour for each camera? *I propose: yes.*
 4. No video over Tor in the first version? *I propose: yes.*
 5. Rule 9 gets: "The video of a call is decoded only after a press, only from packets accepted by Megolm, only by a Rust codec, and is never recorded. The camera opens only on a press." *I propose: yes.*
+
+## Amendment 1: the watcher says how far they are
+
+Status: **accepted** 2026-12-30.
+
+Section 6 lets the relay tell the sender that the contact is behind. The relay notices too late: the operating systems on the way hold seconds of video before the relay's own queue fills. In the prototype with 8% loss the median delay reached 2–4 seconds. So:
+
+- Every packet in the video room also carries, inside the encryption, the number of the last packet that came from the other side and whether a complete picture is needed. The sender knows how much is on its way.
+- With more than about 1.5 seconds on its way the sender pauses. Then the video goes one step down, and if that does not help, off. The relay sees the pause.
+- A side whose camera is off sends small packets of one size, 5 a second. That also keeps the connection alive, as voice does. A camera that is turned off says so inside the encryption.
+- The relay still drops what waits when a reader is far behind, as a limit on its memory. It has no message for the sender.
+
+The relay learns nothing it did not in section "What the relay learns", except the moments of a bad network, which it sees anyway.
+
+## Amendment 2: what stage 2 settled
+
+Status: carries out what was accepted; the copy of the decoder was the owner's yes of 2026-12-30.
+
+- **The decoder is a copy in `vendor/`.** The encoder's SIMD would also switch on `unsafe` code in the crate it shares with the decoder. The copy is unchanged source under names of its own, with neither SIMD nor `std`.
+- **The encoder is built without `std`.** With it, environment variables can make it write files of statistics.
+- **The headers of the stream are never sent.** Each side has the two that exist, so a contact chooses neither the size nor the tools of the codec. A picture is one slice, and nothing may follow it.
+- **A side is behind** when a packet of ours has not been seen for 1.5 seconds. Pictures that do not fit the packets are left out before encoding, so nothing piles up.
+
+Measured with the engine, the codec and our relay's code on one Mac, in a Linux container with `tc netem` on the loopback (MTU 1500), the moving clip, 50 seconds each, voice beside it. "Late" counts from the camera's moment to the decoded picture. All voice packets but one or two of 832 came each time; how late they were was not measured here.
+
+| Network, each way between a side and the relay | Pictures late, half / 95% | Shown of 750 | What the video did |
+|---|---|---|---|
+| 25 ms | 115 / 181 ms | 737 | stayed |
+| 25 ± 5 ms, 1% lost | 133 / 230 ms | 728 | stayed |
+| 38 ± 10 ms, 3% lost | 208 / 411 ms | 718 | stayed |
+| 50 ± 15 ms, 8% lost | 442 / 1060 ms | 677 | went one step down |
+| 20 ms, 700 kbit/s for everything | 174 / 269 ms | 696 | went one step down |
+| 20 ms, 350 kbit/s for everything | 134 ms / 5.4 s | 127 | turned itself off, the voice went on |
+
+The first picture came 0.45–0.53 seconds after **Camera**. Damaged pictures through the decoder without SIMD: 375,360, no panic, 12 ms at most for one.
+
+**Not measured:** our relay on its server, a real camera, x86 processors.

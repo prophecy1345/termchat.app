@@ -1,5 +1,5 @@
-//! Voice calls (ADR-098): two connections name one random room, and each
-//! packet of one goes to the other. In memory only; nothing is logged.
+//! Calls (ADR-098) and their video (ADR-107): two connections name one random
+//! room, and each packet of one goes to the other. In memory only; nothing is logged.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,16 +12,45 @@ use tokio::time::sleep_until;
 
 use crate::{Bucket, Conn, ConnLimits, Limits, Origin, Rate, Shared, charge, send};
 
-/// 60 ms of voice each: a second and a half for a reader that lags. Older
-/// voice is dropped, it is of no use late.
+/// A second and a half for a reader that lags. Older packets are dropped, they
+/// are of no use late.
 const WAITING_PACKETS: usize = 24;
 
-const PACKETS: Rate = Rate {
-    burst: 50.0,
-    per_sec: 25.0,
-};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A packet every 60 ms.
+    Voice,
+    /// 15 a second.
+    Video,
+}
+
+impl Kind {
+    fn packets(self) -> Rate {
+        match self {
+            Self::Voice => Rate {
+                burst: 50.0,
+                per_sec: 25.0,
+            },
+            Self::Video => Rate {
+                burst: 32.0,
+                per_sec: 16.0,
+            },
+        }
+    }
+
+    /// Rooms at once: all, and of one origin. Everyone on Tor is one origin.
+    fn rooms(self, limits: &Limits, origin: Origin) -> (usize, usize) {
+        match (self, origin) {
+            (Self::Voice, Origin::Ip(_)) => (limits.calls, limits.calls_per_ip),
+            (Self::Voice, Origin::Onion) => (limits.calls, limits.calls / 2),
+            (Self::Video, Origin::Ip(_)) => (limits.videos, limits.videos_per_ip),
+            (Self::Video, Origin::Onion) => (0, 0),
+        }
+    }
+}
 
 pub(crate) struct Room {
+    kind: Kind,
     /// Who opened it; it counts against their share.
     origin: Origin,
     state: Mutex<State>,
@@ -66,9 +95,12 @@ fn sit<'a>(
     shared: &'a Shared,
     conn: &Conn,
     origin: Origin,
-    name: CallRoom,
+    (name, kind): (CallRoom, Kind),
 ) -> Result<Seat<'a>, ErrorCode> {
-    let limits = &shared.config.limits;
+    let (all, each) = kind.rooms(&shared.config.limits, origin);
+    if all == 0 {
+        return Err(ErrorCode::RateLimited);
+    }
     let mut relay = shared.lock();
     // A connection of its own: one that reads queues would stop reading them.
     if relay.online.values().any(|c| c.id == conn.id) {
@@ -77,7 +109,7 @@ fn sit<'a>(
     let (room, side) = match relay.rooms.get(&name) {
         Some(room) => {
             let mut state = room.lock();
-            if state.both || state.ended {
+            if state.both || state.ended || room.kind != kind {
                 return Err(ErrorCode::UnknownQueue);
             }
             state.both = true;
@@ -86,11 +118,13 @@ fn sit<'a>(
             (Arc::clone(room), 1)
         }
         None => {
-            let theirs = relay.rooms.values().filter(|r| r.origin == origin).count();
-            if relay.rooms.len() >= limits.calls || theirs >= share(limits, origin) {
+            let alike = || relay.rooms.values().filter(|r| r.kind == kind);
+            let theirs = alike().filter(|r| r.origin == origin).count();
+            if alike().count() >= all || theirs >= each {
                 return Err(ErrorCode::RateLimited);
             }
             let room = Arc::new(Room {
+                kind,
                 origin,
                 state: Mutex::default(),
                 wake: [Notify::new(), Notify::new()],
@@ -107,32 +141,24 @@ fn sit<'a>(
     })
 }
 
-/// Rooms one origin may hold; everyone on Tor is one origin.
-fn share(limits: &Limits, origin: Origin) -> usize {
-    match origin {
-        Origin::Ip(_) => limits.calls_per_ip,
-        Origin::Onion => limits.calls / 2,
-    }
-}
-
-/// The rest of a connection after `JoinCall`.
+/// The rest of a connection after `JoinCall` or `JoinVideo`.
 pub(crate) async fn serve(
     shared: &Shared,
     ws: &mut WebSocket,
     conn: &Conn,
     mine: &mut ConnLimits,
     origin: Origin,
-    name: CallRoom,
+    (name, kind): (CallRoom, Kind),
 ) -> Result<(), ErrorCode> {
     let limits = &shared.config.limits;
-    let seat = sit(shared, conn, origin, name)?;
+    let seat = sit(shared, conn, origin, (name, kind))?;
     let (room, side) = (&seat.room, seat.side);
-    let mut packets = Bucket::full(PACKETS, Instant::now());
+    let mut packets = Bucket::full(kind.packets(), Instant::now());
     let mut ready = false;
     let mut until = tokio::time::Instant::now() + limits.call_alone;
     let mut heard = tokio::time::Instant::now();
     loop {
-        // Voice never pauses, so a silent connection is a dead one.
+        // Neither side ever pauses for long, so a silent connection is a dead one.
         let end = match ready {
             true => until.min(heard + limits.call_silence),
             false => until,
@@ -141,13 +167,15 @@ pub(crate) async fn serve(
             msg = ws.recv() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
                     charge(shared, mine, origin, bytes.len())?;
-                    let ClientFrame::CallPacket(packet) = ClientFrame::decode(&bytes)? else {
-                        return Err(ErrorCode::Malformed);
+                    let packet = match (ClientFrame::decode(&bytes)?, kind) {
+                        (ClientFrame::CallPacket(p), Kind::Voice)
+                        | (ClientFrame::VideoPacket(p), Kind::Video) => p,
+                        _ => return Err(ErrorCode::Malformed),
                     };
                     heard = tokio::time::Instant::now();
                     let mut state = room.lock();
                     // Too many, or nobody there yet: as good as lost.
-                    if !packets.take(PACKETS, Instant::now()) || !state.both {
+                    if !packets.take(kind.packets(), Instant::now()) || !state.both {
                         continue;
                     }
                     let waiting = &mut state.waiting[1 - side];
@@ -177,7 +205,11 @@ pub(crate) async fn serve(
                     send(shared, ws, &ServerFrame::CallReady).await?;
                 }
                 for packet in waiting {
-                    send(shared, ws, &ServerFrame::CallPacket(packet)).await?;
+                    let frame = match kind {
+                        Kind::Voice => ServerFrame::CallPacket(packet),
+                        Kind::Video => ServerFrame::VideoPacket(packet),
+                    };
+                    send(shared, ws, &frame).await?;
                 }
                 if ended {
                     return send(shared, ws, &ServerFrame::CallEnded).await;

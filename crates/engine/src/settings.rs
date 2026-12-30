@@ -54,6 +54,8 @@ pub struct Settings {
     pub carry: bool,
     /// ADR-098: take and make voice calls; off by default.
     pub calls: bool,
+    /// ADR-107: video in calls; off by default.
+    pub video: bool,
     /// ADR-099: record voice messages; off by default. Received ones play
     /// either way.
     pub voice_messages: bool,
@@ -91,6 +93,7 @@ impl Default for Settings {
             nearby: false,
             carry: false,
             calls: false,
+            video: false,
             voice_messages: false,
             no_voice: false,
             books: false,

@@ -1461,7 +1461,7 @@ impl Engine {
             near: near::Nearby::new(settings.nearby),
             radio: radio::Radio::new(settings.lora.is_some()),
             carry: carry::Carry::new(settings.carry),
-            calls: call::Calls::new(settings.calls),
+            calls: call::Calls::new(settings.calls, settings.video),
             choices: choice::Choices::new(settings.no_voice),
             events,
             events_tx,
@@ -2941,8 +2941,11 @@ impl Engine {
             | ServerFrame::GroupDeleted { .. } => {}
             // The link solves it (ADR-056).
             ServerFrame::Puzzle { .. } => {}
-            // Only on a call's own connection (ADR-098).
-            ServerFrame::CallReady | ServerFrame::CallPacket(_) | ServerFrame::CallEnded => {}
+            // Only on a call's own connections (ADR-098, ADR-107).
+            ServerFrame::CallReady
+            | ServerFrame::CallPacket(_)
+            | ServerFrame::CallEnded
+            | ServerFrame::VideoPacket(_) => {}
         }
     }
 
@@ -3117,7 +3120,7 @@ impl Engine {
         self.leaving = None;
         self.nearby_stop();
         self.radio_stop();
-        self.calls = call::Calls::new(false);
+        self.calls = call::Calls::new(false, false);
         self.choices = choice::Choices::default();
         self.shelf = None;
         self.books_moving = shelf::Moving::default();
@@ -3381,6 +3384,7 @@ impl Engine {
                     | Body::Carry { .. }
                     | Body::CarryFile { .. }
                     | Body::Calls { .. }
+                    | Body::Video { .. }
                     | Body::NoVoice { .. }
             ) {
                 return self.persist();
@@ -3722,7 +3726,9 @@ impl Engine {
             body @ (Body::Calls { .. }
             | Body::CallOffer { .. }
             | Body::CallAnswer { .. }
-            | Body::CallEnd { .. }) => {
+            | Body::CallEnd { .. }
+            | Body::Video { .. }
+            | Body::CallVideo { .. }) => {
                 if !got.request {
                     self.call_heard(i, via.unwrap_or(sender), body);
                 }

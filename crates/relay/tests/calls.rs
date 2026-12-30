@@ -1,4 +1,4 @@
-//! Voice rooms over a real WebSocket (ADR-098).
+//! Rooms of calls over a real WebSocket (ADR-098, ADR-107).
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
 
 use std::time::Duration;
@@ -214,4 +214,64 @@ async fn a_flood_is_thinned_out() {
     }
     assert!((1..=80).contains(&came.len()), "{}", came.len());
     assert!(came.is_sorted());
+}
+
+/// ADR-107: video has rooms, packets and limits of its own.
+#[tokio::test]
+async fn video_goes_through_rooms_of_its_own() {
+    let limits = Limits {
+        calls_per_ip: 1,
+        videos_per_ip: 1,
+        ..Limits::default()
+    };
+    let relay = start(limits).await;
+    let video = async |url: &str, room| {
+        let mut ws = Ws::new(url).await;
+        ws.send(ClientFrame::JoinVideo { room }).await;
+        ws
+    };
+    // A call does not take the place of its video.
+    let _voice = pair(&relay.direct).await;
+    let mut a = video(&relay.direct, [8; 32]).await;
+    let mut b = video(&relay.direct, [8; 32]).await;
+    assert_eq!(a.recv().await, Some(ServerFrame::CallReady));
+    assert_eq!(b.recv().await, Some(ServerFrame::CallReady));
+    let packet = vec![3; termchat_proto::MAX_VIDEO_PACKET];
+    a.send(ClientFrame::VideoPacket(packet.clone())).await;
+    assert_eq!(b.recv().await, Some(ServerFrame::VideoPacket(packet)));
+    let mut more = video(&relay.direct, [9; 32]).await;
+    more.refused(ErrorCode::RateLimited).await;
+    // None over Tor, not even into a room that is open.
+    for room in [[8; 32], [9; 32]] {
+        let mut tor = video(&relay.onion, room).await;
+        tor.refused(ErrorCode::RateLimited).await;
+    }
+    // Voice does not go where video does.
+    b.send(ClientFrame::CallPacket(vec![1])).await;
+    b.refused(ErrorCode::Malformed).await;
+    assert_eq!(a.recv().await, Some(ServerFrame::CallEnded));
+}
+
+#[tokio::test]
+async fn a_room_is_of_one_kind() {
+    let relay = start(Limits::default()).await;
+    let _a = Ws::join(&relay.direct, ROOM).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut b = Ws::new(&relay.direct).await;
+    b.send(ClientFrame::JoinVideo { room: ROOM }).await;
+    b.refused(ErrorCode::UnknownQueue).await;
+}
+
+/// `--video 0` leaves voice alone.
+#[tokio::test]
+async fn a_relay_without_video_carries_voice() {
+    let limits = Limits {
+        videos: 0,
+        ..Limits::default()
+    };
+    let relay = start(limits).await;
+    let mut a = Ws::new(&relay.direct).await;
+    a.send(ClientFrame::JoinVideo { room: ROOM }).await;
+    a.refused(ErrorCode::RateLimited).await;
+    pair(&relay.direct).await;
 }

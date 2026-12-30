@@ -18,7 +18,7 @@ use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig,
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
-pub use call::{CALL_VOICE, CallOpener, CallSealer};
+pub use call::{CALL_VOICE, CallOpener, CallSealer, MAX_PICTURE, Picture, VIDEO_HEAD, VideoStep};
 pub use document::{DocumentOpener, DocumentSealer, DocumentSession};
 pub use fingerprint::{fingerprint, safety_number, sha256, sha512};
 pub use store::{

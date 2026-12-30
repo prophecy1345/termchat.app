@@ -352,6 +352,42 @@ R -> C  CallEnded | Error { code }
 - Past 25 packets a second the relay drops what comes; for a reader that falls
   behind it keeps the newest 24.
 
+### Video in calls (ADR-107)
+
+The video has a second connection of each side to the same relay, never over Tor:
+
+```
+C -> R  JoinVideo { room: [u8; 32] }
+R -> C  CallReady
+C -> R  VideoPacket(Vec<u8>)             // at most 4 KiB
+R -> C  VideoPacket(Vec<u8>)             // the other side's
+R -> C  CallEnded | Error { code }
+```
+
+- The room number travels in `CallVideo` (section 7). All else is as for voice.
+  A relay before video answers `JoinVideo` with `Malformed`.
+- A packet is one Megolm message of the sender's session for this video. Before
+  encryption it has 3200 bytes (640×360), 1600 (352×288) or 9. With the camera on
+  one goes out 15 times a second; with it off, or while the line is stuck, one of 9
+  bytes 5 times a second. The receiver takes no other size, and only a higher
+  Megolm index than the last one.
+- It begins with 9 bytes, numbers little-endian: `seen: u32`, one more than the
+  Megolm index of the last packet that came from the other side, 0 for none;
+  `flags: u8`, 1 = the camera is on, 2 = a whole picture is needed; `first: u16`,
+  where in the data the first picture that begins in this packet begins, 65535 for
+  none; `used: u16`, the length of the data. Then the data and zeros.
+- The data of all packets is one stream of pictures: `kind: u8` (0 = needs the
+  pictures before it, 1 = whole, 640×360, 2 = whole, 352×288), `len: u32`, at most
+  256 KiB, and one H.264 slice without its start code. Its first byte is 0x65 for a
+  whole picture, else 0x61. The headers of the two streams are fixed and never sent
+  (`crates/video/src/lib.rs`).
+- A missing index breaks the stream: the receiver waits for a whole picture and asks
+  for one. The sender answers a request only if `seen` is past the packet that ended
+  the last whole one. A new stream follows a packet that says the camera is off.
+- A packet not seen for 1.5 seconds: the sender pauses and goes to the smaller size,
+  and if that stays stuck for about ten seconds, turns the camera off.
+- Past 16 packets a second the relay drops what comes.
+
 ## 6. Envelope
 
 ```
@@ -428,6 +464,14 @@ Megolm session of the caller's voice and an offer over 60 seconds old, or ahead,
 ring; `CallAnswer { room, key }`; and `CallEnd { room, why }`, where `why` is
 `Over`, `Declined`, `Busy` or `Elsewhere`. The last three never go by LoRa or in a
 carried file.
+
+For video in them (ADR-107, `Understands` level 35), one to one: `Video { on: bool }`
+from the primary device, whether the sender takes video, `false` while Tor is on; and
+`CallVideo { room, video, key }` during the call of `room`: the video goes to room
+`video` of the same relay, `key` is the Megolm session of the sender's. The other
+device answers by itself with the same `video` and its own key. If both offered at
+once, the smaller `video` stays; an offer after that starts the video anew. It never
+goes by LoRa or in a carried file.
 
 `NoVoice { on: bool }` (ADR-100, `Understands` level 30), one to one, from the
 primary device: whether the sender does not want voice messages.
@@ -759,6 +803,7 @@ fingerprint as one specific person: ~2^99 tries.
 | Connections per IP | 50 (CGNAT: many people behind one IP) |
 | Connections over onion, all together | 2000; past it a new one takes the place of the oldest that is subscribed to no queue, or is refused if there is none (ADR-096) |
 | Voice calls (ADR-098) | 200 rooms (`--calls`), 4 per IP, half of all for everyone over onion; a packet is at most 1 KiB, 25 a second from each side |
+| Video in calls (ADR-107) | 20 rooms (`--video`), 2 per IP, none over onion; a packet is at most 4 KiB, 16 a second from each side |
 | Any frame, per connection | token bucket: 2000 in a burst (a whole queue acknowledged after a reconnect), then 20 per second; past it the connection is closed |
 | Bytes of any frame, per connection | token bucket: 4 MiB in a burst, then 1 MiB per second; past it the connection is closed (ADR-060) |
 | Bytes from one IP, all its connections | token bucket: 16 MiB in a burst, then 4 MiB per second, not refilled by a reconnect; past it the connection is closed and new ones refused. Not over onion (ADR-060) |

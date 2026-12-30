@@ -166,6 +166,10 @@ The relay carries at most 200 voice calls at once, about 0.1 Mbit/s each way for
 each. `--calls 50` changes that, `--calls 0` turns calls off (ADR-098). They use the
 same port, so a proxy in front needs no change.
 
+Video in calls has rooms of its own, at most 20, each up to 0.8 Mbit/s in and as much
+out with both cameras on. `--video 5` changes that, `--video 0` turns it off and
+leaves the voice (ADR-107).
+
 ## Metrics (Prometheus)
 
 Off by default. To turn on, add a loopback address (ADR-052):

@@ -22,11 +22,11 @@ pub const PACKET_TIME: Duration = Duration::from_millis(60);
 /// What goes out while the microphone has nothing. No Opus frame is all zeros.
 const NOTHING: [u8; CALL_VOICE] = [0; CALL_VOICE];
 /// Both have to be in the room by then; the relay waits as long.
-const JOIN: Duration = Duration::from_secs(60);
+pub(crate) const JOIN: Duration = Duration::from_secs(60);
 /// Between two tries to reach the relay.
 const AGAIN: Duration = Duration::from_secs(1);
 /// Voice never pauses: a line silent this long is dead.
-const SILENCE: Duration = Duration::from_secs(20);
+pub(crate) const SILENCE: Duration = Duration::from_secs(20);
 /// Packets of ours that wait at most; more would only add delay.
 const MIC_WAITS: usize = 3;
 
@@ -56,14 +56,23 @@ pub(crate) fn sound() -> (CallAudio, Sound) {
 /// Runs the call until either side leaves. `ready` is called once, when both
 /// are in the room.
 pub(crate) async fn run(
-    mut to: Dialer,
+    to: Dialer,
     room: CallRoom,
     keys: (CallSealer, CallOpener),
     sound: Sound,
     ready: impl FnOnce(),
 ) {
     let by = Instant::now() + JOIN;
-    // One failed try is no reason to end a call: the chats try again too.
+    match reach(to, by).await {
+        Some(Ws::Direct(ws)) => talk(*ws, room, keys, sound, ready, by).await,
+        #[cfg(feature = "tor")]
+        Some(Ws::Tor(ws)) => talk(*ws, room, keys, sound, ready, by).await,
+        None => None,
+    };
+}
+
+/// One failed try is no reason to end a call: the chats try again too.
+pub(crate) async fn reach(mut to: Dialer, by: Instant) -> Option<Ws> {
     let connect = async {
         loop {
             if let Some((ws, _)) = to.connect().await {
@@ -72,14 +81,7 @@ pub(crate) async fn run(
             sleep(AGAIN).await;
         }
     };
-    let Ok(ws) = timeout_at(by, connect).await else {
-        return;
-    };
-    match ws {
-        Ws::Direct(ws) => talk(*ws, room, keys, sound, ready, by).await,
-        #[cfg(feature = "tor")]
-        Ws::Tor(ws) => talk(*ws, room, keys, sound, ready, by).await,
-    };
+    timeout_at(by, connect).await.ok()
 }
 
 async fn talk<S: AsyncRead + AsyncWrite + Unpin>(
@@ -135,7 +137,7 @@ async fn talk<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// The next frame, `Some(None)` for a ping; `None` once the line is dead.
-async fn next<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn next<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     by: Instant,
 ) -> Option<Option<ServerFrame>> {

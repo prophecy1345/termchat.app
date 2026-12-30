@@ -1,7 +1,9 @@
-//! ADR-098: who calls whom, over the chat. The voice itself is `voice.rs`.
+//! ADR-098: who calls whom, over the chat, and ADR-107: whose camera is on.
+//! The voice itself is `voice.rs`, the video `video.rs`.
 
 use super::choice::About;
 use super::*;
+use crate::video::{self, CallCamera, CallScreen, VideoNow};
 use crate::voice::{self, CallAudio};
 use termchat_core::proto::{CallEnd, CallRoom};
 use termchat_core::{CallOpener, CallSealer};
@@ -11,10 +13,13 @@ const RING: Duration = Duration::from_secs(45);
 /// An offer further than this from now, in seconds, does not ring: it came
 /// late, or says a time to come so as to ring whenever it is read.
 const LATE: u64 = 60;
+/// They answer a camera by themselves; later than this they never will.
+const VIDEO_ANSWER: Duration = Duration::from_secs(20);
 
 /// Calls in this run. No `Debug`: a call holds keys.
 pub(super) struct Calls {
     pub(super) on: bool,
+    video: bool,
     now: Option<Call>,
     last_id: u64,
 }
@@ -44,6 +49,20 @@ struct Call {
     theirs: Option<CallOpener>,
     audio: Option<CallAudio>,
     line: Option<Line>,
+    /// The relay of its rooms.
+    relay: Option<String>,
+    video: Option<Video>,
+}
+
+/// The second connection of a call, from the first camera on.
+struct Video {
+    room: CallRoom,
+    /// Ours, until their key is here too.
+    ours: Option<CallSealer>,
+    since: Instant,
+    flow: video::Shared,
+    ends: Option<(CallCamera, CallScreen)>,
+    line: Option<Line>,
 }
 
 struct Line {
@@ -58,9 +77,10 @@ impl Drop for Line {
 }
 
 impl Calls {
-    pub(super) fn new(on: bool) -> Self {
+    pub(super) fn new(on: bool, video: bool) -> Self {
         Self {
             on,
+            video,
             now: None,
             last_id: 0,
         }
@@ -80,6 +100,15 @@ fn lasted(time: Duration) -> String {
         s @ 60..3600 => format!("{} min", s / 60),
         s => format!("{} h {} min", s / 3600, s / 60 % 60),
     }
+}
+
+/// Makes the interface look again.
+fn call_news(wake: &Sender<RelayEvent>) {
+    let nowhere = Link {
+        who: [0; 32],
+        relay: String::new(),
+    };
+    let _ = wake.try_send((nowhere, Event::Nearby));
 }
 
 impl Engine {
@@ -174,6 +203,8 @@ impl Engine {
             theirs: None,
             audio: None,
             line: None,
+            relay: None,
+            video: None,
         });
         Ok(())
     }
@@ -323,6 +354,15 @@ impl Engine {
                 }
                 self.data.contacts[i].calls.theirs = on;
             }
+            Body::Video { on } => {
+                if on && !self.data.contacts[i].video.theirs {
+                    self.choice_unsure(i, About::Video);
+                }
+                self.data.contacts[i].video.theirs = on;
+            }
+            Body::CallVideo { room, video, key } => {
+                self.video_heard(&who, device, room, video, &key.0);
+            }
             Body::CallOffer { room, at, key } if self.calls.on => {
                 self.offered(i, device, room, at, &key.0);
             }
@@ -423,6 +463,8 @@ impl Engine {
             theirs: Some(theirs),
             audio: None,
             line: None,
+            relay: None,
+            video: None,
         });
         // Whoever pressed Call wants to talk.
         if crossed && let Err(e) = self.answer_call(id) {
@@ -439,14 +481,19 @@ impl Engine {
         }
     }
 
+    fn call_dialer(
+        &self,
+        relay: &str,
+        onion: Option<&str>,
+    ) -> Result<crate::relay::Dialer, String> {
+        let (url, dial) = route(relay, onion, &self.data, &self.path)?;
+        crate::relay::Dialer::new(url, dial).map_err(|_| "bad relay URL".into())
+    }
+
     /// Both keys are known: into the room.
     fn join_room(&mut self, room: CallRoom, relay: &str, onion: Option<&str>) {
         let onion = self.call_onion(relay, onion);
-        let way = route(relay, onion.as_deref(), &self.data, &self.path);
-        let to = way.and_then(|(url, dial)| {
-            crate::relay::Dialer::new(url, dial).map_err(|_| "bad relay URL".into())
-        });
-        let to = match to {
+        let to = match self.call_dialer(relay, onion.as_deref()) {
             Ok(to) => to,
             Err(e) => {
                 self.note(e);
@@ -464,19 +511,16 @@ impl Engine {
         let (tx, news) = mpsc::channel(1);
         // The end is the channel closing, whatever the reason.
         let task = tokio::spawn(async move {
-            let nowhere = || Link {
-                who: [0; 32],
-                relay: String::new(),
-            };
             let ready = || {
                 let _ = tx.try_send(());
-                let _ = wake.try_send((nowhere(), Event::Nearby));
+                call_news(&wake);
             };
             voice::run(to, room, (ours, theirs), sound, ready).await;
             drop(tx);
-            let _ = wake.try_send((nowhere(), Event::Nearby));
+            call_news(&wake);
         });
         call.stage = CallStage::Connecting;
+        call.relay = Some(relay.into());
         call.audio = Some(audio);
         call.line = Some(Line {
             news,
@@ -484,8 +528,206 @@ impl Engine {
         });
     }
 
-    /// What the line says.
+    /// Turns video in calls on or off; the contacts are told.
+    pub fn set_video(&mut self, on: bool) {
+        self.calls.video = on;
+        if !on && let Some(call) = &mut self.calls.now {
+            call.video = None;
+        }
+    }
+
+    /// What a person reads before turning it on.
+    pub fn video_notice() -> &'static str {
+        "In a call with a contact who has video on too, each of you can turn the camera on. It is off until you press Camera, and you see theirs only after you press Show. Your contacts are told that you take video.\n\nThe video is end-to-end encrypted and goes through the same relay as the voice. That relay also learns that there is video and when each camera is on. It does not see the picture, or whether anything moves in it.\n\nEach camera takes up to 180 MB an hour. There is no video over Tor."
+    }
+
+    /// ADR-107: not over Tor.
+    pub(super) fn takes_video(&self) -> bool {
+        self.calls.on && self.calls.video && !self.data.tor
+    }
+
+    /// Both have video on.
+    pub fn video_with(&self, key: &Ed25519Key) -> bool {
+        self.takes_video()
+            && self.calls_with(key)
+            && (self.index(key)).is_some_and(|i| self.data.contacts[i].video.theirs)
+    }
+
+    /// The camera of call `id`, on or off.
+    pub fn set_camera(&mut self, id: u64, on: bool) -> Result<(), String> {
+        let call = self.calls.now.as_ref().filter(|c| c.id == id);
+        let call = call.ok_or("that call is over")?;
+        if let Some(v) = &call.video {
+            v.flow.set_camera(on);
+            return Ok(());
+        }
+        if !on {
+            return Ok(());
+        }
+        let who = call.who;
+        if !self.video_with(&who) {
+            return Err("this contact does not take video".into());
+        }
+        let &[(device, _)] = call.rooms.as_slice() else {
+            return Err("the call is not connected yet".into());
+        };
+        if call.stage != CallStage::Talking {
+            return Err("the call is not connected yet".into());
+        }
+        let v = self.offer_video(&who, &device, new_room()?)?;
+        v.flow.set_camera(true);
+        if let Some(call) = &mut self.calls.now {
+            call.video = Some(v);
+        }
+        Ok(())
+    }
+
+    /// Shows their camera in call `id`, or stops decoding it.
+    pub fn show_video(&mut self, id: u64, on: bool) {
+        let call = self.calls.now.as_ref().filter(|c| c.id == id);
+        if let Some(v) = call.and_then(|c| c.video.as_ref()) {
+            v.flow.show(on);
+        }
+    }
+
+    /// The video of the call of now, once either side turned a camera on.
+    pub fn video(&self) -> Option<VideoNow> {
+        Some(self.calls.now.as_ref()?.video.as_ref()?.flow.now())
+    }
+
+    /// Its two ends, given once for each connection.
+    pub fn call_video(&mut self) -> Option<(CallCamera, CallScreen)> {
+        self.calls.now.as_mut()?.video.as_mut()?.ends.take()
+    }
+
+    /// Tells them our key for `room`.
+    fn offer_video(
+        &mut self,
+        who: &Ed25519Key,
+        device: &Ed25519Key,
+        video: CallRoom,
+    ) -> Result<Video, String> {
+        let rooms = self.calls.now.as_ref().map(|c| c.rooms.as_slice());
+        let Some(&[(_, room)]) = rooms else {
+            return Err("that call is over".into());
+        };
+        let ours = CallSealer::new();
+        let key = proto::SecretBytes(ours.key().to_vec());
+        self.call_say(who, device, Body::CallVideo { room, video, key })?;
+        Ok(Video {
+            room: video,
+            ours: Some(ours),
+            since: Instant::now(),
+            flow: video::Shared::new(),
+            ends: None,
+            line: None,
+        })
+    }
+
+    /// Their camera, or their answer to ours.
+    fn video_heard(
+        &mut self,
+        who: &Ed25519Key,
+        device: Ed25519Key,
+        room: CallRoom,
+        video: CallRoom,
+        key: &[u8],
+    ) {
+        let Ok(theirs) = CallOpener::new(key) else {
+            return;
+        };
+        if !self.video_with(who) {
+            return;
+        }
+        let Some(call) = (self.calls.now.as_ref()).filter(|c| {
+            matches!(c.stage, CallStage::Connecting | CallStage::Talking)
+                && c.rooms.contains(&(device, room))
+        }) else {
+            return;
+        };
+        let mut camera = false;
+        if let Some(v) = &call.video {
+            let waits = v.ours.is_some();
+            if v.room == video {
+                // Twice: the first one counts.
+                if waits {
+                    self.join_video(theirs);
+                }
+                return;
+            }
+            // Both pressed at once: the smaller room stays.
+            if waits && v.room < video {
+                return;
+            }
+            // Else theirs is over, and ours will be.
+            camera = v.flow.now().ours;
+        }
+        match self.offer_video(who, &device, video) {
+            Ok(v) => {
+                v.flow.set_camera(camera);
+                if let Some(call) = &mut self.calls.now {
+                    call.video = Some(v);
+                }
+                self.join_video(theirs);
+            }
+            Err(e) => self.note(e),
+        }
+    }
+
+    /// Both keys for the video are known: into its room.
+    fn join_video(&mut self, theirs: CallOpener) {
+        let relay = self.calls.now.as_ref().and_then(|c| c.relay.clone());
+        let Some(to) = relay.and_then(|url| self.call_dialer(&url, None).ok()) else {
+            return;
+        };
+        let wake = self.events_tx.clone();
+        let Some(v) = (self.calls.now.as_mut()).and_then(|c| c.video.as_mut()) else {
+            return;
+        };
+        let Some(ours) = v.ours.take() else {
+            return;
+        };
+        let (camera, screen, pictures) = video::ends(&v.flow);
+        let (tx, news) = mpsc::channel(1);
+        let (room, flow) = (v.room, v.flow.clone());
+        let task = tokio::spawn(async move {
+            let changed = || call_news(&wake);
+            video::run(to, room, (ours, theirs), flow, pictures, changed).await;
+            drop(tx);
+            call_news(&wake);
+        });
+        v.ends = Some((camera, screen));
+        v.line = Some(Line {
+            news,
+            task: task.abort_handle(),
+        });
+        call_news(&self.events_tx);
+    }
+
+    /// Video that ended by itself, or may not go on.
+    fn video_events(&mut self) {
+        let Some(call) = &self.calls.now else {
+            return;
+        };
+        let Some(v) = &call.video else {
+            return;
+        };
+        let over = match &v.line {
+            Some(line) => line.news.is_closed(),
+            None => v.since.elapsed() > VIDEO_ANSWER,
+        };
+        if !over && self.video_with(&call.who) {
+            return;
+        }
+        if let Some(call) = &mut self.calls.now {
+            call.video = None;
+        }
+        self.note("the video ended, the voice goes on");
+    }
+
+    /// What the lines say.
     pub(super) fn call_events(&mut self) {
+        self.video_events();
         let Some(call) = &mut self.calls.now else {
             return;
         };
