@@ -13,7 +13,7 @@ These pages say how to use it, step by step. Each section stands on its own; the
 
 - New here: [Install](install.md), then [First run](first-run.md), then [Contacts](contacts.md).
 - Moving to a new device, or worried about losing it: [Backups, locking, wiping](safety.md).
-- Talking by voice, off by default: [Voice calls](calls.md) and [voice messages](messages.md#voice-messages).
+- Talking by voice and with a camera, off by default: [Voice and video calls](calls.md) and [voice messages](messages.md#voice-messages).
 - Reading FB2 and EPUB, off by default: [Books](books.md).
 - A message that goes out if you stop opening the app, off by default: [If I go silent](silence.md).
 - A trip where your phone may be searched: [Travelling](travel.md).

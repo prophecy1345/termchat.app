@@ -406,6 +406,25 @@ that shows when someone was active, for as long as Prometheus keeps it.
   further. It runs beside the engine, not in a process of its own. Accepted contacts learn that you take calls. The
   operating system knows that termchat.app uses the microphone. The other side can always record. The
   plain settings file says whether calls are on.
+- **Video in calls (ADR-107).** Off by default, on top of calls. Everything
+  said of voice calls holds for it, with these differences. The relay also
+  learns that there is video, when each camera goes on and off, and which of
+  two picture sizes it uses, and whoever watches the network sees the same. It
+  does not learn whether anything moves: a camera sends one packet of one size
+  15 times a second, whatever it sees. On a bad network a side pauses, and that
+  shows. There is no video over Tor. The pictures of a contact are decoded only
+  after **Show**, only from packets that passed Megolm, by a young H.264 decoder
+  in Rust without `unsafe`, which nobody outside its project has audited to our
+  knowledge. We carry a copy of it, tell it the size of the picture ourselves
+  and fuzz it. On Android it runs in an isolated process without network and
+  storage; on the desktop beside the engine, so a hole in it would reach the
+  account there. The camera opens only on a press and goes off when the call
+  leaves the screen (Android) or the window is minimised or in the tray
+  (desktop); while another window covers it, it stays on. The app writes no
+  picture to disk, but pictures stay in memory, in the system's buffers and in
+  the graphics card until they are overwritten. The other side can always record
+  the screen, and a face and a room identify a person more surely than a
+  voice. The plain settings file says whether video is on.
 - **Voice messages (ADR-099).** Recording is off by default. A voice
   message is a document (ADR-017), so the relay sees its size to about 16 KB. If
   it guesses that this is voice, it knows the length to about 5 seconds; the

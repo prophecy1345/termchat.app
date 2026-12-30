@@ -68,9 +68,9 @@ Android 17 asks for access to nearby devices when you turn it on. termchat.app n
 
 No Wi-Fi in reach at all? [Messages carried by hand](settings.md#messages-carried-by-hand), in a file on a USB stick.
 
-## Voice calls
+## Voice and video calls
 
-Off by default: [Voice calls](calls.md). The phone rings only while termchat.app is unlocked and connected.
+Off by default: [Voice and video calls](calls.md). The phone rings only while termchat.app is unlocked and connected.
 
 Recording [voice messages](messages.md#voice-messages) has a switch of its own next to it. Leaving the app or an incoming call stops a recording and keeps it.
 

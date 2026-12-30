@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is measured on a phone, below; stage 4 (desktop) works on macOS, with Windows and Linux only compiled so far. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is measured on a phone, below; stage 4 (desktop) works on macOS, with Windows and Linux only compiled so far; stage 5: [three audits](../security/review-2026-12-30.md), the guide, the threat model and the site are done. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -14,7 +14,7 @@ Voice calls work between two contacts. People expect a camera button next to the
 - Seeing the other side's video is a press too: "Name turned the camera on", **Show**. Nothing is decoded before it.
 - Video has its own switch in the settings, off by default and separate from calls (rule 18). Off, it leaves no button. The button shows only when both have video on.
 - Nothing is recorded.
-- Desktop and Android. The terminal shows no video.
+- Desktop and Android. The terminal shows no video. As a main device it has the switch, since that device tells the contacts.
 
 ### 2. Video has its own connection
 
@@ -221,3 +221,13 @@ Status: **accepted** 2026-12-30.
 - macOS asks for the camera at the first press on **Camera**; the app's `Info.plist` gets the reason.
 
 Checked 2026-12-30 on a Mac in a real call through a local relay, with a virtual camera (Camo): about 15 pictures a second both ways, the voice as without video, the camera off when the window is minimised. **Not checked:** a camera of glass on a Mac, and any camera on Windows or Linux, where the code is only compiled. Both need a live check before a release promises them.
+
+## Amendment 5: each camera has a number
+
+Status: **accepted** 2026-12-30.
+
+Section 1 makes seeing a camera a press for each time it is turned on. An audit found a way around it: if the relay drops the small packets that say "the camera is off", the watcher never hears that it was off, and the next camera shows without **Show**.
+
+- The five free bits of `flags`, inside the encryption, count how often this side turned its camera on during this video, modulo 32. A new number means a new press on **Show**, also when no packet between the two came.
+- A step down in quality keeps the number, so it asks for nothing.
+- The packets keep their sizes, and the relay learns nothing new. No released version sends video yet, so nothing old breaks.

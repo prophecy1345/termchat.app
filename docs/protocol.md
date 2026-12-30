@@ -374,7 +374,9 @@ R -> C  CallEnded | Error { code }
 - It begins with 9 bytes, numbers little-endian: `seen: u32`, one more than the
   Megolm index of the last packet that came from the other side, 0 for none;
   `flags: u8`, 1 = the camera is on, 2 = a whole picture is needed,
-  4 = a new stream begins after this packet; `first: u16`,
+  4 = a new stream begins after this packet, and in the five bits above how often
+  this side turned its camera on in this room, modulo 32: with a new number the
+  receiver shows nothing before a new press on Show; `first: u16`,
   where in the data the first picture that begins in this packet begins, 65535 for
   none; `used: u16`, the length of the data. Then the data and zeros.
 - The data of all packets is one stream of pictures: `kind: u8` (0 = needs the
@@ -472,7 +474,9 @@ from the primary device, whether the sender takes video, `false` while Tor is on
 `CallVideo { room, video, key }` during the call of `room`: the video goes to room
 `video` of the same relay, `key` is the Megolm session of the sender's. The other
 device answers by itself with the same `video` and its own key. If both offered at
-once, the smaller `video` stays; an offer after that starts the video anew. It never
+once, the smaller `video` stays; an offer after that starts the video anew. A `video` this side has offered before
+is a late answer and is ignored, and so are more than 5 new rooms at once or one in
+10 seconds. It never
 goes by LoRa or in a carried file.
 
 `NoVoice { on: bool }` (ADR-100, `Understands` level 30), one to one, from the
