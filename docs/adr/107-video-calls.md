@@ -222,6 +222,17 @@ Status: **accepted** 2026-12-30.
 
 Checked 2026-12-30 on a Mac in a real call through a local relay, with a virtual camera (Camo): about 15 pictures a second both ways, the voice as without video, the camera off when the window is minimised. **Not checked:** a camera of glass on a Mac, and any camera on Windows or Linux, where the code is only compiled. Both need a live check before a release promises them.
 
+Measured 2026-12-30 through our relay on its server (x86-64, 4 cores): two engines on one Mac with a home connection, a drawn clip of 640 × 360 both ways, 45 seconds.
+
+| | Voice alone (10 s) | With video both ways |
+|---|---|---|
+| Voice late, half / 95% / worst | 163–179 / 166–183 / 207 ms | 164–180 / 170–186 / 279 ms |
+| Voice packets lost | 0 | 0 |
+| Pictures shown | | 14.5 a second, 1307 of 1313 |
+| Pictures late, half / 95% / worst | | 75–109 / 141–176 / 377 ms |
+
+"Late" is from the moment before packing to the unpacked sound or picture, with one clock; voice also waits for its next 60 ms turn. The relay used about 1% of one core and 1 Mbit/s each way in all, so 20 calls with video would take about 20 Mbit/s each way. Not measured: a mobile network, two sides in different networks, 20 calls at once.
+
 ## Amendment 5: each camera has a number
 
 Status: **accepted** 2026-12-30.
