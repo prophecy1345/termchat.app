@@ -1,0 +1,121 @@
+# ADR-107: video in a call between two people
+
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). No code yet, stage 1 is next. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+
+## Context
+
+Voice calls work between two contacts. People expect a camera button next to them. Three things made video uncertain: a decoder that reads a contact's bytes without C or `unsafe`, a connection over TCP, and the load on the relay. A prototype measured the first two.
+
+## Decision
+
+### 1. A camera inside a voice call
+
+- A call starts as voice. During it each side has a **Camera** button. The camera opens only after a press, and a mark shows for as long as it is on.
+- Seeing the other side's video is a press too: "Name turned the camera on", **Show**. Nothing is decoded before it.
+- Video has its own switch in the settings, off by default and separate from calls (rule 18). Off, it leaves no button. The button shows only when both have video on.
+- Nothing is recorded.
+- Desktop and Android. The terminal shows no video.
+
+### 2. Video has its own connection
+
+- Voice stays exactly as in ADR-098. The first press on **Camera** sends a new random room number and a key in the encrypted chat, and both apps open a **second connection** to the same relay for video only.
+- On one shared connection, lost packets of video hold up the voice. With 3% loss the share of late voice grew from 10–15% to 23–31%; on two connections it stayed at 10–11%.
+- When the network cannot carry the video, it goes down one step, then off, and the voice goes on. The app says so.
+- An app set to Tor has no video in the first version. The delay and the load on Tor's volunteers are both too high.
+
+### 3. Encryption: Megolm again
+
+- A new outbound Megolm session for the video of each side, with its key sent over Olm, as for voice. One picture is one message. No new cryptographic dependency (rule 1).
+
+### 4. Every packet is the same size
+
+- The size of an encrypted video frame gives away movement: someone enters, sits still, leaves. So while a camera is on, its side sends **one packet of one size 15 times a second**, whatever it shows. A large picture is spread over several packets, a small one is padded.
+- Two steps: 640×360 at 400 kbit/s and 352×288 at 200 kbit/s. The relay sees which step is in use.
+- The price: about 180 MB an hour for each camera at the higher step, 90 MB at the lower. The app names it beside the switch.
+
+### 5. Codec: H.264 Constrained Baseline, Rust only
+
+- `rusty_h264` 1.0.0, BSD-2. Its encoder and decoder forbid `unsafe`. Its hand-written SIMD sits in a separate crate with `unsafe`, which we leave out (`--no-default-features`) for the decoder.
+- We accept only the two picture sizes above and only Baseline. The header is checked before the decoder allocates anything.
+- Decoding happens only for packets that Megolm has verified. On Android it runs in the isolated process that already decodes pictures. On the desktop it has its own thread, as voice does: a crash ends the video, not the app.
+- A fuzz target runs before every release.
+- The crate is young, and nobody outside its project has audited it to our knowledge.
+
+### 6. The relay
+
+- A new kind of room for video, apart from voice rooms, with its own limits: 20 rooms, 2 per address, 16 packets of at most 4 KiB a second for each side. `--video 0` turns it off. A relay without video keeps voice calls as they are.
+- When a reader falls behind, the relay cannot drop one picture: the next ones are built on it. It drops all that wait and tells the sender, who starts with a complete picture.
+- Twenty full rooms are about 16 Mbit/s in and as much out.
+
+## What the relay learns
+
+What it learns from a voice call, and also: that there is video, when each side turned its camera on and off, and which of the two steps it uses. Not the picture, nor whether anything moves in it.
+
+## Other limits
+
+- Over TCP video is good up to about 1% loss. At 3% about a fifth of the pictures come late, and at 8% video is of no use.
+- The other side can always record the screen.
+- The first picture appears after about 0.3–0.7 seconds.
+
+## Patents on H.264
+
+This is not legal advice. The codec is covered by a patent pool. A [public list on Wikimedia](https://meta.wikimedia.org/wiki/Have_the_patents_for_H.264_MPEG-4_AVC_expired_yet%3F) puts the last known patents in most countries at 2024–2025, in the United States at 2027–2028 and in Brazil at 2030. That list is about the High profile. Baseline is the oldest and smallest part, but no source we found confirms that it is free everywhere today. The pool's current terms for a small free program were not established either.
+
+AV1 has a royalty-free licence from its makers, but the prototype ruled out its encoder for now.
+
+## Measured in the prototype
+
+Apple M4, one thread, no hand-written SIMD, 15 frames a second. Two public test clips of 10 seconds: a calm speaker (*akiyo*) and a moving one with a shaking camera (*foreman*). The 640×360 clips are scaled up from 352×288, so real cameras will be harder.
+
+| 640×360, aim 300 kbit/s | Encode, half / 95% | Decode, half | Real bitrate | Frames held back |
+|---|---|---|---|---|
+| H.264 Main, calm | 4.2 / 4.8 ms | 0.4 ms | 301 | 0 |
+| H.264 Main, moving | 7.4 / 21 ms | 0.8 ms | 302 | 0 |
+| AV1 (`rav1e`, fastest, without its assembly), calm | 37 / 44 ms | 1.2 ms | 298 | 4 (267 ms) |
+| AV1, moving | 78 / 102 ms | 1.9 ms | **586** | 4 |
+
+H.264 Constrained Baseline, the choice, at 400 kbit/s: 2.3–2.8 ms to encode, 0.4–0.7 ms to decode. On the efficiency cores of the same processor, moving clip: 18 / 24 ms to encode and 4 ms to decode, with 67 ms available for a frame. At the real pace of a call, 15 frames a second with rests between them, the same Mac takes 14 / 20 ms and 3 ms: the processor does not speed up for so little work.
+
+Damaged streams: 1,054,890 broken H.264 units, no panic, 21 ms at most for one. A header that claims 16,384×16,384 is refused at once; one that claims 4096×4096 takes 15 MB of memory.
+
+One packet of one size: a picture waits 67 ms, 133 ms in 95% of cases and 333 ms at most. The first one takes 333–733 ms.
+
+Network, simulated with `tc netem` in both directions between each side and a small test relay, 45 seconds each, not our relay. "Late" is the share of packets more than 150 ms behind the median. Two values are the two directions.
+
+| Network | Voice alone, late | Voice beside video on one connection | Voice, video on its own | Video 300 kbit/s, late | Video 500 kbit/s, late |
+|---|---|---|---|---|---|
+| 25 ms | 0% | 0% | 0% | 0% | 0% |
+| 50 ± 10 ms, 1% lost | 2 / 2% | 2 / 0% | 1 / 2% | 6 / 2% | 9 / 14% |
+| 75 ± 20 ms, 3% lost | 10 / 15% | 31 / 23% | 10 / 11% | 19 / 18% | 38 / 42% |
+| 100 ± 30 ms, 8% lost | 28 / 27% | 29 / 23%, and 38 / 49% never came | 27 / 27% | 23 / 27%, and 47 / 36% never came | 18 / 20%, and 61 / 55% never came |
+| 40 ms, 600 kbit/s wide | 0% | 0% | 0% | 0% | 0% |
+
+The same over UDP: nothing late, but at 3% loss 17–18% of the pictures are incomplete. QUIC would need repair of its own to be better.
+
+**Not measured:** a real phone (the encoder ran only on an emulator on the same Mac: 10 / 19 ms), its battery and heat, a real camera, a real mobile network, x86 processors, our relay, voice and video in one app.
+
+## Rejected
+
+- **AV1:** 9 to 10 times slower to encode here, holds frames back and overshoots the bitrate on movement. Its decoder `rav1d-safe` did well (279,635 damaged units, no panic), so AV1 can return once there is a faster encoder.
+- **The phone's own decoder:** C and C++ code that would read a contact's bytes. The phone's own **encoder** sees only our camera and may help if phones turn out too slow.
+- **QUIC now:** a new open port for every self-hosted relay and a second transport, for a gain only on bad networks.
+- **WebRTC (`str0m`):** ADR-098 left it open for its bandwidth control. Two fixed steps do that job here.
+- **A variable bitrate:** cheaper, but shows movement to the relay.
+
+## Stages
+
+Each starts after the owner's yes to the one before.
+
+1. **A real phone first:** encoder speed, heat and battery for 10 minutes. If it is too slow, the phone's own encoder comes back for a decision.
+2. **Relay, protocol, engine**, with a recorded clip for a camera. Fuzz targets. The VPS measured.
+3. **Android**, whose camera needs no new dependency. A new permission, asked at the first press on **Camera**.
+4. **Desktop.** Camera access needs a new dependency on each system; it is chosen and shown to the owner then.
+5. **Guide, threat model, site, audit.**
+
+## Questions for the owner
+
+1. H.264 Constrained Baseline in Rust, with the patent question as described? *I propose: yes.*
+2. A second TCP connection and no QUIC, knowing that video turns itself off on a bad network? *I propose: yes.*
+3. Packets of one size, at the price of 180 MB an hour for each camera? *I propose: yes.*
+4. No video over Tor in the first version? *I propose: yes.*
+5. Rule 9 gets: "The video of a call is decoded only after a press, only from packets accepted by Megolm, only by a Rust codec, and is never recorded. The camera opens only on a press." *I propose: yes.*
