@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "termchat"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-core"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-engine"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-proto"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "base64 0.22.1",
  "postcard",
@@ -2700,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-video"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "rusty_h264-common",
  "rusty_h264-encoder",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-voice"
-version = "0.104.1"
+version = "0.104.2"
 dependencies = [
  "opus-decoder",
  "opus-rs",

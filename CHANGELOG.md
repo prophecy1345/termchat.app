@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.104.2
 
 - **Groups on several of your devices** (ADR-028, amendment of 2026-12-30): your
   reactions, deleted messages and sent documents show on your other devices too.
@@ -19,7 +19,8 @@ the desktop app.
   change.
 - **Brightness in a book on Android:** on some phones (Xiaomi) the first touch
   made the screen almost fully bright. It starts from the brightness you have.
-- **Android 8.1:** phones nearby on the same Wi-Fi connect.
+- **Android 8.1:** connecting to a phone nearby needed a part of Android 9. It no
+  longer does; not tried on a real Android 8.1 phone yet.
 
 ## 0.104.1
 
