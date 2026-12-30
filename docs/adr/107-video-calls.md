@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). No code yet, stage 1 is next. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stage 1 is measured, no code in the apps yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -92,7 +92,24 @@ Network, simulated with `tc netem` in both directions between each side and a sm
 
 The same over UDP: nothing late, but at 3% loss 17–18% of the pictures are incomplete. QUIC would need repair of its own to be better.
 
-**Not measured:** a real phone (the encoder ran only on an emulator on the same Mac: 10 / 19 ms), its battery and heat, a real camera, a real mobile network, x86 processors, our relay, voice and video in one app.
+**Not measured** (for phones see stage 1 below): how fast a call drains the battery, a real camera, a real mobile network, x86 processors, our relay, voice and video in one app.
+
+## Measured in stage 1
+
+Xiaomi Mi MIX 2S (2018, Android 10), the moving clip at the pace of a call, each picture encoded and decoded once on one thread. "Late" is the share of pictures not finished before the next one was due.
+
+| Run | Encode, half / 95% | Decode, half | Late |
+|---|---|---|---|
+| 640×360, 10 minutes, cores chosen by the system | 17–35 / 35–65 ms | 4–8 ms | 0–15% in each 30 seconds, 6% in all |
+| 640×360, strong cores | 25 / 42 ms | 6 ms | under 1% |
+| 640×360, strong cores, the encoder's fast preset | 26–29 / 33 ms | 3–4 ms | 0% |
+| 640×360, weak cores, fast preset | 35–37 / 60 ms | 7–8 ms | 7–14% |
+| 352×288, weak cores | 28 / 50 ms | 5 ms | about 1% |
+
+- The Rust encoder is fast enough even here, so the phone's own encoder is not needed. The lower step fits the weak cores.
+- Over 10 minutes the speed went down and came back, and the battery went from 35 to 38 °C, partly on a charger. That points to the choice of cores, not to heat.
+- So on Android encoding and decoding get a thread each, at a priority that keeps them on strong cores, and pictures that come late move the video one step down.
+- This is one phone, without camera, screen drawing or voice. Stage 3 measures the whole call.
 
 ## Rejected
 
