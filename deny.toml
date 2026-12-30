@@ -71,6 +71,15 @@ allow = ["BSL-1.0"]
 crate = "error-code"
 allow = ["BSL-1.0"]
 
+# ADR-107: the camera on Linux. MIT without even the notice.
+[[licenses.exceptions]]
+crate = "linuxvideo"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
+crate = "uoctl"
+allow = ["0BSD"]
+
 # The fonts egui draws with, shipped as data inside the binary.
 [[licenses.exceptions]]
 crate = "epaint_default_fonts"

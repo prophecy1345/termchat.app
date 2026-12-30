@@ -23,6 +23,7 @@ use termchat_engine::{Engine, Happened, reactions, themes};
 use crate::dialog::{Dialog, LINK_CONFIRMED, ai_notice};
 use crate::silence::Silence;
 use crate::sound::Sound;
+use crate::video::Video;
 use crate::voice_message::{self, Press, Voices};
 use crate::{markdown, sprites};
 
@@ -355,10 +356,25 @@ pub struct Chat {
     pub(crate) voices: Voices,
     /// ADR-098: the microphone and the speaker, while a call has them.
     call_sound: Option<Sound>,
+    /// ADR-107: its pictures, from the first camera on.
+    pub(crate) call_video: Option<Video>,
+    /// The video gave the window back to the chat.
+    call_small: bool,
     /// When it last rang for the call that rings now.
     call_rang: Option<Instant>,
     /// The call whose buttons were drawn last: a click is meant for it.
     call_drawn: Option<u64>,
+}
+
+/// A button of the call.
+#[derive(Clone, Copy)]
+enum CallPress {
+    Answer,
+    End,
+    Mute,
+    Camera(bool),
+    Show(bool),
+    Small(bool),
 }
 
 /// Our message `id`, unless it was deleted.
@@ -473,6 +489,8 @@ impl Chat {
             picked: None,
             voices: Voices::default(),
             call_sound: None,
+            call_video: None,
+            call_small: false,
             call_rang: None,
             call_drawn: None,
         };
@@ -489,6 +507,9 @@ impl Chat {
 
     /// Takes in relay events and timers. `Some(note)`: everything was erased.
     pub fn step(&mut self, focused: bool, sound: bool, hidden: bool) -> Option<String> {
+        // Nor does a chat behind the video count as read.
+        let full = self.call_full();
+        let hidden = hidden || full;
         self.engine.open = if hidden { None } else { self.open };
         match (!hidden).then(|| self.open_group()).flatten() {
             Some(g) => {
@@ -537,7 +558,7 @@ impl Chat {
         {
             self.dialog = Some(Dialog::Silence(Silence::Show));
         }
-        self.absorb(focused, sound)
+        self.absorb(focused && !full, sound)
     }
 
     /// The open chat's or group's messages; none when nothing is open.
@@ -747,6 +768,39 @@ impl Chat {
         {
             self.status = format!("the call ended: {e}");
         }
+        if let Some((camera, screen)) = self.engine.call_video() {
+            self.call_video = Some(Video::start(camera, screen));
+        }
+        match (self.engine.video(), &mut self.call_video) {
+            (Some(now), Some(v)) => {
+                if let Err(e) = v.follow(now.ours, now.shown) {
+                    self.camera_off();
+                    self.status = format!("your camera is off: {e}");
+                }
+            }
+            _ => self.call_video = None,
+        }
+        if self.engine.call().is_none() {
+            self.call_small = false;
+        }
+    }
+
+    /// Our camera, if it is on.
+    pub(crate) fn camera_off(&mut self) {
+        if self.engine.video().is_some_and(|v| v.ours)
+            && let Some(id) = self.engine.call_id()
+        {
+            let _ = self.engine.set_camera(id, false);
+        }
+    }
+
+    /// The video of the call has the whole window.
+    pub(crate) fn call_full(&self) -> bool {
+        !self.call_small && self.call_pictures()
+    }
+
+    fn call_pictures(&self) -> bool {
+        self.engine.video().is_some_and(|v| v.ours || v.shown)
     }
 
     /// The call of now, over every chat; nothing without one.
@@ -769,40 +823,142 @@ impl Chat {
             }
             _ => format!("Connecting to {name}…"),
         };
-        let (mut answer, mut end) = (false, false);
+        let full = self.call_full();
+        let video = (stage == CallStage::Talking && self.engine.video_with(&key))
+            .then(|| self.engine.video());
+        let now = video.flatten();
+        let mut buttons: Vec<(RichText, CallPress)> = Vec::new();
+        let ringing = stage == CallStage::Ringing;
+        let no = if ringing { "Decline" } else { "Hang up" };
+        buttons.push((RichText::new(no).color(p.danger), CallPress::End));
+        if ringing {
+            buttons.push(("Answer".into(), CallPress::Answer));
+        } else if let Some(s) = &self.call_sound {
+            let label = if s.muted() { "Unmute" } else { "Mute" };
+            buttons.push((label.into(), CallPress::Mute));
+        }
+        if video.is_some() {
+            let on = now.is_some_and(|v| v.ours);
+            let label = if on { "Camera off" } else { "Camera" };
+            buttons.push((label.into(), CallPress::Camera(!on)));
+        }
+        if let Some(now) = now.filter(|v| v.theirs) {
+            let label = if now.shown { "Hide" } else { "Show" };
+            buttons.push((label.into(), CallPress::Show(!now.shown)));
+        }
+        if self.call_pictures() {
+            let label = if full { "Chat" } else { "Full window" };
+            buttons.push((label.into(), CallPress::Small(full)));
+        }
+        let mut pressed = None;
+        let mut draw = |ui: &mut egui::Ui| {
+            for (label, press) in buttons.drain(..) {
+                if ui.button(label).raised().clicked() {
+                    pressed = Some(press);
+                }
+            }
+        };
+        let panel = match full {
+            true => egui::Panel::bottom("call video"),
+            false => egui::Panel::top("call"),
+        };
         let frame = egui::Frame::new().fill(p.surface).inner_margin(10);
-        egui::Panel::top("call").frame(frame).show(ui, |ui| {
+        panel.frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(text).color(p.accent).strong());
                 if self.engine.data.tor {
                     ui.label(RichText::new("Over Tor the voice may lag").color(p.dim));
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ringing = stage == CallStage::Ringing;
-                    let no = if ringing { "Decline" } else { "Hang up" };
-                    end = ui
-                        .button(RichText::new(no).color(p.danger))
-                        .raised()
-                        .clicked();
-                    if ringing {
-                        answer = ui.button("Answer").raised().clicked();
-                    } else if let Some(s) = &self.call_sound {
-                        let label = if s.muted() { "Unmute" } else { "Mute" };
-                        if ui.button(label).raised().clicked() {
-                            s.mute(!s.muted());
-                        }
+                if let Some(now) = now {
+                    if now.ours {
+                        ui.label(RichText::new("Your camera is on").color(p.accent));
                     }
-                });
+                    if now.theirs && !now.shown {
+                        ui.label(format!("{name} turned the camera on"));
+                    }
+                    if now.too_slow {
+                        let slow = "Your camera went off: the network is too slow for it";
+                        ui.label(RichText::new(slow).color(p.warn));
+                    }
+                }
+                if full && !self.status.is_empty() {
+                    ui.label(RichText::new(&self.status).color(p.dim));
+                }
+                if video.is_none() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), &mut draw);
+                }
             });
+            // With video they do not fit beside the words.
+            if video.is_some() {
+                ui.horizontal_wrapped(&mut draw);
+            }
         });
-        if !same {
+        let (Some(id), Some(pressed), true) = (id, pressed, same) else {
             return;
-        }
-        if end {
-            self.engine.hang_up();
-        } else if answer && let Err(e) = self.engine.answer_call(id.unwrap_or_default()) {
+        };
+        let done = match pressed {
+            CallPress::Answer => self.engine.answer_call(id),
+            CallPress::End => {
+                self.engine.hang_up();
+                Ok(())
+            }
+            CallPress::Mute => {
+                if let Some(s) = &self.call_sound {
+                    s.mute(!s.muted());
+                }
+                Ok(())
+            }
+            CallPress::Camera(on) => self.engine.set_camera(id, on),
+            CallPress::Show(on) => {
+                self.engine.show_video(id, on);
+                Ok(())
+            }
+            CallPress::Small(on) => {
+                self.call_small = on;
+                Ok(())
+            }
+        };
+        if let Err(e) = done {
             self.status = e;
         }
+    }
+
+    /// Their picture with ours in the corner, or ours alone, over the rest of
+    /// the window; above the chat in a strip of their own.
+    fn call_view(&mut self, ui: &mut egui::Ui, full: bool) {
+        let Some(now) = self.engine.video() else {
+            return;
+        };
+        let Some(video) = &mut self.call_video else {
+            return;
+        };
+        let black = egui::Frame::new().fill(Color32::BLACK);
+        let draw = |ui: &mut egui::Ui| {
+            let area = ui.max_rect();
+            let mine = match now.shown {
+                true => {
+                    video.paint_theirs(ui, area);
+                    let size = egui::vec2(16.0, 9.0) * (area.height() / 4.0 / 9.0).min(14.0);
+                    let at = area.right_top() + egui::vec2(-size.x - 12.0, 12.0);
+                    egui::Rect::from_min_size(at, size)
+                }
+                false => area,
+            };
+            if now.ours {
+                video.paint_ours(ui, mine);
+            }
+        };
+        match full {
+            true => {
+                egui::CentralPanel::default().frame(black).show(ui, draw);
+            }
+            false => {
+                let strip = egui::Panel::top("call pictures").exact_size(180.0);
+                strip.frame(black).show(ui, draw);
+            }
+        }
+        // Theirs come 15 times a second.
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 
     pub(crate) fn unread(&self) -> u64 {
@@ -965,6 +1121,15 @@ impl Chat {
         if matches!(self.dialog, Some(Dialog::ShowOnce(_))) && !ui.input(|i| i.focused) {
             self.dialog = None;
         }
+        if self.call_full() {
+            self.call_bar(ui, p);
+            self.call_view(ui, true);
+            self.toasts(ui.ctx(), p);
+            self.dialogs(ui.ctx(), p, s);
+            self.viewer(ui.ctx(), p);
+            self.voice_frame(true);
+            return false;
+        }
         // A file dropped on the window: the send dialog, for a look first.
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped
@@ -1008,6 +1173,9 @@ impl Chat {
             }
         }
         self.call_bar(ui, p);
+        if self.call_pictures() {
+            self.call_view(ui, false);
+        }
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(p.surface).inner_margin(6))
             .show(ui, |ui| self.status_bar(ui, p));
@@ -5184,6 +5352,7 @@ pub(crate) mod tests {
             (Dialog::ExportNotes, "Export as Markdown"),
             (Dialog::Carry, "Carry messages by hand?"),
             (Dialog::Calls, "Turn on voice calls?"),
+            (Dialog::Video, "Turn on video in calls?"),
             (Dialog::VoiceMessages, "Turn on voice messages?"),
             (
                 Dialog::CarrySave {

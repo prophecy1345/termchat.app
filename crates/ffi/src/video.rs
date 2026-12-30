@@ -2,13 +2,13 @@
 //! are decoded by `VideoDecoder` in the isolated process of ADR-044.
 
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use termchat_core::proto::Ed25519Key;
 use termchat_core::{Picture as Encoded, VideoStep};
 use termchat_engine::engine::CallStage;
 use termchat_engine::{CallCamera, CallScreen, Engine};
-use termchat_video::{Decoder, Encoder, Frame, Plane, RATE};
+use termchat_video::{Decoder, Film, Frame, Plane};
 
 use crate::{Account, Picture, Result, runtime};
 
@@ -67,8 +67,8 @@ impl Account {
         let (line, screen) = self.lock().call_video()?;
         let camera = Camera {
             line,
-            encoder: None,
-            late: 0,
+            // The fast preset: on phones it keeps to the time (ADR-107).
+            film: Film::new(true),
         };
         Some(Arc::new(CallVideo {
             camera: Mutex::new(camera),
@@ -107,12 +107,8 @@ pub struct VideoPicture {
 
 struct Camera {
     line: CallCamera,
-    encoder: Option<Encoder>,
-    late: u32,
+    film: Film,
 }
-
-/// A second of pictures that each took longer than their time.
-const TOO_LATE: u32 = 2 * RATE;
 
 #[derive(uniffi::Object)]
 pub struct CallVideo {
@@ -148,21 +144,12 @@ impl CallVideo {
         let frame = Frame::of_camera(step, size, [y.plane(), u.plane(), v.plane()]);
         let frame = frame.ok_or_else(|| String::from("the camera gives a strange picture"))?;
         let broken = |_| String::from("the video codec does not work");
-        let mut encoder = match camera.encoder.take() {
-            Some(e) if e.step() == step => e,
-            // The fast preset: on phones it keeps to the time (ADR-107).
-            _ => Encoder::new(step, true).map_err(broken)?,
-        };
-        let mut picture = encoder.encode(&frame, whole).map_err(broken)?;
+        let (mut picture, slow) = (camera.film)
+            .encode(&frame, (step, whole), begun)
+            .map_err(broken)?;
         picture.turn = turn;
         camera.line.send(&picture);
-        camera.encoder = Some(encoder);
-        camera.late = match begun.elapsed() > Duration::from_secs(1) / RATE {
-            true => camera.late + 2,
-            false => camera.late.saturating_sub(1),
-        };
-        if camera.late >= TOO_LATE {
-            camera.late = 0;
+        if slow {
             camera.line.slower();
         }
         Ok(())
@@ -247,6 +234,7 @@ impl VideoDecoder {
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
+    use termchat_video::Encoder;
 
     #[test]
     fn a_picture_goes_through_the_isolated_side() {

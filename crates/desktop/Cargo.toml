@@ -33,6 +33,7 @@ rfd = "0.17.2"
 sonora = "0.3.0"
 termchat-core = { path = "../core" }
 termchat-engine = { path = "../engine", default-features = false }
+termchat-video = { path = "../video" }
 termchat-voice = { path = "../voice" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread"] }
 zeroize = "1.9.1"
@@ -59,11 +60,21 @@ block2 = "0.6.2"
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "objc2-core-foundation"] }
 
+# The camera of calls (ADR-107, amendment 4): the same family.
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureSessionPreset", "AVCaptureVideoDataOutput", "AVMediaFormat"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-video", "CMSampleBuffer"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+# The camera of calls (ADR-107, amendment 4): V4L2 without C.
+linuxvideo = "0.3.5"
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
 # The tray uses the same D-Bus client as AccessKit without adding GTK.
 zbus = { version = "5.19", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The camera of calls (ADR-107, amendment 4); cpal has the crate already.
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader"] }
 # The tray and its popup use the Win32 bindings already in the tree.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

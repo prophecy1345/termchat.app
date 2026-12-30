@@ -5,6 +5,7 @@
 mod badge;
 mod book_page;
 mod books;
+mod camera;
 mod chat;
 mod dialog;
 mod logo;
@@ -14,6 +15,7 @@ mod sound;
 mod sprites;
 mod synth;
 mod tray;
+mod video;
 mod viewer;
 mod voice_message;
 
@@ -162,6 +164,7 @@ impl App {
         if let Screen::Main(chat) = &mut self.screen {
             // ADR-099: not a second longer, and what was not sent is wiped.
             chat.voices = Default::default();
+            chat.call_video = None;
             // One that rings may still be answered on another device.
             if !chat.ringing() {
                 chat.engine.hang_up();
@@ -253,6 +256,10 @@ impl eframe::App for App {
         // soon as another window is in use.
         let perhaps = !cfg!(target_os = "macos") && !focused;
         chat.voice_step(hidden || unseen, perhaps);
+        // Not when only covered: people look elsewhere during a call (ADR-107).
+        if hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
+            chat.camera_off();
+        }
         if chat.ringing() && !rang && !focused {
             let look = egui::UserAttentionType::Critical;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(look));
@@ -274,10 +281,14 @@ impl eframe::App for App {
                     chat.status = format!("settings not saved: {e}");
                 }
             }
+            // Not over faces.
+            let plain = chat.call_full();
             if lock {
                 self.lock();
             }
-            synth::scanlines(ui.ctx(), &self.pal);
+            if !plain {
+                synth::scanlines(ui.ctx(), &self.pal);
+            }
             return;
         }
         let open = |engine| Screen::Main(Box::new(Chat::new(engine)));

@@ -2,6 +2,7 @@
 //! Apart from the engine, so that an app without video has none of it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
 
 use rusty_h264_common::YuvPlanes;
 use rusty_h264_decoder::Decoder as H264Decoder;
@@ -72,6 +73,16 @@ impl Frame {
             u: plane(u, 2)?,
             v: plane(v, 2)?,
         })
+    }
+
+    /// From the range of television, 16 to 235 (colours to 240), to the full one.
+    pub fn widen(&mut self) {
+        for y in &mut self.y {
+            *y = ((i32::from(*y) - 16) * 255 / 219).clamp(0, 255) as u8;
+        }
+        for c in self.u.iter_mut().chain(&mut self.v) {
+            *c = ((i32::from(*c) - 128) * 255 / 224 + 128).clamp(0, 255) as u8;
+        }
     }
 
     /// Red, green, blue and an opaque alpha for each point: BT.601, the full
@@ -184,6 +195,51 @@ impl Encoder {
             true => Ok(picture),
             false => Err(CodecError),
         }
+    }
+}
+
+/// The encoder of one camera, whose step can change on the way.
+pub struct Film {
+    fast: bool,
+    encoder: Option<Encoder>,
+    late: u32,
+}
+
+impl Film {
+    /// A second of pictures that each took longer than their time.
+    const TOO_LATE: u32 = 2 * RATE;
+
+    pub fn new(fast: bool) -> Self {
+        Self {
+            fast,
+            encoder: None,
+            late: 0,
+        }
+    }
+
+    /// `frame` has the size of `step`; `begun`: when the work on it began.
+    /// `true`: this device does not keep to the time, a step down would help.
+    pub fn encode(
+        &mut self,
+        frame: &Frame,
+        (step, whole): (VideoStep, bool),
+        begun: Instant,
+    ) -> Result<(Picture, bool), CodecError> {
+        let mut encoder = match self.encoder.take() {
+            Some(e) if e.step() == step => e,
+            _ => Encoder::new(step, self.fast)?,
+        };
+        let picture = encoder.encode(frame, whole)?;
+        self.encoder = Some(encoder);
+        self.late = match begun.elapsed() > Duration::from_secs(1) / RATE {
+            true => self.late + 2,
+            false => self.late.saturating_sub(1),
+        };
+        let slow = self.late >= Self::TOO_LATE;
+        if slow {
+            self.late = 0;
+        }
+        Ok((picture, slow))
     }
 }
 

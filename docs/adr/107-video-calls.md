@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is measured on a phone, below. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is measured on a phone, below; stage 4 (desktop) works on macOS, with Windows and Linux only compiled so far. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -199,3 +199,25 @@ Measured 2026-12-30 on a Mi MIX 2S (2018, Android 10): six minutes of a call wit
 - **In a dim room the camera itself went down to 9 pictures a second**, so the app now asks it for a steady 15. Of those about 13 go out: when a picture does not fit the fixed stream, the next is skipped, so that no delay builds up.
 - Processor, averaged over the call: about 90% of one core for the app, 33% for the decoder; with voice alone 16%.
 - Not measured: battery use, a phone on a mobile network, weaker phones.
+
+## Amendment 4: the camera of a computer
+
+Status: **accepted** 2026-12-30.
+
+**What opens the camera.** Each system's own camera service, called by a small module of ours in the desktop app:
+
+| System | Service | New in the dependency tree |
+|---|---|---|
+| macOS | AVFoundation | `objc2-av-foundation`, `objc2-core-media`, `objc2-core-video`: the same family as the `objc2` crates already used for the Dock and notifications |
+| Windows | Media Foundation | nothing: the `windows` crate is already there for sound, one more feature of it. Loaded only when the camera opens: Windows N has no Media Foundation, and the app must still start there |
+| Linux | V4L2 | `linuxvideo` and `uoctl`: Rust only, no C, no build script |
+
+- **The module needs `unsafe`**: these are calls into the system. It is allowed in the camera's files only, as for the tray; `core` and `proto` stay without it. It sees only our own camera, never a byte from a contact.
+- **Rejected: `nokhwa`**, the usual crate for this. About 30 new crates, among them `mozjpeg` in C and `bindgen`, which needs clang for every build, and an old generation of macOS bindings.
+- **On Linux only cameras that give plain pictures (YUYV)**, which nearly all USB cameras do at 640 × 480. One that gives only JPEG says "this camera is not supported yet": it would need a JPEG decoder here.
+- **The system's default camera**, no choice between several yet.
+- **When it goes off.** On a computer people look at other windows during a call, so another window in front does not turn the camera off. It goes off when the window is minimised or hidden in the tray, and when the call ends. The mark "Your camera is on" and our own picture show for as long as it is on.
+- **The screen** is as on Android: the video fills the window, the buttons are at the bottom, **Chat** gives the chat back. A contact's pictures are decoded in a thread of their own (section 5), not in another process.
+- macOS asks for the camera at the first press on **Camera**; the app's `Info.plist` gets the reason.
+
+Checked 2026-12-30 on a Mac in a real call through a local relay, with a virtual camera (Camo): about 15 pictures a second both ways, the voice as without video, the camera off when the window is minimised. **Not checked:** a camera of glass on a Mac, and any camera on Windows or Linux, where the code is only compiled. Both need a live check before a release promises them.

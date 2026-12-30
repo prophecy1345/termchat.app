@@ -46,6 +46,8 @@ pub enum Dialog {
     Carry,
     /// ADR-098: what turning calls on means.
     Calls,
+    /// ADR-107: what turning video on means.
+    Video,
     /// ADR-102: Books goes off and there are some: erase or keep?
     BooksOff,
     /// ADR-106.
@@ -3386,6 +3388,24 @@ impl Chat {
                                 false => "They ring here if your main device has calls on too.",
                             },
                         );
+                        // ADR-107.
+                        if s.calls {
+                            let mut video = s.video;
+                            if ui.checkbox(&mut video, "Video in calls").changed() {
+                                match video {
+                                    true => next = Some(Dialog::Video),
+                                    false => {
+                                        s.video = false;
+                                        self.engine.set_video(false);
+                                    }
+                                }
+                            }
+                            hint(
+                                ui,
+                                p,
+                                "The camera is off until you press Camera. Up to 180 MB an hour for each camera.",
+                            );
+                        }
                         // ADR-102.
                         let mut books = s.books;
                         if ui.checkbox(&mut books, "Books").changed() {
@@ -4075,6 +4095,17 @@ impl Chat {
                 if go {
                     s.calls = true;
                     self.engine.set_calls(true);
+                    return false;
+                }
+                stay
+            }
+            Dialog::Video => {
+                ui.heading("Turn on video in calls?");
+                ui.label(termchat_engine::Engine::video_notice());
+                let (go, stay) = buttons(ui, p, "Turn on");
+                if go {
+                    s.video = true;
+                    self.engine.set_video(true);
                     return false;
                 }
                 stay

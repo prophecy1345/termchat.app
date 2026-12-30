@@ -54,6 +54,7 @@ case $target in
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>For voice calls and voice messages, if you turn them on. The microphone is open only during a call or while you record.</string>
+  <key>NSCameraUsageDescription</key><string>For video in calls, if you turn it on. The camera opens only when you press Camera, and never records.</string>
   <key>NSLocalNetworkUsageDescription</key><string>With Nearby on, termchat.app sends messages straight to your contacts' devices on the same network.</string>
 </dict>
 </plist>

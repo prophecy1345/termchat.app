@@ -1127,6 +1127,11 @@ criteria = "safe-to-deploy"
 version = "0.12.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.linuxvideo]]
+version = "0.3.5"
+criteria = "safe-to-deploy"
+notes = "ADR-107, the camera on Linux. Looked through, not line by line: ioctl, mmap and read_dir of /dev only; no network, no processes, no build script. The kernel's answers are trusted."
+
 [[exemptions.litemap]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
@@ -1288,6 +1293,11 @@ version = "0.3.2"
 criteria = "safe-to-deploy"
 notes = "ADR-098: comes with cpal on macOS. Bindings to the system's sound API, no build script. Not read line by line."
 
+[[exemptions.objc2-av-foundation]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "ADR-107, the camera on macOS. Generated bindings of the objc2 project, like the objc2 crates already here; no build script. Not read line by line."
+
 [[exemptions.objc2-avf-audio]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
@@ -1323,9 +1333,19 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.objc2-core-media]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "ADR-107, the camera on macOS. Generated bindings of the objc2 project, like the objc2 crates already here; no build script. Not read line by line."
+
 [[exemptions.objc2-core-text]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.objc2-core-video]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "ADR-107, the camera on macOS. Generated bindings of the objc2 project, like the objc2 crates already here; no build script. Not read line by line."
 
 [[exemptions.objc2-foundation]]
 version = "0.2.2"
@@ -2273,6 +2293,11 @@ criteria = "safe-to-deploy"
 [[exemptions.unty]]
 version = "0.0.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.uoctl]]
+version = "1.0.2"
+criteria = "safe-to-deploy"
+notes = "ADR-107, the camera on Linux. Looked through, not line by line: ioctl, mmap and read_dir of /dev only; no network, no processes, no build script. The kernel's answers are trusted."
 
 [[exemptions.uuid]]
 version = "1.28.0"
