@@ -101,7 +101,7 @@ class CallPictures(private val context: Context, val line: CallVideo, private va
         } finally {
             sandbox?.close()
             shown = null
-            line.destroy()
+            // No line.destroy(): the camera may still be asking it, and would call that an error.
         }
     }
 

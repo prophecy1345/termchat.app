@@ -20,4 +20,5 @@ default = ["libm"]
 libm = []
 
 [lints.rust]
+unsafe_code = "forbid"
 unexpected_cfgs = "allow"

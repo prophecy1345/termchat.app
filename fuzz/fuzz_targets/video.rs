@@ -42,7 +42,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let mut decoder = Decoder::new();
     if how % 2 == 0 {
-        for (n, slice) in rest.chunks(rest.len().div_ceil(3).max(1)).enumerate() {
+        // Three pictures, or one as large as they come.
+        let pictures = if how & 4 == 0 { 3 } else { 1 };
+        for (n, slice) in rest.chunks(rest.len().div_ceil(pictures).max(1)).enumerate() {
             let step = if how & 2 == 0 { VideoStep::High } else { VideoStep::Low };
             let first = if n == 0 { 0x65 } else { 0x61 };
             let slice = [&[first], slice].concat().into();

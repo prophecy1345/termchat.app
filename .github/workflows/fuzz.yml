@@ -41,6 +41,7 @@ jobs:
             markdown) max=-max_len=16384 ;;
             signature|carried) max=-max_len=1100000 ;;
             picture) max=-max_len=1048576 ;;
+            video) max=-max_len=262144 ;;
             *) max= ;;
           esac
           cargo +nightly fuzz run "$TARGET" --fuzz-dir fuzz "$@" -- -max_total_time=600 $max

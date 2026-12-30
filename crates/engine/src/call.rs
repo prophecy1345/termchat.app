@@ -15,6 +15,8 @@ const RING: Duration = Duration::from_secs(45);
 const LATE: u64 = 60;
 /// They answer a camera by themselves; later than this they never will.
 const VIDEO_ANSWER: Duration = Duration::from_secs(20);
+/// So many new video rooms of theirs at once, then one in ten seconds.
+const VIDEO_ROOMS: u64 = 5;
 
 /// Calls in this run. No `Debug`: a call holds keys.
 pub(super) struct Calls {
@@ -52,6 +54,10 @@ struct Call {
     /// The relay of its rooms.
     relay: Option<String>,
     video: Option<Video>,
+    /// Rooms we named for it: a late answer for one of them is no new camera.
+    video_rooms: Vec<CallRoom>,
+    /// How often they named one.
+    video_asked: u64,
 }
 
 /// The second connection of a call, from the first camera on.
@@ -205,6 +211,8 @@ impl Engine {
             line: None,
             relay: None,
             video: None,
+            video_rooms: Vec::new(),
+            video_asked: 0,
         });
         Ok(())
     }
@@ -465,6 +473,8 @@ impl Engine {
             line: None,
             relay: None,
             video: None,
+            video_rooms: Vec::new(),
+            video_asked: 0,
         });
         // Whoever pressed Call wants to talk.
         if crossed && let Err(e) = self.answer_call(id) {
@@ -538,7 +548,7 @@ impl Engine {
 
     /// What a person reads before turning it on.
     pub fn video_notice() -> &'static str {
-        "In a call with a contact who has video on too, each of you can turn the camera on. It is off until you press Camera, and you see theirs only after you press Show. Your contacts are told that you take video.\n\nThe video is end-to-end encrypted and goes through the same relay as the voice. That relay also learns that there is video and when each camera is on. It does not see the picture, or whether anything moves in it.\n\nEach camera takes up to 180 MB an hour. There is no video over Tor."
+        "In a call with a contact who has video on too, each of you can turn the camera on. It is off until you press Camera, and you see theirs only after you press Show. Your contacts are told that you take video.\n\nThe video is end-to-end encrypted and goes through the same relay as the voice. That relay also learns that there is video, when each camera is on, and which of two picture sizes it uses. It does not see the picture, or whether anything moves in it.\n\nEach camera takes up to 180 MB an hour. There is no video over Tor."
     }
 
     /// ADR-107: not over Tor.
@@ -577,6 +587,7 @@ impl Engine {
         let v = self.offer_video(&who, &device, new_room()?)?;
         v.flow.set_camera(true);
         if let Some(call) = &mut self.calls.now {
+            call.video_rooms.push(v.room);
             call.video = Some(v);
         }
         Ok(())
@@ -662,6 +673,13 @@ impl Engine {
             // Else theirs is over, and ours will be.
             camera = v.flow.now().ours;
         }
+        let since = call.since.map_or(0, |t| t.elapsed().as_secs());
+        if call.video_rooms.contains(&video) || call.video_asked >= VIDEO_ROOMS + since / 10 {
+            return;
+        }
+        if let Some(call) = &mut self.calls.now {
+            call.video_asked += 1;
+        }
         match self.offer_video(who, &device, video) {
             Ok(v) => {
                 v.flow.set_camera(camera);
@@ -722,7 +740,8 @@ impl Engine {
         if let Some(call) = &mut self.calls.now {
             call.video = None;
         }
-        self.note("the video ended, the voice goes on");
+        // The voice may have ended with it, only not heard of yet.
+        self.note("the video ended");
     }
 
     /// What the lines say.

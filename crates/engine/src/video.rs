@@ -39,10 +39,14 @@ const NO_PICTURE: u16 = u16::MAX;
 const CAMERA: u8 = 1;
 const WHOLE: u8 = 2;
 const CUT: u8 = 4;
+/// The bits above are the number of this camera (amendment 5).
+const PRESS: u8 = 3;
 
 /// Both directions of the video, without the network and the codec.
 struct Flow {
     camera: bool,
+    /// How often it was turned on, modulo 32.
+    press: u8,
     step: VideoStep,
     /// The next picture has to be whole.
     whole_due: bool,
@@ -62,7 +66,10 @@ struct Flow {
     too_slow: bool,
 
     show: bool,
+    /// Changes with each `show`: what came for an earlier one is not shown.
+    round: u32,
     their_camera: bool,
+    their_press: u8,
     /// How many packets of theirs came, by number.
     seen: u32,
     /// Only a whole picture helps.
@@ -75,6 +82,7 @@ impl Flow {
     fn new() -> Self {
         Self {
             camera: false,
+            press: 0,
             step: VideoStep::High,
             whole_due: true,
             cut: false,
@@ -87,7 +95,9 @@ impl Flow {
             trouble: 0,
             too_slow: false,
             show: false,
+            round: 0,
             their_camera: false,
+            their_press: 0,
             seen: 0,
             lost: true,
             coming: None,
@@ -101,6 +111,7 @@ impl Flow {
         self.camera = on;
         self.trouble = 0;
         if on {
+            self.press = (self.press + 1) % 32;
             self.step = VideoStep::High;
             self.too_slow = false;
         }
@@ -182,7 +193,7 @@ impl Flow {
         let used = room.min(self.out.len());
         let first =
             (self.begins.front().filter(|at| **at < used)).map_or(NO_PICTURE, |a| *a as u16);
-        let mut flags = 0;
+        let mut flags = self.press << PRESS;
         if self.camera {
             flags |= CAMERA;
         }
@@ -231,8 +242,13 @@ impl Flow {
         let gap = number != self.seen;
         self.seen = number.saturating_add(1);
         self.their_camera = flags & CAMERA != 0;
-        // Each camera is a press of its own (ADR-107, section 1).
-        self.show &= self.their_camera;
+        // Each camera is a press of its own (ADR-107, section 1), also when the
+        // packets that said "off" were lost.
+        let press = flags >> PRESS;
+        if !self.their_camera || press != self.their_press {
+            self.set_show(false);
+        }
+        self.their_press = press;
         if gap || flags & CUT != 0 || !self.show {
             self.miss();
         }
@@ -286,6 +302,14 @@ impl Flow {
         pictures
     }
 
+    fn set_show(&mut self, on: bool) {
+        if on != self.show {
+            self.show = on;
+            self.round = self.round.wrapping_add(1);
+            self.miss();
+        }
+    }
+
     fn miss(&mut self) {
         (self.coming, self.lost) = (None, true);
     }
@@ -321,10 +345,7 @@ impl Shared {
     pub(crate) fn show(&self, on: bool) {
         let mut flow = self.lock();
         let on = on && flow.their_camera;
-        if on != flow.show {
-            flow.show = on;
-            flow.miss();
-        }
+        flow.set_show(on);
     }
 
     pub(crate) fn now(&self) -> VideoNow {
@@ -359,21 +380,40 @@ impl CallCamera {
     }
 }
 
+/// A picture and the round of `Flow::show` it came in.
+type Shown = (u32, Picture);
+
 /// The contact's pictures, to decode on a thread of its own.
 pub struct CallScreen {
     flow: Shared,
-    pictures: mpsc::Receiver<Picture>,
+    pictures: mpsc::Receiver<Shown>,
 }
 
 impl CallScreen {
     /// `None`: the video is over.
     pub async fn next(&mut self) -> Option<Picture> {
-        self.pictures.recv().await
+        loop {
+            let p = self.pictures.recv().await?;
+            if let Some(p) = self.wanted(p) {
+                return Some(p);
+            }
+        }
+    }
+
+    /// Not what waited here since before **Hide**.
+    fn wanted(&self, (round, p): Shown) -> Option<Picture> {
+        let flow = self.flow.lock();
+        (flow.show && flow.round == round).then_some(p)
     }
 
     /// The same for a thread outside the runtime.
     pub fn wait(&mut self) -> Option<Picture> {
-        self.pictures.blocking_recv()
+        loop {
+            let p = self.pictures.blocking_recv()?;
+            if let Some(p) = self.wanted(p) {
+                return Some(p);
+            }
+        }
     }
 
     /// The last picture did not decode: ask for a whole one.
@@ -385,7 +425,7 @@ impl CallScreen {
 /// Pictures that wait for the decoder.
 const WAITING: usize = 30;
 
-pub(crate) fn ends(flow: &Shared) -> (CallCamera, CallScreen, mpsc::Sender<Picture>) {
+pub(crate) fn ends(flow: &Shared) -> (CallCamera, CallScreen, mpsc::Sender<Shown>) {
     let (tx, pictures) = mpsc::channel(WAITING);
     let screen = CallScreen {
         flow: flow.clone(),
@@ -401,7 +441,7 @@ pub(crate) async fn run(
     room: CallRoom,
     keys: (CallSealer, CallOpener),
     flow: Shared,
-    screen: mpsc::Sender<Picture>,
+    screen: mpsc::Sender<Shown>,
     changed: impl Fn(),
 ) {
     let by = Instant::now() + JOIN;
@@ -419,7 +459,7 @@ async fn pass<S: AsyncRead + AsyncWrite + Unpin>(
     room: CallRoom,
     (mut ours, mut theirs): (CallSealer, CallOpener),
     flow: Shared,
-    screen: mpsc::Sender<Picture>,
+    screen: mpsc::Sender<Shown>,
     changed: impl Fn(),
     by: Instant,
 ) -> Option<()> {
@@ -445,7 +485,7 @@ async fn pass<S: AsyncRead + AsyncWrite + Unpin>(
                     Some(ServerFrame::VideoPacket(p)) => if let Ok((n, p)) = theirs.open_video(&p) {
                         let mut flow = flow.lock();
                         for picture in flow.heard(n, &p) {
-                            if screen.try_send(picture).is_err() {
+                            if screen.try_send((flow.round, picture)).is_err() {
                                 flow.miss();
                                 break;
                             }
@@ -484,6 +524,7 @@ pub fn heard_all(packets: &[u8]) -> usize {
         let size = VIDEO_HEAD + usize::from(how);
         let (packet, more) = more.split_at(size.min(more.len()));
         flow.show = true;
+        flow.their_press = packet.get(4).map_or(0, |flags| flags >> PRESS);
         pictures += flow.heard(number, packet).len();
         assert!((flow.coming.as_ref()).is_none_or(|c| c.len() < PREFIX + MAX_PICTURE));
         number = number.saturating_add(1);

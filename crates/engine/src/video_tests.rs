@@ -31,7 +31,7 @@ impl Pair {
             made: 0,
         };
         p.a.set_camera(true);
-        p.b.show = true;
+        (p.b.show, p.b.their_press) = (true, p.a.press);
         p
     }
 
@@ -140,7 +140,8 @@ fn nothing_is_taken_before_show() {
     assert!(came.len() > 8 && came[0].whole.is_some());
 }
 
-/// The camera goes off and on between two packets: the old stream was cut.
+/// The camera goes off and on between two packets: a new stream, and a new
+/// press on Show, though nobody heard that it was off (amendment 5).
 #[test]
 fn a_new_camera_starts_a_new_stream() {
     let mut p = Pair::new();
@@ -151,6 +152,9 @@ fn a_new_camera_starts_a_new_stream() {
     p.a.set_camera(true);
     let sent = p.film(500).unwrap();
     assert!(p.b.their_camera && p.b.show);
+    assert!(p.tick(true, true).1.is_empty());
+    assert!(p.b.their_camera && !p.b.show);
+    p.b.set_show(true);
     let mut came = Vec::new();
     for _ in 0..5 {
         came.extend(p.tick(true, true).1);
@@ -201,7 +205,8 @@ fn a_slow_device_goes_one_step_down() {
     p.tick(true, true);
     p.a.slower();
     p.a.slower();
-    assert!(p.a.camera);
+    // Not a new camera: nobody presses Show again.
+    assert!(p.a.camera && p.a.press == p.b.their_press);
     let mut came = Vec::new();
     for _ in 0..6 {
         p.film(2000);
@@ -267,4 +272,27 @@ fn strange_packets_do_nothing() {
     .take(200_000)
     .collect();
     heard_all(&noise);
+}
+
+/// What waits for the decoder when Hide is pressed is not decoded, not even
+/// after another Show.
+#[tokio::test]
+async fn hide_drops_what_waits() {
+    let flow = Shared::new();
+    let (_camera, mut screen, tx) = ends(&flow);
+    flow.lock().their_camera = true;
+    let put = |n| {
+        let round = flow.lock().round;
+        assert!(tx.try_send((round, picture(n, 9, None))).is_ok());
+    };
+    flow.show(true);
+    put(1);
+    put(2);
+    flow.show(false);
+    put(3);
+    flow.show(true);
+    put(4);
+    assert!(screen.next().await == Some(picture(4, 9, None)));
+    drop(tx);
+    assert!(screen.next().await.is_none());
 }

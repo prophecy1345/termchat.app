@@ -490,7 +490,8 @@ class Model(private val context: Context) : Listener {
             callLoud = false
             callSmall = false
         }
-        a?.callVideo()?.let { pictures ->
+        // Given once: not before the call shows its video.
+        if (now?.video != null) a.callVideo()?.let { pictures ->
             video = CallPictures(context, pictures) { why -> main.post { note = "their video cannot be shown: $why"; now?.let { showVideo(it.id, false) } } }.also { it.start() }
         }
         if (now?.video == null) video = null

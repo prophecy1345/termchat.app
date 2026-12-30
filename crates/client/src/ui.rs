@@ -4142,6 +4142,23 @@ no keys, no names. They get blocked in your groups either way.
             ));
             window(f, t, h, "turn on voice calls?", lines, &buttons, 70, false);
         }
+        Popup::Video => {
+            let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
+            let lines = plain(&format!(
+                "{}\n\nThe terminal app shows no video. As your main device it tells your contacts; the video is in your desktop app or on Android, turn it on there too.",
+                engine::Engine::video_notice()
+            ));
+            window(
+                f,
+                t,
+                h,
+                "turn on video in calls?",
+                lines,
+                &buttons,
+                70,
+                false,
+            );
+        }
         Popup::Carry => {
             let buttons = [("y turn on", true, key(KeyCode::Char('y'))), cancel];
             let lines = plain(engine::Engine::carry_notice());

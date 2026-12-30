@@ -116,6 +116,7 @@ async fn every_window_works_on_a_small_screen() {
         (bob, Popup::Lora(input(), "no such place".into())),
         (bob, Popup::Carry),
         (bob, Popup::Calls),
+        (bob, Popup::Video),
         (bob, Popup::CarryGap(long.clone(), "/tmp/x".into())),
         (bob, Popup::Form(Form::new(Kind::CarrySave))),
         (bob, Popup::Form(Form::new(Kind::CarryOpen))),
@@ -775,6 +776,17 @@ async fn a_call_shows_who_and_is_declined() {
     press(&mut app, KeyCode::Char('y'));
     let path = settings::path(&main(&mut app).path);
     assert!(app.settings.calls && Settings::load(&path).calls);
+    // ADR-107: the main device tells the contacts, so it has the switch too.
+    for on in [true, false] {
+        main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 9 });
+        press(&mut app, KeyCode::Enter);
+        if on {
+            assert!(!app.settings.video);
+            press(&mut app, KeyCode::Char('y'));
+        }
+        assert_eq!(app.settings.video, on);
+        assert_eq!(Settings::load(&path).video, on);
+    }
     // ADR-100: the row below, without a question; Enter again takes it back.
     for on in [true, false] {
         main(&mut app).popup = Some(Popup::Settings { tab: 3, at: 3 });

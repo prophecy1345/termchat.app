@@ -527,4 +527,38 @@ async fn a_strange_camera_does_nothing() {
     e[1].data.tor = false;
     e[1].call_heard(i, a, camera(room, &key));
     assert!(e[1].video().is_some());
+    // New rooms without end: each would cost an answer and a connection.
+    for n in 0..50 {
+        let video = [100 + n; 32];
+        let key = proto::SecretBytes(key.clone());
+        e[1].call_heard(i, a, Body::CallVideo { room, video, key });
+    }
+    let call = e[1].calls.now.as_ref().unwrap();
+    assert!((5..8).contains(&call.video_asked), "{}", call.video_asked);
+}
+
+/// Their answer comes after we gave up: it is no camera of theirs, and the
+/// next press works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_is_no_new_camera() {
+    let net = Net::new("videolate").await;
+    let (mut e, _) = watchers(&net).await;
+    camera(&mut e[0], true).unwrap();
+    let v = e[0].calls.now.as_mut().unwrap().video.as_mut().unwrap();
+    v.since = v.since.checked_sub(VIDEO_ANSWER * 2).unwrap();
+    e[0].call_events();
+    assert!(e[0].video().is_none());
+    pump(&mut e, |e| e[1].video().is_some()).await;
+    for _ in 0..20 {
+        pump(&mut e, |_| true).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(e[0].video().is_none());
+    camera(&mut e[0], true).unwrap();
+    pump(&mut e, |e| e[1].video().is_some_and(|v| v.theirs)).await;
+    let id = e[1].call_id().unwrap();
+    e[1].show_video(id, true);
+    let (at_a, _from_b) = e[0].call_video().unwrap();
+    let (_at_b, mut from_a) = e[1].call_video().unwrap();
+    film(&mut e, &at_a, &mut from_a, 3).await;
 }

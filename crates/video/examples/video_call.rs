@@ -2,7 +2,7 @@
 //! each other over a relay, one films a clip, and the other notes how late
 //! its pictures come and how much they lost. The voice goes on beside it.
 //!
-//! call RELAY_URL CLIP.yuv [SECONDS]
+//! video_call RELAY_URL CLIP.yuv [SECONDS]
 //!
 //! The clip: 640×360, I420, 15 pictures a second, nothing else in the file.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // a tool for measuring
@@ -147,7 +147,7 @@ async fn main() {
     let start = Instant::now();
     let moment = Duration::from_secs(1) / RATE;
     let mark = |f: &mut Frame, n: usize| {
-        for bit in 0..12 {
+        for bit in 0..16 {
             let light = if n >> bit & 1 == 1 { 220 } else { 30 };
             for row in 0..16 {
                 f.y[row * f.width + bit * 16..][..16].fill(light);
@@ -155,7 +155,7 @@ async fn main() {
         }
     };
     let read = |f: &Frame| {
-        (0..12)
+        (0..16)
             .map(|bit| usize::from(f.y[8 * f.width + bit * 16 + 8] > 125) << bit)
             .sum::<usize>()
     };
@@ -224,7 +224,6 @@ async fn main() {
     }
     let (took, skipped, bytes) = filming.join().unwrap();
     println!("at the end: {:?}, {:?}", e[0].video(), e[1].video());
-    until(&mut e, "the rest", |_| true).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     e[0].hang_up();
     until(&mut e, "over", |e| e.iter().all(|x| x.call().is_none())).await;

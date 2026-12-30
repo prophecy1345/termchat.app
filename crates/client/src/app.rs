@@ -176,6 +176,8 @@ pub enum Popup {
     Carry,
     /// ADR-098: what turning calls on tells, and to whom.
     Calls,
+    /// ADR-107: video in calls, for the other devices.
+    Video,
     /// ADR-097: earlier messages have not come; the file, to open anyway.
     CarryGap(String, PathBuf),
     /// ADR-102: the list of books, with the highlighted row.
@@ -3153,6 +3155,10 @@ impl Main {
                     "if I go silent: a message for people you choose",
                     self.engine.silence().is_some(),
                 ));
+                // ADR-107. The last one, so that no other row moves.
+                if s.calls && self.engine.is_primary() {
+                    rows.push(row("video in calls: for your other devices", s.video));
+                }
                 rows
             }
             4 => vec![
@@ -3302,6 +3308,14 @@ impl Main {
                 }
                 s.calls = false;
                 self.engine.set_calls(false);
+            }
+            // The last row, see `settings_rows`.
+            (3, 9) => {
+                if !s.video {
+                    return Some(Popup::Video);
+                }
+                s.video = false;
+                self.engine.set_video(false);
             }
             (3, 3) if self.engine.is_primary() => {
                 s.no_voice = !s.no_voice;
@@ -3839,6 +3853,18 @@ impl Main {
                 KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 2 }),
                 _ => Some(Popup::Calls),
             },
+            Popup::Video => match k.code {
+                KeyCode::Char('y') => {
+                    settings.video = true;
+                    self.engine.set_video(true);
+                    if let Err(e) = settings.save(&settings::path(&self.path)) {
+                        self.status = format!("cannot save settings: {e}");
+                    }
+                    Some(Popup::Settings { tab: 3, at: 9 })
+                }
+                KeyCode::Esc => Some(Popup::Settings { tab: 3, at: 9 }),
+                _ => Some(Popup::Video),
+            },
             Popup::Silence(window) => self.on_silence_key(window, k, settings),
             Popup::Books(at) => self.on_books_key(at, k),
             Popup::Book(r) => self.on_book_key(r, k),
@@ -3852,7 +3878,7 @@ impl Main {
                 Some(self.on_remove_book_key(id, title, everywhere, k.code))
             }
             Popup::BooksOff => {
-                let at = self.settings_rows(settings, 3).len() - 2;
+                let at = if self.engine.is_primary() { 7 } else { 3 };
                 match k.code {
                     KeyCode::Char(c @ ('e' | 'k')) => {
                         self.books_off(c == 'e', settings);
