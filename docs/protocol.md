@@ -114,7 +114,8 @@ R -> C  KeyCount { recv_id, one_time_left: u32, fallback_used: bool }
   `PublishKeys`, and when someone claims one of its keys.
 - `fallback_used = true`: the relay handed out the fallback key; the client
   rotates it (ADR-002). The client also rotates a fallback key older than 7
-  days on its own clock, whatever the relay reports (ADR-019).
+  days on its own clock, whatever the relay reports (ADR-019), and once after a
+  restore from backup (ADR-073, amendment 3).
 - An error on `ClaimKey` comes with `client_id: None`; the client claims keys one
   at a time.
 - Past the limit on `ClaimKey` towards one queue, the relay hands out only the

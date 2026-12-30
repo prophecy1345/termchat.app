@@ -1,0 +1,1 @@
+Answer and Decline of an incoming call are now in the middle of the screen, over its full width. After restoring a backup, a new contact's request is no longer lost because of an old key on the relay.

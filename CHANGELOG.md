@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.104.1
+
+- **Android:** **Answer** and **Decline** of an incoming call stand in the middle
+  of the screen, one under the other, over its full width.
+- **After restoring a backup** a new contact's request could be lost for up to
+  7 days, because the relay still handed out a key the restored device does not
+  have. The device replaces that key as soon as it connects (ADR-073,
+  amendment 3).
+
 ## 0.104.0
 
 - **Video in calls** (ADR-107), on the desktop and Android, between two contacts
