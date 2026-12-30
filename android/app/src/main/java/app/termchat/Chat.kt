@@ -249,7 +249,6 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     var dialog by remember { mutableStateOf(ask?.takeIf { it != "search" }) }
     // ADR-077: an opened secret, until its window closes.
     var openSecret by remember { mutableStateOf<String?>(null) }
-    // ponytail: by index, so a message that expires meanwhile shifts it; ids if that bites.
     var compose by remember(index) { mutableStateOf<Compose?>(null) }
     val updateText: (TextFieldValue) -> Unit = {
         if (text.text != it.text && compose?.edit != true) a.setDraft(index, it.text)

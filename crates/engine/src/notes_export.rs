@@ -97,8 +97,19 @@ fn left_out<'a>(notes: impl Iterator<Item = &'a Msg>) -> String {
     }
 }
 
-fn export<'a>(notes: impl Iterator<Item = &'a Msg>, today: u64, offset: i64) -> NotesExport {
-    let date = |at: u64| utc_minute(at.saturating_add_signed(offset))[..10].to_string();
+/// `offset`: the clock's today; `offset_at`: on a day of the past, asked only
+/// near midnight, where a clock change since then moves the date.
+fn export<'a>(
+    notes: impl Iterator<Item = &'a Msg>,
+    today: u64,
+    offset: i64,
+    offset_at: impl Fn(u64) -> Option<i64>,
+) -> NotesExport {
+    let date = |at: u64| {
+        let near = !(7200..=79_200).contains(&(at.saturating_add_signed(offset) % 86_400));
+        let offset = near.then(|| offset_at(at)).flatten().unwrap_or(offset);
+        utc_minute(at.saturating_add_signed(offset))[..10].to_string()
+    };
     let (mut files, mut taken) = (Vec::new(), HashSet::new());
     // The number to try next for each title: many notes can share one.
     let mut next = HashMap::<String, usize>::new();
@@ -139,10 +150,8 @@ impl Engine {
     pub fn export_notes(&self) -> Option<NotesExport> {
         let notes = &self.data.contacts.get(self.notes()?)?.messages;
         let t = now();
-        // shortcut: today's offset for every note, so one written within an
-        // hour of midnight across a clock change may get the next day's date.
-        let offset = crate::engine::event_time::utc_offset_at(t).unwrap_or(0);
-        Some(export(notes.iter(), t, i64::from(offset) * 60))
+        let offset = |at| Some(i64::from(crate::engine::event_time::utc_offset_at(at)?) * 60);
+        Some(export(notes.iter(), t, offset(t).unwrap_or(0), offset))
     }
 }
 
@@ -171,7 +180,7 @@ mod tests {
             &long,
         ]
         .map(note);
-        let e = export(notes.iter(), notes[0].at, 0);
+        let e = export(notes.iter(), notes[0].at, 0, |_| None);
         let names: Vec<_> = e.files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(
             names[..7],
@@ -193,7 +202,7 @@ mod tests {
         );
         // Two minutes on by the local clock it is the next day.
         assert_eq!(
-            export(notes.iter(), 0, 120).files[0].0,
+            export(notes.iter(), 0, 120, |_| None).files[0].0,
             "2026-12-27 Shopping.md"
         );
     }
@@ -202,7 +211,7 @@ mod tests {
     #[test]
     fn many_notes_with_one_title() {
         let notes = vec![note("list"); 20_000];
-        let e = export(notes.iter(), 0, 0);
+        let e = export(notes.iter(), 0, 0, |_| None);
         assert_eq!(e.files[19_999].0, "2026-12-26 list (19999).md");
     }
 
@@ -213,7 +222,7 @@ mod tests {
         notes[2].deleted = true;
         notes[3].status = Status::System;
         notes[4].once = Some(crate::data::Once::Gone);
-        let e = export(notes.iter(), 0, 0);
+        let e = export(notes.iter(), 0, 0, |_| None);
         assert_eq!(e.files.len(), 1);
         assert!(left_out(notes.iter()).starts_with("1 note with"));
         assert_eq!(left_out(notes[..1].iter()), "");
@@ -225,7 +234,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("termchat-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut e = export([note("a")].iter(), 0, 0);
+        let mut e = export([note("a")].iter(), 0, 0, |_| None);
         let first = e.save(&dir).unwrap();
         let second = e.save(&dir).unwrap();
         assert_ne!(first, second);
@@ -245,5 +254,15 @@ mod tests {
         assert!(e.save(&dir).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A note at half past midnight in summer time, exported in winter.
+    #[test]
+    fn a_date_keeps_the_clock_of_its_day() {
+        let mut m = note("a");
+        m.at = 1_782_858_600; // 2026-06-30 22:30 UTC, 2026-07-01 00:30 there
+        let summer = |_| Some(7200);
+        let e = export([m].iter(), 1_798_657_200, 3600, summer);
+        assert!(e.files[0].0.starts_with("2026-07-01"), "{}", e.files[0].0);
     }
 }

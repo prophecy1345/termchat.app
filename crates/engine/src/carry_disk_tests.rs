@@ -43,6 +43,7 @@ async fn a_file_goes_over_a_stick() {
     assert!(says.starts_with("Saved to "), "{says}");
     let files = names(&stick);
     assert_eq!(files.len(), 1);
+    assert!(files[0].extension().is_some_and(|e| e != "part"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

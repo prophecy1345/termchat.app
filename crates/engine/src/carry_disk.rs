@@ -54,17 +54,28 @@ impl Engine {
         }
     }
 
-    /// Saves what contact `key` has not confirmed to a new file in `dir`.
-    // shortcut: an app that quits meanwhile leaves a part of a file, which
-    // opens as "damaged"; write under another name first if people hit it.
+    /// Saves what contact `key` has not confirmed to a new file in `dir`. It
+    /// is `.part` until it is whole: an app may quit meanwhile.
     pub fn carry_save(&mut self, key: &Ed25519Key, dir: &Path) -> Result<(), String> {
         self.carry_free()?;
         let out = self.carry_out(key)?;
-        let (path, file) =
-            data::create_new(dir, &out.name).map_err(|e| format!("cannot save: {e}"))?;
+        let (dir, name) = (dir.to_path_buf(), out.name.clone());
+        let cannot = |e| format!("cannot save: {e}");
+        let (part, file) = data::create_new(&dir, &format!("{name}.part")).map_err(cannot)?;
         let left = out.left.as_ref().map(|l| format!("{l}\n"));
         let work = move || {
-            let wrote = out.save(&path, file)?;
+            let wrote = out.save(&part, file)?;
+            // The name is taken first, so that nothing there is overwritten.
+            let named = data::create_new(&dir, &name).and_then(|(path, _)| {
+                std::fs::rename(&part, &path).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&path);
+                })?;
+                Ok(path)
+            });
+            let path = named.map_err(|e| {
+                let _ = std::fs::remove_file(&part);
+                cannot(e)
+            })?;
             let says = format!(
                 "Saved to {}.\n{}What is in it counts as waiting until the contact confirms it.",
                 path.display(),

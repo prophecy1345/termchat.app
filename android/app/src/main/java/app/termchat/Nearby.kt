@@ -134,7 +134,7 @@ class Nearby(context: Context, private val account: Account) {
             // On neither: only a guest of our own hotspot goes without a network.
             if (network == null && !onHotspot(host)) continue
             val addr = host.hostAddress ?: continue
-            account.nearbyFound(found.serviceName, listOf(addr), found.port.toUShort(), network?.networkHandle?.toULong(), Binder)
+            account.nearbyFound(found.serviceName, listOf(addr), found.port.toUShort(), network?.networkHandle?.toULong(), binder)
             return
         }
     }
@@ -166,12 +166,13 @@ class Nearby(context: Context, private val account: Account) {
     }
 
     /** On a Wi-Fi with no internet Android would call the phone over mobile data. */
-    private object Binder : SocketBinder {
-        // A copy of the descriptor for the same socket: closing it leaves the engine's open.
-        override fun bind(network: ULong, socket: Int) = Build.VERSION.SDK_INT >= 28 && runCatching {
-            ParcelFileDescriptor.fromFd(socket).use {
-                Network.fromNetworkHandle(network.toLong()).bindSocket(it.fileDescriptor)
-            }
+    private val binder = object : SocketBinder {
+        // Network.fromNetworkHandle needs Android 9.
+        @Suppress("DEPRECATION")
+        override fun bind(network: ULong, socket: Int) = runCatching {
+            val wifi = connectivity.allNetworks.first { it.networkHandle.toULong() == network }
+            // A copy of the descriptor for the same socket: closing it leaves the engine's open.
+            ParcelFileDescriptor.fromFd(socket).use { wifi.bindSocket(it.fileDescriptor) }
         }.isSuccess
     }
 

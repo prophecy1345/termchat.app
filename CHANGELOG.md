@@ -3,6 +3,22 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Groups on several of your devices** (ADR-028, amendment of 2026-12-30): your
+  reactions, deleted messages and sent documents show on your other devices too.
+  The bytes of a document stay on the device that sent it, as in chats.
+- **Two devices of one person sending documents at once** no longer break each
+  other's.
+- The line of a document with a disappearing timer goes on your other devices
+  too, not only on the one that sent it.
+- **`termchat recv` through the daemon:** what could not be printed, because the
+  output was closed, waits for the next `recv`.
+- **Carry messages by hand:** a file is named `.part` until it is whole.
+- **Export notes:** a note written near midnight keeps its date after a clock
+  change.
+- **Android 8.1:** phones nearby on the same Wi-Fi connect.
+
 ## 0.104.1
 
 - **Android:** **Answer** and **Decline** of an incoming call stand in the middle
