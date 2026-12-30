@@ -2,6 +2,7 @@
 //! answers the scriptable commands over a Unix socket in the state folder.
 //! One JSON object per line each way; only the daemon's own user gets in.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use termchat_core::proto::GroupId;
 use termchat_engine::Engine;
 use termchat_engine::data::{self, Status};
-use termchat_engine::engine::Happened;
+use termchat_engine::engine::{Fetched, Happened};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
@@ -102,8 +103,40 @@ struct Reader {
     /// It stopped reading: too much waits for its socket, and it goes.
     stalled: bool,
     reply: mpsc::UnboundedSender<String>,
-    /// Records sent and not yet written to its socket.
+    /// Records sent and not yet written to its socket; or, with `handed`,
+    /// not yet confirmed by the client.
     backlog: Arc<AtomicUsize>,
+    /// What it has not confirmed, oldest first; `None` in it: another reader
+    /// got that one too. Not kept for a client that does not confirm.
+    handed: Option<VecDeque<Option<Row>>>,
+    /// It got its last answer, and may still confirm.
+    ended: bool,
+}
+
+type Row = (usize, data::Msg, Fetched);
+
+impl Reader {
+    /// Lets go of what the client printed.
+    fn confirmed(&mut self) {
+        let left = self.backlog.load(Ordering::Relaxed);
+        if let Some(rows) = &mut self.handed {
+            rows.drain(..rows.len().saturating_sub(left));
+        }
+    }
+
+    /// It goes: what it did not print is for the next one.
+    fn give_back(&mut self, e: &mut Engine) {
+        self.confirmed();
+        let rows: Vec<Row> = self
+            .handed
+            .iter_mut()
+            .flatten()
+            .filter_map(Option::take)
+            .collect();
+        if !rows.is_empty() {
+            e.untake(&rows);
+        }
+    }
 }
 
 /// An answer's `ok` key: the last answer to a request has one. Other
@@ -256,6 +289,7 @@ pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Resu
     drop(approvals);
     drop(pages);
     drop(group_readers);
+    readers.iter_mut().for_each(|r: &mut Reader| r.give_back(e));
     // No new commands; what they sent must still reach the relay, as at the
     // end of a one-shot command. systemd waits 90 s before it kills.
     let _ = std::fs::remove_file(&path);
@@ -314,6 +348,8 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
         }
         let (reply, mut answers) = mpsc::unbounded_channel();
         let backlog = Arc::new(AtomicUsize::new(0));
+        // One line back for each record printed: only then is it taken.
+        let confirms = request["cmd"] == "recv" && request["confirms"] == true;
         let dedicated = watch::is_request(&request)
             || request["cmd"] == "ask"
             || request["cmd"] == "ask-secret"
@@ -328,6 +364,26 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
         // Until the last answer, or the client goes away. A client that
         // writes again meanwhile is left alone: its bytes wait for us.
         let mut watch = true;
+        if confirms {
+            let taken = async {
+                let mut lines = (&mut read).lines();
+                while let Ok(Some(_)) = lines.next_line().await {
+                    let _ = backlog
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                }
+            };
+            tokio::select! {
+                () = taken => {}
+                () = async {
+                    while let Some(answer) = answers.recv().await {
+                        if write.write_all(format!("{answer}\n").as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                } => {}
+            }
+            return;
+        }
         loop {
             tokio::select! {
                 answer = answers.recv() => {
@@ -517,6 +573,8 @@ fn handle(
                 stalled: false,
                 reply,
                 backlog,
+                handed: (request["confirms"] == true).then(VecDeque::new),
+                ended: false,
             });
             return;
         }
@@ -581,17 +639,26 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
             None => !p.reply.is_closed(),
         }
     });
-    readers.retain(|r| !r.reply.is_closed());
-    if readers.is_empty() {
+    readers.retain_mut(|r| {
+        r.confirmed();
+        let done = r.ended && r.handed.as_ref().is_none_or(VecDeque::is_empty);
+        let stays = !r.reply.is_closed() && !done;
+        if !stays {
+            r.give_back(e);
+        }
+        stays
+    });
+    if readers.iter().all(|r| r.ended) {
         return;
     }
     // Everyone gets each new message: take once for all, by contact.
     let mut fresh = Vec::new();
-    if readers.iter().any(|r| r.from.is_none()) {
+    let live = || readers.iter().filter(|r| !r.ended);
+    if live().any(|r| r.from.is_none()) {
         fresh = e.take_new(None);
     } else {
         let mut seen = Vec::new();
-        for r in readers.iter() {
+        for r in live() {
             if !seen.contains(&r.from) {
                 seen.push(r.from);
                 fresh.extend(e.take_new(r.from));
@@ -599,7 +666,8 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
         }
     }
     for (i, m, what) in fresh {
-        let wanted = |r: &Reader| r.from.is_none_or(|f| f == i);
+        let wanted = |r: &Reader| !r.ended && r.from.is_none_or(|f| f == i);
+        let only = readers.iter().filter(|r| wanted(r)).count() == 1;
         let files = readers.iter().any(|r| wanted(r) && r.files);
         let line = record(e, i, &m, what, files);
         let mut bare = line.clone();
@@ -608,17 +676,29 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
         }
         for r in readers.iter_mut().filter(|r| wanted(r) && !r.stalled) {
             let v = if r.files { &line } else { &bare };
+            let before = r.got;
             hand(r, v.to_string());
+            if let Some(rows) = &mut r.handed
+                && r.got > before
+            {
+                rows.push_back(only.then(|| (i, m.clone(), what)));
+            }
         }
     }
-    readers.retain(|r| !r.stalled);
-    readers.retain(|r| {
+    readers.retain_mut(|r| {
+        if r.stalled {
+            r.give_back(e);
+        }
+        !r.stalled
+    });
+    readers.retain_mut(|r| {
         let waiting = r.until.is_some_and(|u| r.got == 0 && now < u);
-        if r.follow || waiting {
+        if r.follow || waiting || r.ended {
             return true;
         }
         let _ = r.reply.send(ok(json!({})));
-        false
+        r.ended = true;
+        r.handed.as_ref().is_some_and(|rows| !rows.is_empty())
     });
 }
 
@@ -634,9 +714,8 @@ fn hand(r: &mut Reader, record: String) {
         r.stalled = true;
         return;
     }
-    if r.reply.send(record).is_ok() {
-        r.backlog.fetch_add(1, Ordering::Relaxed);
-    }
+    r.backlog.fetch_add(1, Ordering::Relaxed);
+    let _ = r.reply.send(record);
     r.got += 1;
 }
 
@@ -855,9 +934,12 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
                         if let Some(id) = file {
                             forget(home, "keep_file", &from, id).await;
                         }
-                        // shortcut: lines the daemon already handed us are lost with stdout; a recv over the daemon needs acks to keep them.
                         return Err(f);
                     }
+                }
+                // Printed: the daemon may take it as read.
+                if a.command == "recv" {
+                    let _ = write.write_all(b"\n").await;
                 }
             }
             continue;
@@ -943,7 +1025,7 @@ fn request(a: &Args) -> Result<Value, Fail> {
             }
             json!({
                 "cmd": "recv", "from": a.from, "wait": a.wait, "follow": a.follow,
-                "files": a.save_dir.is_some(),
+                "files": a.save_dir.is_some(), "confirms": true,
             })
         }
         ("watch", [role, peer]) if role == "send" => {
@@ -1048,6 +1130,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What the daemon handed over and the client could not print.
+    #[tokio::test]
+    async fn a_message_not_confirmed_is_for_the_next_reader() {
+        let dir = std::env::temp_dir().join(format!("termchat-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(mut e) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut c = data::Contact {
+            key: [19; 32],
+            ..Default::default()
+        };
+        for id in 1..=3 {
+            let mut m = data::Msg::default();
+            (m.id, m.at, m.unfetched) = (Some(id), id, true);
+            c.messages.push(m);
+        }
+        let i = e.data.push_person(c);
+        let (mut pending, mut readers) = (Vec::new(), Vec::new());
+        let left = |e: &Engine| {
+            let rows = &e.data.contacts[i].messages;
+            rows.iter().filter(|m| m.unfetched).count()
+        };
+        for follow in [false, true] {
+            e.data.contacts[i]
+                .messages
+                .iter_mut()
+                .for_each(|m| m.unfetched = true);
+            let request = json!({"cmd": "recv", "follow": follow, "confirms": true});
+            let (tx, rx) = mpsc::unbounded_channel();
+            let backlog = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&backlog);
+            handle(
+                &mut e,
+                request,
+                tx,
+                backlog,
+                false,
+                &mut pending,
+                &mut readers,
+            );
+            progress(&mut e, &mut pending, &mut readers);
+            assert_eq!((count.load(Ordering::Relaxed), left(&e)), (3, 0));
+            // One was printed, and the command is gone.
+            count.store(2, Ordering::Relaxed);
+            progress(&mut e, &mut pending, &mut readers);
+            assert_eq!(readers.len(), 1);
+            drop(rx);
+            progress(&mut e, &mut pending, &mut readers);
+            assert_eq!((readers.len(), left(&e)), (0, 2));
+            assert!(!e.data.contacts[i].messages[0].unfetched);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_reader_that_stops_reading_is_told_and_let_go() {
         let (reply, mut receive) = mpsc::unbounded_channel();
@@ -1060,6 +1205,8 @@ mod tests {
             stalled: false,
             reply,
             backlog: Arc::new(AtomicUsize::new(0)),
+            handed: None,
+            ended: false,
         };
         // A burst far past any channel buffer, read later: all of it gets through.
         for n in 0..500 {
