@@ -17,6 +17,8 @@ the desktop app.
 - **Carry messages by hand:** a file is named `.part` until it is whole.
 - **Export notes:** a note written near midnight keeps its date after a clock
   change.
+- **Brightness in a book on Android:** on some phones (Xiaomi) the first touch
+  made the screen almost fully bright. It starts from the brightness you have.
 - **Android 8.1:** phones nearby on the same Wi-Fi connect.
 
 ## 0.104.1

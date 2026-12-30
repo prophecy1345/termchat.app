@@ -1,7 +1,10 @@
 package app.termchat
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.provider.Settings
@@ -43,9 +46,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -80,9 +83,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -721,6 +724,15 @@ private class Shown(
     val pick: (Spot, Spot, HighlightView?) -> Selection,
 )
 
+/** The system's brightness, 0 to 1. Its scale ends at 255, but at 4095 on some phones (MIUI). */
+@SuppressLint("DiscouragedApi")
+private fun systemLight(context: Context): Float {
+    val system = Resources.getSystem()
+    val id = system.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val most = if (id == 0) 255 else system.getInteger(id)
+    return (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, most / 2) / most.toFloat()).coerceIn(0f, 1f)
+}
+
 /** A finger up or down along the right edge makes the screen brighter or darker. */
 @Composable
 private fun Modifier.brightening(r: Reading): Modifier {
@@ -731,7 +743,7 @@ private fun Modifier.brightening(r: Reading): Modifier {
             // The handle of a selection may be there.
             if (down.isConsumed || down.position.x < size.width - 40.dp.toPx()) return@awaitEachGesture
             // The eye tells dark steps better: the finger moves the square root.
-            var at = sqrt(r.light ?: (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f))
+            var at = sqrt(r.light ?: systemLight(context))
             val by = { change: PointerInputChange, y: Float ->
                 change.consume()
                 at = (at - y / size.height).coerceIn(0.1f, 1f)
