@@ -135,7 +135,7 @@ Not a new cryptographic protocol: Megolm and Olm as in ADR-027, and device lists
 2. **A removed device leaves its groups itself** when it hears its own list without itself; the admin cannot write to it any more.
 3. **A device joins only groups its own person joined.** The primary sends a new device `OwnGroupJoin` for each of its groups, and the admin's primary does so before inviting its own devices; an invite with nothing like it waits for the person to accept. A roster naming our identity is not enough: the admin signs the roster and could name anyone.
 4. **The admin sends the roster again** with each `GroupDevices`: a new device reads only from that point on.
-5. **Deletes and reactions** made on another device of ours are not mirrored in groups yet; messages are, and since 2026-12-29 edits too (ADR-101, amendment 1).
+5. **Deletes and reactions** made on another device of ours are not mirrored in groups yet; messages are, and since 2026-12-29 edits too (ADR-101, amendment 1). Changed by the amendment of 2026-12-30 below.
 6. **Limits.** The 32 readers of a group are now devices, not people. A move asks the relay for a reader per device at once; past the relay's queue budget for one IP (20 an hour) it waits, as a large removal already did.
 
 ## Implementation notes of 2026-11-19 (maintainer)
@@ -159,3 +159,21 @@ Not a new cryptographic protocol: Megolm and Olm as in ADR-027, and device lists
 **What the relay sees.** One more envelope on our own devices' queues per contact's update, and one envelope per contact once after updating. Over Olm between our devices, as before.
 
 Not a new cryptographic protocol: the same `LinkedContact` over the same Olm sessions.
+
+## Amendment of 2026-12-30 (accepted by the owner): a group looks the same on all of our devices
+
+**Problem.** What we write to a group already reaches our other devices, as it reaches every member's. They show our messages, edits, polls and events, but drop our reactions, our deletes of plain messages and our documents. A message deleted on the phone stays on the laptop.
+
+**Decision.** A device takes these from another device of the same member too:
+
+1. **A delete** of our own message wipes it here. Only our own: nothing changes for others' messages.
+2. **A reaction** counts as ours. Two devices may react at once, so a device also takes its own reaction when the relay sends it back: the last one in the relay's order stays, the same one the other members see.
+3. **A document** shows its line. The bytes stay on the device that sent it, as in chats. A line of a document with a disappearing timer goes when the timer ends; in chats it stayed until now, and that is fixed too.
+
+Leaving a group still counts only from the main device.
+
+**Compatibility.** No new message kind and no new level: the frames are the ones devices get today. What was dropped before the update does not come back. A linked device on an older version goes on dropping them.
+
+**Security.** The same device lists decide who is "ours" as for messages and edits. A stolen linked device could already write and edit in our name; until it is removed, it can now also delete our own messages on our other devices.
+
+**What the relay sees.** Nothing new.

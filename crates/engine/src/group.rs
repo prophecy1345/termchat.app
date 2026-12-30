@@ -3425,6 +3425,24 @@ impl Engine {
         }
     }
 
+    fn heard_reaction(&mut self, g: usize, who: Ed25519Key, id: u64, reaction: Option<u8>) {
+        if reaction.is_some_and(|r| r >= proto::REACTIONS) {
+            return;
+        }
+        let group = &mut self.data.groups[g];
+        let rows = (group.messages.iter()).filter(|m| m.id == Some(id)).count();
+        // ADR-074: the old reaction frame names no author. Once two
+        // rows share an id, no reaction may move to the survivor after
+        // the other one expires.
+        if rows > 1 {
+            group.clear_ambiguous_reactions(id);
+            return;
+        }
+        if (group.messages.iter()).any(|m| m.id == Some(id) && !m.deleted) {
+            group.set_reaction(id, who, reaction);
+        }
+    }
+
     /// What a member wrote in group `g`.
     pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
         // ADR-075: a channel post is read as its inner post, channel known.
@@ -3461,6 +3479,11 @@ impl Engine {
                 } if group == self.data.groups[g].id && writer == device => {
                     self.own_pack_echo(g, (seq, writer, pack))
                 }
+                // Two devices of ours may react at once: the relay's order
+                // decides, as for everyone else (ADR-028, 2026-12-30).
+                Body::React { target, reaction } => {
+                    self.heard_reaction(g, device, target.id, reaction);
+                }
                 _ => {}
             }
             return;
@@ -3476,10 +3499,7 @@ impl Engine {
         let own = self.identity_key();
         let mine = sender == own;
         // The admin's roster and device lists still count from our primary.
-        let change = matches!(body, Body::React { .. } | Body::GroupLeave { .. });
-        if mine && change {
-            // shortcut: deletes and reactions from our other devices
-            // are not mirrored in groups; mirror them if people miss them.
+        if mine && matches!(body, Body::GroupLeave { .. }) {
             return;
         }
         // ADR-078: a member blocked here writes nothing any more, the same
@@ -3817,19 +3837,31 @@ impl Engine {
                     poll.closed = true;
                 }
             }
-            // shortcut: a document sent from another device of ours does not
-            // show here; mirror it as chats do (`own_copy`) if people miss it.
+            // As in a chat (`own_copy`): its line, from the first chunk only.
+            Body::File {
+                id,
+                name,
+                size,
+                index,
+                expires_in,
+                ..
+            } if mine => {
+                let rows = &mut self.data.groups[g].messages;
+                let known = |m: &Msg| m.mine && m.file.as_ref().is_some_and(|f| f.id == id);
+                if index == 0 && !rows.iter().any(known) {
+                    let mut m = super::devices::sent_file(id, name, size, expires_in);
+                    m.channel = posted_in.unwrap_or(proto::GENERAL_CHANNEL);
+                    rows.push(m);
+                }
+            }
             body @ Body::File { .. } => {
                 let file = match &body {
                     Body::File { id, .. } => *id,
                     _ => 0,
                 };
-                if mine {
-                    return;
-                }
                 if self
                     .data
-                    .take_group_chunk(g, sender, posted_in, body, now())
+                    .take_group_chunk(g, (sender, device), posted_in, body, now())
                 {
                     self.unwanted_group_voice(g, sender, file);
                     let channel = self.data.groups[g]
@@ -3910,10 +3942,7 @@ impl Engine {
                 let mut event_deleted = false;
                 let mut author = None;
                 if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
-                    m.id == Some(id)
-                        && !m.deleted
-                        && (m.author == Some(sender)
-                            || (mine && m.mine && (m.poll.is_some() || m.event.is_some())))
+                    m.id == Some(id) && !m.deleted && (m.author == Some(sender) || (mine && m.mine))
                 }) {
                     event_deleted = m.event.is_some();
                     author = m.author;
@@ -3926,29 +3955,9 @@ impl Engine {
                 }
             }
             Body::React { target, reaction } => {
-                if reaction.is_some_and(|r| r >= proto::REACTIONS) {
-                    return;
-                }
-                let group = &mut self.data.groups[g];
-                let rows = group
-                    .messages
-                    .iter()
-                    .filter(|m| m.id == Some(target.id))
-                    .count();
-                // ADR-074: the old reaction frame names no author. Once two
-                // rows share an id, no reaction may move to the survivor after
-                // the other one expires.
-                if rows > 1 {
-                    group.clear_ambiguous_reactions(target.id);
-                    return;
-                }
-                if group
-                    .messages
-                    .iter()
-                    .any(|m| m.id == Some(target.id) && !m.deleted)
-                {
-                    group.set_reaction(target.id, sender, reaction);
-                }
+                // Ours are kept under this device's key (`react_group`).
+                let who = if mine { self.me() } else { sender };
+                self.heard_reaction(g, who, target.id, reaction);
             }
             // ADR-064: the main admin of the list we accepted, and no one
             // else. The bar and the line wait for whoever opens the group.

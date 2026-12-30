@@ -335,10 +335,10 @@ async fn a_file_finishes_what_the_relay_began() {
             data,
         }
     };
-    e[1].data.take_chunk(0, chunk(0), 5);
+    e[1].data.take_chunk(0, [19; 32], chunk(0), 5);
     assert!(read(&mut e[1], &brought).starts_with("1 document from "));
     for index in [1, 2, 0] {
-        assert!(!e[1].data.take_chunk(0, chunk(index), 6));
+        assert!(!e[1].data.take_chunk(0, [19; 32], chunk(index), 6));
     }
     assert_eq!(files(&e[1]).len(), 1);
     assert!(got(&e[1], 0, "plan").unwrap() == bytes(40_000));

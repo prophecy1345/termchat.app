@@ -3599,7 +3599,7 @@ impl Engine {
                     Body::File { id, .. } => Some(*id),
                     _ => None,
                 };
-                if !self.data.take_chunk(i, body, now()) {
+                if !self.data.take_chunk(i, sender, body, now()) {
                     return false;
                 }
                 if let Some(id) = id {
@@ -5782,8 +5782,8 @@ impl Engine {
         password: &str,
         duress: Option<&str>,
     ) -> Result<(), String> {
-        // shortcut: writes the books on the interface thread, up to 256 MiB,
-        // about a second on a computer; split as Android does if it is felt.
+        // shortcut: writes the books on the interface thread, up to 256 MiB in
+        // 0.6 s; if split as on Android, a wipe meanwhile must stop it.
         let written = self.begin_backup(to, password, duress)?.write()?;
         self.finish_backup(written)?;
         self.data.backed_up = true;
@@ -6865,7 +6865,10 @@ pub(crate) mod tests {
             FileMsg::new("a.txt", bytes.len() as u32, Some(bytes.to_vec()), None).unwrap();
         let send = |file: &FileMsg| file.next_chunk(None).unwrap();
         assert!(e.play_group_voice(0, 0).is_err(), "nothing there");
-        assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));
+        assert!(
+            e.data
+                .take_group_chunk(0, ([9; 32], [9; 32]), None, send(&file), 1)
+        );
         assert_eq!(*e.play_group_voice(0, 0).unwrap(), voice);
         // Not before the speaker had it, and saved once.
         let mark = |e: &Engine| e.data.groups[0].messages[0].file.as_ref().unwrap().voice;
@@ -6880,7 +6883,10 @@ pub(crate) mod tests {
         e.data.groups[0].messages[0].mine = true;
         assert!(e.play_group_voice(0, 0).is_err());
         (file.id, file.data.as_mut().unwrap()[200]) = (1, 0);
-        assert!(e.data.take_group_chunk(0, [9; 32], None, send(&file), 1));
+        assert!(
+            e.data
+                .take_group_chunk(0, ([9; 32], [9; 32]), None, send(&file), 1)
+        );
         assert!(e.play_group_voice(0, 1).is_err());
         assert_eq!(
             e.data.groups[0].messages[1].file.as_ref().unwrap().voice,
@@ -7271,6 +7277,7 @@ pub(crate) mod tests {
             data: Some(vec![1; 16_000]),
             large: None,
             carry: None,
+            device: None,
         });
         let c = &mut e.data.contacts[i];
         c.messages = vec![
@@ -8938,6 +8945,7 @@ pub(crate) mod tests {
             data: Some(vec![0; 16_000]),
             large: None,
             carry: None,
+            device: None,
         });
         e.data.contacts[1].messages.push(file);
 
@@ -8984,6 +8992,7 @@ pub(crate) mod tests {
             data: Some(vec![0; 10]),
             large: None,
             carry: None,
+            device: None,
         };
         let msgs = &mut e.data.contacts[0].messages;
         msgs.push(Msg::outgoing_file(file(1, "first.pdf"), None));

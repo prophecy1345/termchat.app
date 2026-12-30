@@ -72,6 +72,7 @@ fn file(id: u32, mine: bool, large: Option<data::Large>) -> Msg {
         book: false,
         voice: Default::default(),
         carry: None,
+        device: None,
     });
     m
 }

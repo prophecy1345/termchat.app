@@ -14,6 +14,36 @@ use termchat_core::{fingerprint, verify_devices};
 /// Messages kept for one device of a contact until we have a session with it.
 const WAITING_PER_DEVICE: usize = 64;
 
+/// The line of a document another device of ours sent, without its bytes.
+pub(super) fn sent_file(id: u32, name: String, size: u32, expires_in: Option<u32>) -> Msg {
+    let at = now();
+    Msg {
+        mine: true,
+        text: name.clone(),
+        at,
+        expires_at: expires_in.map(|s| at + u64::from(s)),
+        status: Status::Sent,
+        file: Some(FileMsg {
+            id,
+            name,
+            size,
+            done: u16::try_from(termchat_core::proto::file_chunks(size)).unwrap_or(u16::MAX),
+            data: None,
+            large: None,
+            picture: false,
+            book: false,
+            voice: Default::default(),
+            carry: None,
+            device: None,
+        }),
+        unfetched: false,
+        poll: None,
+        event: None,
+        once: None,
+        ..Default::default()
+    }
+}
+
 impl Engine {
     /// The primary, or a device on its own: only it links other devices.
     pub fn is_primary(&self) -> bool {
@@ -1313,35 +1343,9 @@ impl Engine {
                 name,
                 size,
                 index: 0,
+                expires_in,
                 ..
-            } => {
-                let total =
-                    u16::try_from(termchat_core::proto::file_chunks(size)).unwrap_or(u16::MAX);
-                c.messages.push(Msg {
-                    mine: true,
-                    text: name.clone(),
-                    at: now(),
-                    expires_at: None,
-                    status: Status::Sent,
-                    file: Some(FileMsg {
-                        id,
-                        name,
-                        size,
-                        done: total,
-                        picture: false,
-                        book: false,
-                        voice: Default::default(),
-                        data: None,
-                        large: None,
-                        carry: None,
-                    }),
-                    unfetched: false,
-                    poll: None,
-                    event: None,
-                    once: None,
-                    ..Default::default()
-                });
-            }
+            } => c.messages.push(sent_file(id, name, size, expires_in)),
             _ => {}
         }
     }

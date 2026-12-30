@@ -433,6 +433,86 @@ async fn group_with_alice_on_two_devices(e: &mut [Box<Engine>]) -> usize {
     g
 }
 
+/// ADR-028, amendment of 2026-12-30.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_looks_the_same_on_both_devices() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-same-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let g = group_with_alice_on_two_devices(&mut e).await;
+    let (alice, bob) = (e[0].me(), e[2].me());
+    e[2].send_group(g, "hello").unwrap();
+    pump(&mut e, |e| {
+        (0..2).all(|n| in_group(&e[n], "hello", false, Some(bob)))
+    })
+    .await;
+    let row = |e: &Engine, text: &str| {
+        let rows = &e.data.groups[0].messages;
+        rows.iter().position(|m| m.text == text).unwrap()
+    };
+    let id = e[0].data.groups[0].messages[row(&e[0], "hello")]
+        .id
+        .unwrap();
+    let seen = |e: &Engine, who| {
+        let list: Vec<_> = e.data.groups[0].reactions_to(id).collect();
+        match list[..] {
+            [(k, r)] if k == who => Some(r),
+            [] => None,
+            _ => panic!("more than one reaction of ours"),
+        }
+    };
+
+    // Put on one, taken back on the other.
+    let n = row(&e[0], "hello");
+    e[0].react_group(0, n, Some(1)).unwrap();
+    pump(&mut e, |e| {
+        seen(&e[1], e[1].me()) == Some(1) && seen(&e[2], alice) == Some(1)
+    })
+    .await;
+    let n = row(&e[1], "hello");
+    e[1].react_group(0, n, None).unwrap();
+    pump(&mut e, |e| {
+        seen(&e[0], e[0].me()).is_none() && seen(&e[2], alice).is_none()
+    })
+    .await;
+    // Both at once: all three end with the same one.
+    let (a, b) = (row(&e[0], "hello"), row(&e[1], "hello"));
+    e[0].react_group(0, a, Some(2)).unwrap();
+    e[1].react_group(0, b, Some(3)).unwrap();
+    pump(&mut e, |e| {
+        let last = seen(&e[2], alice);
+        last.is_some() && seen(&e[0], e[0].me()) == last && seen(&e[1], e[1].me()) == last
+    })
+    .await;
+
+    // A document: its line on the other device, never its bytes.
+    e[1].send_group_file(0, "plan.txt", vec![7; 40_000])
+        .unwrap();
+    pump(&mut e, |e| {
+        in_group(&e[0], "plan.txt", true, None) && in_group(&e[2], "plan.txt", false, Some(alice))
+    })
+    .await;
+    let m = &e[0].data.groups[0].messages[row(&e[0], "plan.txt")];
+    let file = m.file.as_ref().unwrap();
+    assert!(file.complete() && file.data.is_none() && !m.unfetched);
+
+    // A message written on one, deleted on the other; bob's stays.
+    e[0].send_group(0, "oops").unwrap();
+    pump(&mut e, |e| {
+        in_group(&e[1], "oops", true, None) && in_group(&e[2], "oops", false, Some(alice))
+    })
+    .await;
+    let n = row(&e[1], "oops");
+    e[1].delete_group_message(0, n).unwrap();
+    pump(&mut e, |e| {
+        (0..3).all(|n| e[n].data.groups[0].messages.iter().any(|m| m.deleted))
+    })
+    .await;
+    assert!((0..3).all(|n| !e[n].data.groups[0].messages[row(&e[n], "hello")].deleted));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_device_of_a_member_gets_a_reader_and_the_laptop_follows_the_phone() {
     let url = start_relay().await;

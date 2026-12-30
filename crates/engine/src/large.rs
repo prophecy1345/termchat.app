@@ -551,6 +551,7 @@ impl Engine {
                         data: None,
                         large: Some(Large::default()),
                         carry: None,
+                        device: None,
                     }),
                     poll: None,
                     event: None,
@@ -927,6 +928,7 @@ mod tests {
                     ..Default::default()
                 }),
                 carry: None,
+                device: None,
             });
             m
         };

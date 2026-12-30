@@ -31,7 +31,7 @@ After the update to 0.17, link your other devices again: device lists now carry 
 - **Your contacts move**, with your names for them and their verified marks. Each device then talks to each contact on its own.
 - **History does not.** A new device starts with empty chats; older messages stay on the devices that have them.
 - **Incognito contacts stay** on the main device: each is an identity of its own.
-- **Groups** reach every device: accept an invite on one, and your other devices join too. New groups are made on the main device. If someone in a group runs an older version, it cannot read what your linked devices write there.
+- **Groups** reach every device: accept an invite on one, and your other devices join too. New groups are made on the main device. Your messages, reactions and deletes there show on all of them. If someone in a group runs an older version, it cannot read what your linked devices write there.
 - **Documents** reach every device of the contact. Your other devices show that you sent one, but the file itself stays on the device that sent it.
 - **Books**, their places and bookmarks move only if you turn that on on both devices ([Books](books.md#on-your-other-devices)).
 

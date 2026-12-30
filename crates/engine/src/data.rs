@@ -2395,6 +2395,9 @@ pub struct FileMsg {
     /// ADR-097 amendment 2: ours, for a contact it can reach in a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<CarryDoc>,
+    /// Theirs: the device it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Ed25519Key>,
 }
 
 /// ADR-097 amendment 2: a document of ours that can go in a file.
@@ -2481,6 +2484,7 @@ impl FileMsg {
             data,
             large,
             carry: None,
+            device: None,
         })
     }
 
@@ -2872,14 +2876,15 @@ impl Data {
     }
 
     /// One received chunk for contact `i` (ADR-017): in order, one file per
-    /// contact at a time. `true` once the file is whole.
-    pub fn take_chunk(&mut self, i: usize, chunk: Body, at: u64) -> bool {
-        let need = (self.contacts.get(i)).map_or(0, |c| takes(&c.messages, None, &chunk));
+    /// device of theirs at a time. `true` once the file is whole.
+    pub fn take_chunk(&mut self, i: usize, device: Ed25519Key, chunk: Body, at: u64) -> bool {
+        let from = (None, device);
+        let need = (self.contacts.get(i)).map_or(0, |c| takes(&c.messages, from, &chunk));
         let unsaved = self.make_room(need);
         match self.contacts.get_mut(i) {
             Some(c) => take_into(
                 &mut c.messages,
-                None,
+                from,
                 unsaved,
                 proto::GENERAL_CHANNEL,
                 chunk,
@@ -2889,22 +2894,23 @@ impl Data {
         }
     }
 
-    /// One chunk in group `g` from member `author` (ADR-027 amendment).
+    /// One chunk in group `g` from member `author`'s `device` (ADR-027 amendment).
     /// `channel` is the one chunk zero named (ADR-075), if wrapped.
     pub fn take_group_chunk(
         &mut self,
         g: usize,
-        author: Ed25519Key,
+        (author, device): (Ed25519Key, Ed25519Key),
         channel: Option<[u8; 16]>,
         chunk: Body,
         at: u64,
     ) -> bool {
-        let need = (self.groups.get(g)).map_or(0, |g| takes(&g.messages, Some(author), &chunk));
+        let from = (Some(author), device);
+        let need = (self.groups.get(g)).map_or(0, |g| takes(&g.messages, from, &chunk));
         let unsaved = self.make_room(need);
         match self.groups.get_mut(g) {
             Some(group) => take_into(
                 &mut group.messages,
-                Some(author),
+                from,
                 unsaved,
                 channel.unwrap_or(proto::GENERAL_CHANNEL),
                 chunk,
@@ -2987,15 +2993,21 @@ impl Data {
     }
 }
 
-/// The document of `author` that is not whole yet.
-fn coming(msgs: &[Msg], author: Option<Ed25519Key>) -> Option<usize> {
-    let open = |f: &FileMsg| f.data.is_some() && !f.complete();
+/// Who sends a document: its author, in a group, and the device. Two devices
+/// of one person may send at once.
+type From = (Option<Ed25519Key>, Ed25519Key);
+
+/// The document of `author`'s `device` that is not whole yet.
+fn coming(msgs: &[Msg], (author, device): From) -> Option<usize> {
+    // `None`: it began in a version before 0.104.2.
+    let theirs = |f: &FileMsg| f.device.is_none_or(|d| d == device);
+    let open = |f: &FileMsg| f.data.is_some() && !f.complete() && theirs(f);
     msgs.iter()
         .rposition(|m| !m.mine && m.author == author && m.file.as_ref().is_some_and(open))
 }
 
 /// The room `take_into` needs for `chunk`; 0 for one it will not take.
-fn takes(msgs: &[Msg], author: Option<Ed25519Key>, chunk: &Body) -> usize {
+fn takes(msgs: &[Msg], from: From, chunk: &Body) -> usize {
     let Body::File {
         id,
         name,
@@ -3007,7 +3019,7 @@ fn takes(msgs: &[Msg], author: Option<Ed25519Key>, chunk: &Body) -> usize {
     else {
         return 0;
     };
-    let open = coming(msgs, author);
+    let open = coming(msgs, from);
     let mut freed = 0;
     if let Some(f) = open.and_then(|m| msgs[m].file.as_ref()) {
         if (f.id, &f.name, f.size, f.done) == (*id, name, *size, *index) {
@@ -3024,13 +3036,11 @@ fn takes(msgs: &[Msg], author: Option<Ed25519Key>, chunk: &Body) -> usize {
     }
 }
 
-/// A chunk into `msgs`: the file it continues, by `author` in a group, or a
-/// new one at index 0. `true` once the file is whole.
-// shortcut: a group file is put together per member, not per device; two
-// devices of one member sending files at once break each other's.
+/// A chunk into `msgs`: the file it continues, or a new one at index 0.
+/// `true` once the file is whole.
 fn take_into(
     msgs: &mut Vec<Msg>,
-    author: Option<Ed25519Key>,
+    from: From,
     mut unsaved: usize,
     channel: [u8; 16],
     chunk: Body,
@@ -3063,7 +3073,7 @@ fn take_into(
     };
     let too_many =
         |name: &str| format!("{name} was dropped: too many unsaved files, save or discard some");
-    if let Some(m) = coming(msgs, author) {
+    if let Some(m) = coming(msgs, from) {
         if let Some(f) = msgs[m].file.as_mut()
             && (f.id, &f.name, f.size, f.done) == (id, &name, size, index)
             && let Some(bytes) = f.data.as_mut()
@@ -3125,6 +3135,7 @@ fn take_into(
         book: false,
         voice: Default::default(),
         carry: None,
+        device: Some(from.1),
     };
     let whole = file.complete();
     msgs.push(Msg {
@@ -3136,7 +3147,7 @@ fn take_into(
         file: Some(file),
         poll: None,
         event: None,
-        author,
+        author: from.0,
         channel,
         unfetched: true,
         once: None,
@@ -5015,6 +5026,7 @@ mod tests {
             data: Some(bytes),
             large: None,
             carry: None,
+            device: None,
         }
     }
 
@@ -5041,7 +5053,7 @@ mod tests {
         let mut data = one_contact();
         let whole: Vec<bool> = sent
             .into_iter()
-            .map(|c| data.take_chunk(0, c, 100))
+            .map(|c| data.take_chunk(0, [19; 32], c, 100))
             .collect();
         assert_eq!(whole, [false, false, true]);
         let data = Data::from_json(&data.to_json(&[]).unwrap()).unwrap();
@@ -5054,15 +5066,45 @@ mod tests {
     fn chunks_out_of_order_break_the_file() {
         let sent = chunks(outgoing(vec![1; 40_000]));
         let mut data = one_contact();
-        assert!(!data.take_chunk(0, sent[1].clone(), 0));
+        assert!(!data.take_chunk(0, [19; 32], sent[1].clone(), 0));
         assert!(data.contacts[0].messages.is_empty());
-        assert!(!data.take_chunk(0, sent[0].clone(), 0));
-        assert!(!data.take_chunk(0, sent[2].clone(), 0));
+        assert!(!data.take_chunk(0, [19; 32], sent[0].clone(), 0));
+        assert!(!data.take_chunk(0, [19; 32], sent[2].clone(), 0));
         let msgs = &data.contacts[0].messages;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].text, "report.pdf did not arrive whole");
         // A new file after a broken one starts clean.
-        assert!(data.take_chunk(0, chunks(outgoing(vec![2; 10]))[0].clone(), 0));
+        assert!(data.take_chunk(0, [19; 32], chunks(outgoing(vec![2; 10]))[0].clone(), 0));
+    }
+
+    #[test]
+    fn two_devices_of_one_member_send_at_once() {
+        let file = |id| {
+            let mut f = outgoing(vec![id as u8; 40_000]);
+            f.id = id;
+            chunks(f)
+        };
+        let (phone, laptop) = ([1; 32], [2; 32]);
+        let mut data = one_contact();
+        data.groups.push(Group::default());
+        let mut whole = [0; 2];
+        for (a, b) in file(1).into_iter().zip(file(2)) {
+            for (device, c) in [(phone, a), (laptop, b)] {
+                whole[0] += usize::from(data.take_chunk(0, device, c.clone(), 0));
+                let of = (phone, device);
+                whole[1] += usize::from(data.take_group_chunk(0, of, None, c, 0));
+            }
+        }
+        assert_eq!(whole, [2, 2]);
+        assert_eq!(data.contacts[0].messages.len(), 2);
+        // One that began before the update goes on, from whichever device.
+        let mut data = one_contact();
+        let pieces = file(3);
+        data.take_chunk(0, phone, pieces[0].clone(), 0);
+        let begun = data.contacts[0].messages[0].file.as_mut().unwrap();
+        begun.device = None;
+        data.take_chunk(0, phone, pieces[1].clone(), 0);
+        assert!(data.take_chunk(0, phone, pieces[2].clone(), 0));
     }
 
     /// Review 2026-11-29: a second member reusing a document's id would make
@@ -5072,9 +5114,9 @@ mod tests {
         let mut data = Data::default();
         data.groups.push(Group::default());
         let first = chunks(outgoing(vec![1; 10]))[0].clone();
-        assert!(data.take_group_chunk(0, [1; 32], None, first, 0));
+        assert!(data.take_group_chunk(0, ([1; 32], [1; 32]), None, first, 0));
         let again = chunks(outgoing(vec![2; 10]))[0].clone();
-        assert!(!data.take_group_chunk(0, [2; 32], None, again, 0));
+        assert!(!data.take_group_chunk(0, ([2; 32], [2; 32]), None, again, 0));
         assert_eq!(data.groups[0].messages.len(), 1);
     }
 
@@ -5125,14 +5167,17 @@ mod tests {
         let last = (MAX_UNSAVED / max) as u32 - 1;
         for id in 0..=last {
             if id == last {
-                d.take_chunk(0, file(id)[0].clone(), 0);
+                d.take_chunk(0, [19; 32], file(id)[0].clone(), 0);
             }
-            let whole = file(id).into_iter().map(|c| d.take_chunk(0, c, 0)).last();
+            let whole = file(id)
+                .into_iter()
+                .map(|c| d.take_chunk(0, [19; 32], c, 0))
+                .last();
             assert_eq!(whole, Some(true), "file {id}");
         }
         let kept = d.contacts[0].messages.last().unwrap().file.as_ref();
         assert_eq!(kept.unwrap().data, Some(vec![last as u8; max]));
-        assert!(!d.take_chunk(0, file(last + 1)[0].clone(), 0));
+        assert!(!d.take_chunk(0, [19; 32], file(last + 1)[0].clone(), 0));
         let note = &d.contacts[0].messages.last().unwrap().text;
         assert!(note.contains("too many unsaved files"), "{note}");
     }
@@ -5149,18 +5194,18 @@ mod tests {
             assert!(
                 big(id)
                     .into_iter()
-                    .map(|c| data.take_chunk(0, c, 0))
+                    .map(|c| data.take_chunk(0, [19; 32], c, 0))
                     .last()
                     .unwrap()
             );
         }
-        assert!(!data.take_chunk(0, big(9)[0].clone(), 0));
+        assert!(!data.take_chunk(0, [19; 32], big(9)[0].clone(), 0));
         let last = data.contacts[0].messages.last().unwrap();
         assert_eq!(last.status, Status::System);
         assert!(last.text.contains("too many unsaved files"));
         // Discarding one makes room again.
         data.contacts[0].messages[0].file.as_mut().unwrap().data = None;
-        assert!(!data.take_chunk(0, big(10)[0].clone(), 0));
+        assert!(!data.take_chunk(0, [19; 32], big(10)[0].clone(), 0));
         assert_eq!(
             data.contacts[0].messages.last().unwrap().status,
             Status::Received
@@ -5177,17 +5222,17 @@ mod tests {
         };
         let (a, b) = (file(1), file(2));
         let mut data = one_contact();
-        let need = |data: &Data, c: &Body| takes(&data.contacts[0].messages, None, c);
+        let need = |data: &Data, c: &Body| takes(&data.contacts[0].messages, (None, [19; 32]), c);
         assert_eq!((need(&data, &a[0]), need(&data, &a[1])), (40_000, 0));
-        data.take_chunk(0, a[0].clone(), 1);
+        data.take_chunk(0, [19; 32], a[0].clone(), 1);
         assert_eq!((need(&data, &a[1]), need(&data, &a[2])), (16_000, 0));
         // Another one, or the same from its start, frees the first.
         assert_eq!((need(&data, &a[0]), need(&data, &b[0])), (24_000, 24_000));
-        data.take_chunk(0, a[1].clone(), 1);
-        data.take_chunk(0, a[2].clone(), 1);
+        data.take_chunk(0, [19; 32], a[1].clone(), 1);
+        data.take_chunk(0, [19; 32], a[2].clone(), 1);
         assert_eq!((need(&data, &a[0]), need(&data, &b[0])), (0, 40_000));
         // The same id in a group is another document.
-        assert_eq!(takes(&[], Some([9; 32]), &a[0]), 40_000);
+        assert_eq!(takes(&[], (Some([9; 32]), [9; 32]), &a[0]), 40_000);
     }
 
     /// Audit 2026-12-25: put together in one buffer, also after a restart,
@@ -5198,7 +5243,7 @@ mod tests {
         let pieces = chunks(outgoing(vec![7; 100_000]));
         let mut at = None;
         for piece in pieces {
-            data.take_chunk(0, piece, 1);
+            data.take_chunk(0, [19; 32], piece, 1);
             let bytes = data.contacts[0].messages[0].file.as_mut().unwrap();
             let bytes = bytes.data.as_mut().unwrap();
             // The first one keeps its own size, as one from the state file.
@@ -5229,8 +5274,8 @@ mod tests {
             let at = if id == 2 { 1 } else { 10 + u64::from(id) };
             for c in file(id, &voice) {
                 match id {
-                    2 => data.take_group_chunk(0, [9; 32], None, c, at),
-                    _ => data.take_chunk(0, c, at),
+                    2 => data.take_group_chunk(0, ([9; 32], [9; 32]), None, c, at),
+                    _ => data.take_chunk(0, [19; 32], c, at),
                 };
             }
         }
@@ -5243,7 +5288,7 @@ mod tests {
         };
         let there = |mark| (mark, Some(5_000), false);
         // None heard: the new one does not come in, as for any document.
-        assert!(!data.take_chunk(0, file(20, &voice)[0].clone(), 50));
+        assert!(!data.take_chunk(0, [19; 32], file(20, &voice)[0].clone(), 50));
         let note = |data: &Data| data.contacts[0].messages.last().unwrap().text.clone();
         assert!(note(&data).contains("too many unsaved files"));
 
@@ -5257,7 +5302,7 @@ mod tests {
         hear(&mut data, 1);
         hear(&mut data, 2);
         for c in file(21, &voice) {
-            data.take_chunk(0, c, 51);
+            data.take_chunk(0, [19; 32], c, 51);
         }
         assert_eq!(state(&data, 2), (VoiceMark::Gone, None, true));
         assert_eq!(state(&data, 1), there(VoiceMark::Heard));
@@ -5266,7 +5311,7 @@ mod tests {
         // The one left is not enough for a larger document: nothing goes.
         let large = vec![0; termchat_proto::MAX_FILE_BYTES as usize];
         for c in file(22, &large) {
-            data.take_chunk(0, c, 52);
+            data.take_chunk(0, [19; 32], c, 52);
         }
         assert!(note(&data).contains("too many unsaved files"));
         assert_eq!(state(&data, 1), there(VoiceMark::Heard));
@@ -5274,11 +5319,11 @@ mod tests {
         // one that is here already cost nothing.
         let left = MAX_UNSAVED - data.unsaved();
         for c in file(23, &vec![0; left - 100]) {
-            data.take_chunk(0, c, 53);
+            data.take_chunk(0, [19; 32], c, 53);
         }
         for id in [22, 1] {
             for c in file(id, &large) {
-                data.take_chunk(0, c, 54);
+                data.take_chunk(0, [19; 32], c, 54);
             }
             assert_eq!(state(&data, 1), there(VoiceMark::Heard), "{id}");
         }
@@ -5300,7 +5345,7 @@ mod tests {
         let mut whole = 0;
         for c in &big {
             for i in 0..9 {
-                whole += usize::from(data.take_chunk(i, c.clone(), 0));
+                whole += usize::from(data.take_chunk(i, [19; 32], c.clone(), 0));
             }
         }
         assert!(data.unsaved() <= MAX_UNSAVED, "{}", data.unsaved());
@@ -5554,6 +5599,7 @@ mod tests {
                 data,
                 large: None,
                 carry: None,
+                device: None,
             });
             m
         };

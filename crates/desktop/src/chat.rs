@@ -5213,6 +5213,7 @@ pub(crate) mod tests {
                         book: false,
                         voice: Default::default(),
                         carry: None,
+                        device: None,
                     });
                     m
                 },

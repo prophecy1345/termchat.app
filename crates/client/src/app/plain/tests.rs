@@ -121,6 +121,7 @@ async fn spoken_events_and_stable_numbers() {
         book: false,
         voice: Default::default(),
         carry: None,
+        device: None,
     });
     m.engine.data.contacts[i].messages.push(file);
     assert_eq!(
