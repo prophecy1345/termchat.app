@@ -1001,7 +1001,7 @@ async fn a_book_added_again_replaces_the_old_copy() {
 /// ADR-104: the look of a page and the order of the list are kept.
 #[tokio::test]
 async fn the_list_has_the_order_asked_for() {
-    let (mut e, state) = offline("shelf-order");
+    let (mut e, dir) = offline("shelf-order");
     let mut named = |title: &str, author: &str| {
         let mut b = book(1);
         (b.title, b.author) = (title.into(), author.into());
@@ -1034,5 +1034,5 @@ async fn the_list_has_the_order_asked_for() {
     assert_eq!(order(&e), [gamma, alpha, beta]);
     e.set_book_order(BookOrder::Recent).unwrap();
     assert_eq!(order(&e), [beta, alpha, gamma]);
-    let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
