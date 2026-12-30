@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done, no button in the apps yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is not measured on a phone yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -175,3 +175,12 @@ Measured with the engine, the codec and our relay's code on one Mac, in a Linux 
 The first picture came 0.45–0.53 seconds after **Camera**. Damaged pictures through the decoder without SIMD: 375,360, no panic, 12 ms at most for one.
 
 **Not measured:** our relay on its server, a real camera, x86 processors.
+
+## Amendment 3: the camera of a phone
+
+Status: **accepted** 2026-12-30.
+
+- **Pictures say which way is up.** A phone is held upright, and its camera gives a picture lying on its side. The two sizes stay as they are; bits 2 and 3 of a picture's `kind`, inside the encryption, say by how many quarter turns clockwise the other side turns it before showing. Black bars at the sides would waste two thirds of the picture. No released version sends video yet, so nothing old breaks.
+- **The camera works only while the call is on the screen.** When the app goes to the background or the phone locks, our camera goes off and the voice goes on. So Android gets no permission to film in the background.
+- **Over the lock screen there is no video:** neither **Camera** nor **Show**, as the name of the caller is not shown there either.
+- **A contact's pictures are decoded in the isolated process** of ADR-044, which hands back only pixels of a checked size.

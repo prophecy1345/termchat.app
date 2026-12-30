@@ -6,6 +6,7 @@ fn picture(n: usize, size: usize, whole: Option<VideoStep>) -> Picture {
     let slice = (0..size).map(|i| (i * 7 + n) as u8).collect::<Vec<_>>();
     Picture {
         whole,
+        turn: (n % 4) as u8,
         slice: Zeroizing::new(slice),
     }
 }
@@ -149,11 +150,21 @@ fn a_new_camera_starts_a_new_stream() {
     p.a.set_camera(false);
     p.a.set_camera(true);
     let sent = p.film(500).unwrap();
+    assert!(p.b.their_camera && p.b.show);
     let mut came = Vec::new();
     for _ in 0..5 {
         came.extend(p.tick(true, true).1);
     }
     assert!(came == [sent]);
+    // Off for real: the next time they press Show again.
+    p.a.set_camera(false);
+    p.tick(true, true);
+    assert!(!p.b.their_camera && !p.b.show);
+    p.a.set_camera(true);
+    p.film(500);
+    for _ in 0..5 {
+        assert!(p.tick(true, true).1.is_empty());
+    }
 }
 
 /// Amendment 1: a pause, a step down, then off; a short trouble costs a step.
@@ -183,6 +194,22 @@ fn a_stuck_line_ends_the_camera_and_a_short_one_does_not() {
     assert!(p.a.step == VideoStep::High && !p.a.too_slow);
 }
 
+#[test]
+fn a_slow_device_goes_one_step_down() {
+    let mut p = Pair::new();
+    p.film(2000);
+    p.tick(true, true);
+    p.a.slower();
+    p.a.slower();
+    assert!(p.a.camera);
+    let mut came = Vec::new();
+    for _ in 0..6 {
+        p.film(2000);
+        came.extend(p.tick(true, true).1);
+    }
+    assert_eq!(came[0].whole, Some(VideoStep::Low));
+}
+
 /// A picture encoded for a step that changed meanwhile would not decode.
 #[test]
 fn a_picture_nobody_wants_now_is_dropped() {
@@ -209,6 +236,7 @@ fn strange_packets_do_nothing() {
     let huge = [&[0][..], &u32::MAX.to_le_bytes(), &[1; 50]].concat();
     let empty = [1, 0, 0, 0, 0, 1, 1];
     let kind = [3, 1, 0, 0, 0, 1];
+    let turn = [16, 1, 0, 0, 0, 1];
     for p in [
         vec![],
         vec![1; VIDEO_HEAD - 1],
@@ -218,6 +246,7 @@ fn strange_packets_do_nothing() {
         packet(0, 55, &huge),
         packet(0, 7, &empty),
         packet(0, 6, &kind),
+        packet(0, 6, &turn),
         packet(NO_PICTURE, 10, &[1; 10]),
     ] {
         let mut flow = Flow::new();

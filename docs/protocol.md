@@ -373,17 +373,19 @@ R -> C  CallEnded | Error { code }
   Megolm index than the last one.
 - It begins with 9 bytes, numbers little-endian: `seen: u32`, one more than the
   Megolm index of the last packet that came from the other side, 0 for none;
-  `flags: u8`, 1 = the camera is on, 2 = a whole picture is needed; `first: u16`,
+  `flags: u8`, 1 = the camera is on, 2 = a whole picture is needed,
+  4 = a new stream begins after this packet; `first: u16`,
   where in the data the first picture that begins in this packet begins, 65535 for
   none; `used: u16`, the length of the data. Then the data and zeros.
 - The data of all packets is one stream of pictures: `kind: u8` (0 = needs the
-  pictures before it, 1 = whole, 640×360, 2 = whole, 352×288), `len: u32`, at most
+  pictures before it, 1 = whole, 640×360, 2 = whole, 352×288; plus 4 for each
+  quarter turn clockwise, at most three, to show it upright), `len: u32`, at most
   256 KiB, and one H.264 slice without its start code. Its first byte is 0x65 for a
-  whole picture, else 0x61. The headers of the two streams are fixed and never sent
+  whole picture, else 0x61. Colours are BT.601 over the full range. The headers of the two streams are fixed and never sent
   (`crates/video/src/lib.rs`).
 - A missing index breaks the stream: the receiver waits for a whole picture and asks
   for one. The sender answers a request only if `seen` is past the packet that ended
-  the last whole one. A new stream follows a packet that says the camera is off.
+  the last whole one. A new stream follows a packet with flag 4.
 - A packet not seen for 1.5 seconds: the sender pauses and goes to the smaller size,
   and if that stays stuck for about ten seconds, turns the camera off.
 - Past 16 packets a second the relay drops what comes.

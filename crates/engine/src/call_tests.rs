@@ -419,6 +419,7 @@ async fn film(e: &mut [Box<Engine>], camera: &CallCamera, screen: &mut CallScree
         if let Some((step, whole)) = camera.want() {
             camera.send(&termchat_core::Picture {
                 whole: whole.then_some(step),
+                turn: 0,
                 slice: Zeroizing::new(vec![7; 5000]),
             });
         }

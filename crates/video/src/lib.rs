@@ -25,6 +25,78 @@ pub struct Frame {
     pub v: Vec<u8>,
 }
 
+/// One plane of a camera's picture: bytes from one row, and from one point,
+/// to the next.
+#[derive(Clone, Copy)]
+pub struct Plane<'a> {
+    pub bytes: &'a [u8],
+    pub row: usize,
+    pub point: usize,
+}
+
+impl Frame {
+    /// The middle of a camera's picture, `width` × `height` in 4:2:0, at the
+    /// size of `step`. `None`: a plane is shorter than it says.
+    pub fn of_camera(
+        step: VideoStep,
+        (width, height): (usize, usize),
+        [y, u, v]: [Plane; 3],
+    ) -> Option<Self> {
+        let (w, h) = step.size();
+        // The largest part of the same shape.
+        let (cut_w, cut_h) = match width * h >= height * w {
+            true => (height * w / h, height),
+            false => (width, width * h / w),
+        };
+        let (left, top) = ((width - cut_w) / 2, (height - cut_h) / 2);
+        // shortcut: the nearest point, so fine lines flicker a little when the
+        // camera's picture is larger; average the points if it shows.
+        let plane = |p: Plane, half: usize| {
+            let columns: Vec<_> = (0..w / half)
+                .map(|x| (left + x * half * cut_w / w) / half * p.point)
+                .collect();
+            let mut out = Vec::with_capacity(w / half * (h / half));
+            for row in 0..h / half {
+                let row = (top + row * half * cut_h / h) / half * p.row;
+                let row = p.bytes.get(row..)?;
+                for &x in &columns {
+                    out.push(*row.get(x)?);
+                }
+            }
+            Some(out)
+        };
+        Some(Self {
+            width: w,
+            height: h,
+            y: plane(y, 1)?,
+            u: plane(u, 2)?,
+            v: plane(v, 2)?,
+        })
+    }
+
+    /// Red, green, blue and an opaque alpha for each point: BT.601, the full
+    /// range, as cameras of phones give it.
+    pub fn rgba(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.y.len() * 4);
+        for (n, row) in self.y.chunks(self.width).enumerate() {
+            let at = n / 2 * (self.width / 2);
+            for (x, &y) in row.iter().enumerate() {
+                let y = i32::from(y) << 16;
+                let u = i32::from(self.u[at + x / 2]) - 128;
+                let v = i32::from(self.v[at + x / 2]) - 128;
+                let light = |c: i32| ((y + c + (1 << 15)) >> 16).clamp(0, 255) as u8;
+                out.extend([
+                    light(91_881 * v),
+                    light(-22_554 * u - 46_802 * v),
+                    light(116_130 * u),
+                    255,
+                ]);
+            }
+        }
+        out
+    }
+}
+
 const START: [u8; 4] = [0, 0, 0, 1];
 /// The first byte of the slice of a whole picture, and of any other.
 const WHOLE: u8 = 0x65;
@@ -105,6 +177,7 @@ impl Encoder {
         let slice = rest.strip_prefix(&START).ok_or(CodecError)?;
         let picture = Picture {
             whole,
+            turn: 0,
             slice: Zeroizing::new(slice.to_vec()),
         };
         match known(&picture) {

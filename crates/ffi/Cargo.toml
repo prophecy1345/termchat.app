@@ -23,6 +23,7 @@ required-features = ["bindgen"]
 termchat-core = { path = "../core" }
 termchat-engine = { path = "../engine", default-features = false }
 termchat-voice = { path = "../voice" }
+termchat-video = { path = "../video" }
 thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "time"] }
 uniffi = "0.32.2"

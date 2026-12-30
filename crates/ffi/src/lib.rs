@@ -28,6 +28,7 @@ uniffi::setup_scaffolding!();
 mod books;
 mod call;
 mod silence;
+mod video;
 mod voice;
 
 /// How often the relay's events are taken in.

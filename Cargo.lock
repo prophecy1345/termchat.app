@@ -7362,6 +7362,7 @@ version = "0.103.0"
 dependencies = [
  "termchat-core",
  "termchat-engine",
+ "termchat-video",
  "termchat-voice",
  "thiserror 2.0.21",
  "tokio",

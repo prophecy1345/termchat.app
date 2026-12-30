@@ -69,7 +69,7 @@ class Model(private val context: Context) : Listener {
     val resume = ResumeStore(context.applicationContext, java.io.File(context.filesDir, "resume"))
     /** ADR-097: a file carried by hand on its way to or from where the person keeps it; only ciphertext. */
     val carried get() = java.io.File(context.cacheDir, "carried") // a wipe takes the folder: asked for anew
-    private val main = Handler(Looper.getMainLooper())
+    internal val main = Handler(Looper.getMainLooper())
     /** ADR-099: the voice message being recorded or played. */
     val voices = Voices(context, this, main)
 
@@ -197,6 +197,13 @@ class Model(private val context: Context) : Listener {
     var callMuted by mutableStateOf(false)
         private set
     var callLoud by mutableStateOf(false)
+        private set
+
+    /** ADR-107: video in calls; off by default. */
+    var videoOn by mutableStateOf(prefs.getBoolean("video", false))
+        private set
+    /** The pictures of the call of now, from the first camera on. */
+    var video by mutableStateOf<CallPictures?>(null)
         private set
 
     /** ADR-099: record voice messages; off by default. Received ones play either way. */
@@ -414,6 +421,21 @@ class Model(private val context: Context) : Listener {
         changed()
     }
 
+    fun videoOn(on: Boolean) {
+        videoOn = on
+        prefs.edit().putBoolean("video", on).apply()
+        account?.setVideo(on)
+        changed()
+    }
+
+    fun camera(id: ULong, on: Boolean) {
+        val a = account ?: return
+        runCatching { a.setCamera(id, on) }.onFailure { if (on) note = it.message ?: "$it" }
+        changed()
+    }
+
+    fun showVideo(id: ULong, on: Boolean) { account?.showVideo(id, on); changed() }
+
     fun startCall(index: UInt, fingerprint: String) {
         val a = account ?: return
         runCatching { a.startCall(index, fingerprint) }.onSuccess { callKeeps() }.onFailure { note = it.message ?: "$it" }
@@ -463,6 +485,12 @@ class Model(private val context: Context) : Listener {
             callMuted = false
             callLoud = false
         }
+        a?.callVideo()?.let { pictures ->
+            video = CallPictures(context, pictures) { why -> main.post { note = "their video cannot be shown: $why"; now?.let { showVideo(it.id, false) } } }.also { it.start() }
+        }
+        if (now?.video == null) video = null
+        if (now?.video?.shown != true) video?.clear()
+        sound?.ear(now?.video?.run { ours || shown } != true)
         // The time counts again from the end of the call.
         if (now == null && was != null && !visible) armLock()
     }
@@ -754,6 +782,7 @@ class Model(private val context: Context) : Listener {
         a.setNearby(nearbyOn)
         a.setCarry(carryOn)
         a.setCalls(callsOn)
+        a.setVideo(videoOn)
         a.setNoVoice(noVoiceOn)
         nearbySync()
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)

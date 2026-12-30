@@ -47,7 +47,7 @@ fuzz_target!(|data: &[u8]| {
             let first = if n == 0 { 0x65 } else { 0x61 };
             let slice = [&[first], slice].concat().into();
             let whole = (n == 0).then_some(step);
-            let _ = decoder.decode(&Picture { whole, slice });
+            let _ = decoder.decode(&Picture { whole, turn: 0, slice });
         }
         return;
     }

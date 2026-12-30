@@ -445,6 +445,15 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             )
         }
     }
+    // ADR-107: the camera itself is asked for at the first press on Camera.
+    var askVideo by remember { mutableStateOf(false) }
+    if (askVideo) {
+        Confirm(
+            m, "Turn on video in calls?",
+            app.termchat.engine.videoNotice() + "\n\nThe camera works only while the call is on the screen.",
+            "Turn on", { askVideo = false },
+        ) { m.videoOn(true) }
+    }
     // ADR-099.
     var askVoice by remember { mutableStateOf(false) }
     val allowVoice = withMic(m, "nothing can be recorded without it")
@@ -597,6 +606,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         if (a.isPrimary()) "With contacts who turned calls on too, through the relay."
         else "They ring here if your main device has calls on too.",
     ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
+    if (m.callsOn) MenuRow(
+        "Video in calls: ${if (m.videoOn) "on" else "off"}",
+        "With contacts who turned it on too. Up to 180 MB an hour for each camera.",
+    ) { if (m.videoOn) m.videoOn(false) else askVideo = true }
     MenuRow(
         "Record voice messages: ${if (m.voiceOn) "on" else "off"}",
         "A microphone over the message box. Those you receive can be played anyway.",

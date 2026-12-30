@@ -7,18 +7,52 @@ import android.os.Process
 import android.os.SharedMemory
 import android.system.Os
 import android.system.OsConstants
+import app.termchat.engine.VideoDecoder
 import app.termchat.engine.decodePicture
 import java.nio.ByteBuffer
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-/** Isolated image decoder: encoded bytes in, checked RGBA pixels in shared memory out. */
+/** Isolated decoder of images and of the video of calls: encoded bytes in, RGBA pixels in shared memory out. */
 class DecoderService : Service() {
     private val decodeLock = ReentrantLock()
 
     private val binder = object : IDecoderService.Stub() {
         override fun decodeShared(input: SharedMemory, maxPixels: Long, output: SharedMemory): IntArray =
             decodeLock.withLock { decodeLocked(input, maxPixels, output) }
+
+        override fun videoStart(output: SharedMemory) = synchronized(videoLock) {
+            videoStop()
+            video = VideoDecoder()
+            videoOut = output.mapReadWrite()
+            output.close()
+        }
+
+        override fun video(step: Int, slice: ByteArray): Int = synchronized(videoLock) {
+            val out = videoOut ?: return 0
+            val picture = runCatching { video?.decode(step.toUByte(), slice) }.getOrNull() ?: return 0
+            if (picture.rgba.size > out.capacity()) return 0
+            out.position(0)
+            out.put(picture.rgba)
+            if (picture.width == 640u) 1 else 2
+        }
+    }
+
+    // ADR-107: apart from the images, which may take seconds.
+    private val videoLock = Any()
+    private var video: VideoDecoder? = null
+    private var videoOut: ByteBuffer? = null
+
+    private fun videoStop() {
+        video?.destroy()
+        video = null
+        videoOut?.let { runCatching { SharedMemory.unmap(it) } }
+        videoOut = null
+    }
+
+    override fun onDestroy() {
+        synchronized(videoLock) { videoStop() }
+        super.onDestroy()
     }
 
     override fun onCreate() {

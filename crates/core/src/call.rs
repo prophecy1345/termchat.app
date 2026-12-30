@@ -48,6 +48,8 @@ impl VideoStep {
 pub struct Picture {
     /// Stands without the ones before it, and says how good the next are.
     pub whole: Option<VideoStep>,
+    /// Quarter turns clockwise, 0 to 3, that put it upright.
+    pub turn: u8,
     pub slice: Zeroizing<Vec<u8>>,
 }
 

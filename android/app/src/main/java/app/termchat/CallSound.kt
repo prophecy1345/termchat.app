@@ -68,6 +68,13 @@ class CallSound(context: Context, private val voice: CallVoice, private val fail
         ear?.let { if (it.isHeld) it.release() }
     }
 
+    /** Off with video: the phone is not at the ear, and a hand would darken the screen. */
+    fun ear(on: Boolean) {
+        val ear = ear ?: return
+        if (over || on == ear.isHeld) return
+        if (on) @SuppressLint("WakelockTimeout") ear.acquire() else ear.release()
+    }
+
     /** The loudspeaker, or back to the ear or the headset. */
     fun loud(on: Boolean) {
         if (Build.VERSION.SDK_INT < 31) {

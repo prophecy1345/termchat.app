@@ -38,6 +38,7 @@ const NO_PICTURE: u16 = u16::MAX;
 
 const CAMERA: u8 = 1;
 const WHOLE: u8 = 2;
+const CUT: u8 = 4;
 
 /// Both directions of the video, without the network and the codec.
 struct Flow {
@@ -45,7 +46,7 @@ struct Flow {
     step: VideoStep,
     /// The next picture has to be whole.
     whole_due: bool,
-    /// The stream was cut: a packet has to say "off" before it goes on.
+    /// The stream was cut: a packet has to say so before a new one begins.
     cut: bool,
     out: VecDeque<u8>,
     /// Where in `out` pictures begin.
@@ -115,6 +116,14 @@ impl Flow {
         self.cut = true;
     }
 
+    /// This device is too slow for the higher step.
+    fn slower(&mut self) {
+        if self.camera && self.step == VideoStep::High {
+            self.step = VideoStep::Low;
+            self.restart();
+        }
+    }
+
     fn stuck(&self, now: Instant) -> bool {
         (self.away.front()).is_some_and(|(_, sent)| now.duration_since(*sent) > STUCK)
     }
@@ -136,7 +145,7 @@ impl Flow {
             return self.whole_due = true;
         }
         self.begins.push_back(self.out.len());
-        self.out.push_back(kind);
+        self.out.push_back(kind | (p.turn & 3) << 2);
         self.out.extend((p.slice.len() as u32).to_le_bytes());
         self.out.extend(p.slice.iter());
         if kind > 0 {
@@ -149,8 +158,7 @@ impl Flow {
     fn packet(&mut self, number: u32, now: Instant) -> Option<Zeroizing<Vec<u8>>> {
         let stuck = self.camera && self.stuck(now);
         if stuck && self.step == VideoStep::High {
-            self.step = VideoStep::Low;
-            self.restart();
+            self.slower();
         } else if self.step == VideoStep::Low {
             self.trouble = match stuck {
                 true => self.trouble + 2,
@@ -175,10 +183,13 @@ impl Flow {
         let first =
             (self.begins.front().filter(|at| **at < used)).map_or(NO_PICTURE, |a| *a as u16);
         let mut flags = 0;
-        if self.camera && !self.cut {
+        if self.camera {
             flags |= CAMERA;
         }
-        if self.show && self.their_camera && self.lost {
+        if self.cut {
+            flags |= CUT;
+        }
+        if self.show && self.lost {
             flags |= WHOLE;
         }
         self.cut = false;
@@ -220,11 +231,13 @@ impl Flow {
         let gap = number != self.seen;
         self.seen = number.saturating_add(1);
         self.their_camera = flags & CAMERA != 0;
-        if gap || !self.their_camera || !self.show {
+        // Each camera is a press of its own (ADR-107, section 1).
+        self.show &= self.their_camera;
+        if gap || flags & CUT != 0 || !self.show {
             self.miss();
         }
         let mut pictures = Vec::new();
-        if !self.their_camera || !self.show {
+        if !self.show {
             return pictures;
         }
         let Some(mut data) = data.get(..used) else {
@@ -253,7 +266,8 @@ impl Flow {
                 continue;
             };
             let size = u32::from_le_bytes([a, b, c, d]) as usize;
-            if kind > 2 || size == 0 || size > MAX_PICTURE {
+            let (kind, turn) = (kind & 3, kind >> 2);
+            if kind > 2 || turn > 3 || size == 0 || size > MAX_PICTURE {
                 self.miss();
             } else if coming.len() == PREFIX + size {
                 let whole = match kind {
@@ -264,7 +278,7 @@ impl Flow {
                 self.lost &= whole.is_none();
                 if !self.lost {
                     let slice = Zeroizing::new(coming[PREFIX..].to_vec());
-                    pictures.push(Picture { whole, slice });
+                    pictures.push(Picture { whole, turn, slice });
                 }
                 self.coming = Some(Zeroizing::default());
             }
@@ -306,6 +320,7 @@ impl Shared {
 
     pub(crate) fn show(&self, on: bool) {
         let mut flow = self.lock();
+        let on = on && flow.their_camera;
         if on != flow.show {
             flow.show = on;
             flow.miss();
@@ -336,6 +351,11 @@ impl CallCamera {
 
     pub fn send(&self, picture: &Picture) {
         self.0.lock().send(picture);
+    }
+
+    /// Encoding takes too long here: one step down.
+    pub fn slower(&self) {
+        self.0.lock().slower();
     }
 }
 
@@ -456,7 +476,6 @@ async fn pass<S: AsyncRead + AsyncWrite + Unpin>(
 #[doc(hidden)]
 pub fn heard_all(packets: &[u8]) -> usize {
     let mut flow = Flow::new();
-    flow.show = true;
     let mut pictures = 0;
     // The first byte: how far the number jumps, and how long the packet is.
     let (mut number, mut rest) = (0u32, packets);
@@ -464,6 +483,7 @@ pub fn heard_all(packets: &[u8]) -> usize {
         number = number.saturating_add(u32::from(how == 0));
         let size = VIDEO_HEAD + usize::from(how);
         let (packet, more) = more.split_at(size.min(more.len()));
+        flow.show = true;
         pictures += flow.heard(number, packet).len();
         assert!((flow.coming.as_ref()).is_none_or(|c| c.len() < PREFIX + MAX_PICTURE));
         number = number.saturating_add(1);

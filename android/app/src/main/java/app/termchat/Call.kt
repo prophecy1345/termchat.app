@@ -36,14 +36,20 @@ fun micAllowed(context: Context) =
 
 /** Runs what needs the microphone, after asking for it if it is not allowed. */
 @Composable
-internal fun withMic(m: Model, without: String = "a call cannot work without it"): (() -> Unit) -> Unit {
+internal fun withMic(m: Model, without: String = "a call cannot work without it") =
+    withPermission(m, Manifest.permission.RECORD_AUDIO, "Android did not allow the microphone: $without.")
+
+@Composable
+private fun withPermission(m: Model, permission: String, refused: String): (() -> Unit) -> Unit {
     val context = LocalContext.current
     var next by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) next?.invoke() else m.note = "Android did not allow the microphone: $without."
+        if (ok) next?.invoke() else m.note = refused
         next = null
     }
-    return { go -> if (micAllowed(context)) go() else { next = go; ask.launch(Manifest.permission.RECORD_AUDIO) } }
+    return { go ->
+        if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) go() else { next = go; ask.launch(permission) }
+    }
 }
 
 /** ADR-098: the call of now, over every screen; nothing without one. */
@@ -51,6 +57,9 @@ internal fun withMic(m: Model, without: String = "a call cannot work without it"
 internal fun CallBar(m: Model, named: Boolean = true) {
     val call = m.call ?: return
     val mic = withMic(m)
+    val eye = withPermission(m, Manifest.permission.CAMERA, "Android did not allow the camera. The call goes on without it.")
+    // Not over the lock screen (ADR-107, amendment 3).
+    val video = call.video.takeIf { named }
     val who = if (named) call.name else ""
     var seconds by remember(call.seconds) { mutableStateOf(call.seconds?.toLong() ?: 0L) }
     LaunchedEffect(call.state, call.seconds) {
@@ -67,6 +76,14 @@ internal fun CallBar(m: Model, named: Boolean = true) {
             style = Tc.name,
         )
         if (m.account?.tor() == true) Text("Over Tor the voice may lag", style = Tc.small)
+        if (video != null) {
+            if (video.shown) TheirVideo(m, who)
+            if (video.ours) Text("Your camera is on", style = Tc.small.copy(color = Tc.lime))
+            if (video.theirs && !video.shown) Text("$who turned the camera on", style = Tc.small)
+            if (video.tooSlow) Text("Your camera went off: the network is too slow for it", style = Tc.small.copy(color = Tc.warn))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (video?.ours == true) MyCamera(m, call.id)
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (call.state == CallState.RINGING) {
@@ -78,7 +95,12 @@ internal fun CallBar(m: Model, named: Boolean = true) {
                     Flat(if (m.callMuted) "Unmute" else "Mute") { m.muteCall(!m.callMuted) }
                     Flat(if (m.callLoud) "Speaker off" else "Speaker") { m.loudCall(!m.callLoud) }
                 }
+                if (video != null) {
+                    Flat(if (video.ours) "Camera off" else "Camera") { if (video.ours) m.camera(call.id, false) else eye { m.camera(call.id, true) } }
+                    if (video.theirs) Flat(if (video.shown) "Hide" else "Show") { m.showVideo(call.id, !video.shown) }
+                }
             }
+        }
         }
     }
 }

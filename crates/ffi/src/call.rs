@@ -9,6 +9,7 @@ use termchat_engine::{CallAudio, Engine};
 use termchat_voice::{Encoder, PACKET, Player};
 use tokio::sync::mpsc::error::TryRecvError;
 
+use crate::video::VideoView;
 use crate::{Account, Result, runtime};
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub struct CallView {
     pub state: CallState,
     /// Since both hear each other.
     pub seconds: Option<u64>,
+    /// ADR-107; `None`: no button for it.
+    pub video: Option<VideoView>,
 }
 
 /// What a person reads before turning calls on.
@@ -60,6 +63,7 @@ impl Account {
                 CallStage::Talking => CallState::Talking,
             },
             seconds: e.call_time().map(|t| t.as_secs()),
+            video: VideoView::of(&e, &key, stage),
         })
     }
 
