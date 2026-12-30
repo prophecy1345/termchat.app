@@ -58,7 +58,7 @@ A camera takes up to 180 MB an hour, sent by one side and received by the other:
 
 - **The camera went off by itself:** the network could not carry it. The picture first gets smaller, then the camera goes off and the voice goes on. Video needs a better connection than voice: at 3% of lost packets about a fifth of the pictures come late, at 8% it is of no use.
 - **"the video ended" soon after Camera:** the device the other side answered on may have video off, or the relay of the one who called does not carry video. Your own relay needs 0.104.0 or later.
-- **The camera does not open on a computer:** the app says why. On macOS allow it under **Privacy & Security → Camera**, on Windows under **Privacy & security → Camera**. On Linux your user may have to be in the group `video`, and a camera that gives only JPEG pictures is not supported yet.
+- **The camera does not open on a computer:** the app says why. On macOS allow it under **Privacy & Security → Camera**, on Windows under **Privacy & security → Camera**. On Linux your user may have to be in the group `video`, and a camera that gives only JPEG pictures is not supported yet. The camera has not been tried on a real Windows or Linux computer yet: if it fails on yours, [tell us](https://github.com/prophecy1345/termchat.app/issues).
 
 A call takes about 21 MB an hour each way, without video.
 

@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.104.0
+
+- **Video in calls** (ADR-107), on the desktop and Android, between two contacts
+  who both turn it on. Off by default: Settings → Features, under Voice calls.
+  A call starts as voice; **Camera** turns yours on, and the camera of the other
+  side shows only after you press **Show**. End-to-end encrypted, never recorded,
+  not over Tor. Up to 180 MB an hour for each camera.
+- Checked in real calls on a Mac with a virtual camera and on an Android phone.
+  **On Windows and Linux** the camera has not been tried on a real computer yet:
+  if it does not open, the app says why and the voice goes on.
+- **Linux desktop:** two holes in the D-Bus library are closed (RUSTSEC-2026-0740
+  and 0741): a message on the bus could use up memory or close the app.
+- **Your own relay** needs this version to carry video. `--video` sets how many
+  calls may have it at once (20), `--video 0` turns it off.
+
 ## 0.103.0
 
 - **If I go silent** (ADR-106): a message for up to five contacts that goes out
