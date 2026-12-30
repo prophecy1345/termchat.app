@@ -1,5 +1,6 @@
 package app.termchat
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -61,6 +62,7 @@ class Main : ComponentActivity() {
     }
 
     /** ADR-104: up is a page back, down a page on. A held key turns one page. */
+    @SuppressLint("RestrictedApi") // Lint takes the method of Activity for one of androidx.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) model.here()
         val by = when (event.keyCode) {

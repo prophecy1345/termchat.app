@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Made by UniFFI: it looks whether Cleaner is there before using it. -->
+    <issue id="NewApi">
+        <ignore path="**/termchat_ffi.kt" />
+    </issue>
+</lint>

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.PersistableBundle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -460,7 +461,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     if (askVoice) {
         Confirm(m, "Turn on voice messages?", app.termchat.engine.voiceNotice(), "Turn on", { askVoice = false }) { allowVoice { m.voiceOn(true) } }
     }
-    val activity = LocalContext.current as android.app.Activity
+    val activity = LocalActivity.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
             if (ok) { UnifiedPush.register(context); m.syncPush() }
