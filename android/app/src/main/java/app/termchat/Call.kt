@@ -100,6 +100,24 @@ internal fun CallScreen(m: Model, chat: (() -> Unit)?) {
     }
 }
 
+/** Somebody calls: two wide buttons in the middle of the screen, easy to hit. */
+@Composable
+private fun Ringing(m: Model, call: CallView, named: Boolean) {
+    val mic = withMic(m)
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CallWords(m, call, named)
+        val wide = Modifier.fillMaxWidth().heightIn(min = 64.dp)
+        Flat("Answer", modifier = wide) { mic { m.answerCall(call.id) } }
+        Flat("Decline", color = Tc.danger, modifier = wide) { m.hangUp(call.id) }
+        // A note can say more than a stranger may read.
+        if (named && m.note.isNotEmpty()) Text(m.note, style = Tc.small)
+    }
+}
+
 @Composable
 private fun CallWords(m: Model, call: CallView, named: Boolean) {
     val video = call.video.takeIf { named }
@@ -178,8 +196,10 @@ class CallActivity : ComponentActivity() {
         setContent {
             TermchatTheme {
                 Surface(Modifier.fillMaxSize()) {
+                    val call = model.call
+                    if (call?.state == CallState.RINGING) Ringing(model, call, named = !locked)
                     // Back leads to the chats, so no button for them here.
-                    if (!locked && model.callVideoOn) CallScreen(model, null)
+                    else if (!locked && model.callVideoOn) CallScreen(model, null)
                     else Column(Modifier.safeDrawingPadding(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         CallBar(model, named = !locked)
                         // A note can say more than a stranger may read.
