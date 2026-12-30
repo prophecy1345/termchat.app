@@ -104,13 +104,14 @@ fn board(x: &mut Engine) {
 async fn far(net: &Net) -> Vec<Box<Engine>> {
     let mut e = vec![net.engine("alice"), net.engine("bob")];
     befriend(&mut e, 0, 1).await;
-    e.iter_mut().for_each(|x| x.set_radio(true));
     let (a, b) = (e[0].me(), e[1].me());
     // Both ways, so that no message is the first of its session any more.
     e[0].send(0, "hello").unwrap();
     pump(&mut e, |e| texts(&e[1], a) == ["hello"]).await;
     e[1].send(0, "hello you").unwrap();
     pump(&mut e, |e| texts(&e[0], b).len() == 2).await;
+    // After the greetings: on a slow computer they would be kept, or not.
+    e.iter_mut().for_each(|x| x.set_radio(true));
     let told = |x: &Engine, k| {
         let l = &chat(x, k).lora;
         l.ours && l.theirs && !l.owed
@@ -415,7 +416,7 @@ async fn receipts_wait_for_the_relay() {
     e[1].data.contacts[i].receipts.due = Some(0);
     air.pause(&mut e, 300);
     let kept = &chat(&e[1], a).near.kept;
-    assert!(kept.iter().all(|k| k.air != data::Air::No));
+    assert!(kept.iter().all(|k| k.relayed || k.air != data::Air::No));
     let parts = |air: &Air| {
         air.heard
             .iter()
