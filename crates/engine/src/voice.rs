@@ -22,7 +22,7 @@ pub const PACKET_TIME: Duration = Duration::from_millis(60);
 /// What goes out while the microphone has nothing. No Opus frame is all zeros.
 const NOTHING: [u8; CALL_VOICE] = [0; CALL_VOICE];
 /// Both have to be in the room by then; the relay waits as long.
-pub(crate) const JOIN: Duration = Duration::from_secs(60);
+const JOIN: Duration = Duration::from_secs(60);
 /// Between two tries to reach the relay.
 const AGAIN: Duration = Duration::from_secs(1);
 /// Voice never pauses: a line silent this long is dead.

@@ -29,6 +29,18 @@ pub fn show(ctx: &egui::Context, unread: u64) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 }
 
+/// The person hid the whole app (Cmd+H), which is not "minimized".
+#[cfg(target_os = "macos")]
+pub fn app_hidden() -> bool {
+    objc2::MainThreadMarker::new()
+        .is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isHidden())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn app_hidden() -> bool {
+    false
+}
+
 /// Asks macOS once for permission to notify, so the first message already
 /// comes with the app's own icon. Nothing to ask elsewhere.
 #[cfg(target_os = "macos")]

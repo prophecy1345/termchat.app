@@ -3403,7 +3403,14 @@ impl Chat {
                             hint(
                                 ui,
                                 p,
-                                "The camera is off until you press Camera. Up to 180 MB an hour for each camera.",
+                                match self.engine.is_primary() {
+                                    true => {
+                                        "The camera is off until you press Camera. Up to 180 MB an hour for each camera."
+                                    }
+                                    false => {
+                                        "Only if your main device has it on too. Up to 180 MB an hour for each camera."
+                                    }
+                                },
                             );
                         }
                         // ADR-102.

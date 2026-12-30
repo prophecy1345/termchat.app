@@ -608,7 +608,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     ) { if (m.callsOn) m.callsOn(false) else askCalls = true }
     if (m.callsOn) MenuRow(
         "Video in calls: ${if (m.videoOn) "on" else "off"}",
-        "With contacts who turned it on too. Up to 180 MB an hour for each camera.",
+        (if (a.isPrimary()) "With contacts who turned it on too." else "Only if your main device has it on too.") + " Up to 180 MB an hour for each camera.",
     ) { if (m.videoOn) m.videoOn(false) else askVideo = true }
     MenuRow(
         "Record voice messages: ${if (m.voiceOn) "on" else "off"}",

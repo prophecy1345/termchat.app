@@ -216,7 +216,7 @@ Status: **accepted** 2026-12-30.
 - **Rejected: `nokhwa`**, the usual crate for this. About 30 new crates, among them `mozjpeg` in C and `bindgen`, which needs clang for every build, and an old generation of macOS bindings.
 - **On Linux only cameras that give plain pictures (YUYV)**, which nearly all USB cameras do at 640 × 480. One that gives only JPEG says "this camera is not supported yet": it would need a JPEG decoder here.
 - **The system's default camera**, no choice between several yet.
-- **When it goes off.** On a computer people look at other windows during a call, so another window in front does not turn the camera off. It goes off when the window is minimised or hidden in the tray, and when the call ends. The mark "Your camera is on" and our own picture show for as long as it is on.
+- **When it goes off.** On a computer people look at other windows during a call, so another window in front does not turn the camera off. It goes off when the window is minimised, hidden in the tray or hidden with the whole app (Cmd+H), and when the call ends. Wayland does not tell a program that its window is minimised, and the app does not notice the computer's lock screen: there it stays on, and the guide says so. The mark "Your camera is on" and our own picture show for as long as it is on.
 - **The screen** is as on Android: the video fills the window, the buttons are at the bottom, **Chat** gives the chat back. A contact's pictures are decoded in a thread of their own (section 5), not in another process.
 - macOS asks for the camera at the first press on **Camera**; the app's `Info.plist` gets the reason.
 

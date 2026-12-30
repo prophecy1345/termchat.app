@@ -19,8 +19,11 @@ use tokio_tungstenite::WebSocketStream;
 use zeroize::Zeroizing;
 
 use crate::relay::{Dialer, Ws, write};
-use crate::voice::{JOIN, SILENCE, next, reach};
+use crate::voice::{SILENCE, next, reach};
 
+/// Alone in the room at most. Who offers gives up after 20 s (`VIDEO_ANSWER`):
+/// longer than that and a little more nobody comes.
+const JOIN: Duration = Duration::from_secs(30);
 /// Between two packets with the camera on: 15 a second.
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 15);
 /// With the camera off, or while the line is stuck, one packet in so many.

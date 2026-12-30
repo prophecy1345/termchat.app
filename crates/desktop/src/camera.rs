@@ -2,6 +2,7 @@
 //! service. It is open only while `film` runs.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use termchat_core::VideoStep;
@@ -93,6 +94,13 @@ impl<'a> Shot<'a> {
 /// Gives each picture of the default camera to `take`, until `stop`. An error
 /// says why there is no picture; the camera is closed either way.
 pub fn film(stop: &AtomicBool, mut take: impl FnMut(&Shot)) -> Result<(), String> {
+    // Off and on again at once: the camera before this one has to close first,
+    // or Linux and Windows say that another program uses it.
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if stop.load(Relaxed) {
+        return Ok(());
+    }
     platform::film(&|| stop.load(Relaxed), &mut take)
 }
 
@@ -100,6 +108,13 @@ pub fn film(stop: &AtomicBool, mut take: impl FnMut(&Shot)) -> Result<(), String
 mod tests {
     #![allow(clippy::unwrap_used)] // tests only
     use super::*;
+
+    /// Waits for the one before, and does not open for a press taken back.
+    #[test]
+    fn a_camera_not_wanted_any_more_stays_closed() {
+        let taken = film(&AtomicBool::new(true), |_| panic!("it opened"));
+        assert_eq!(taken, Ok(()));
+    }
 
     #[test]
     fn a_yuyv_picture_keeps_its_places_and_colours() {

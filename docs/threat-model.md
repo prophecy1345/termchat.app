@@ -420,7 +420,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   storage; on the desktop beside the engine, so a hole in it would reach the
   account there. The camera opens only on a press and goes off when the call
   leaves the screen (Android) or the window is minimised or in the tray
-  (desktop); while another window covers it, it stays on. The app writes no
+  (desktop). It stays on while another window covers it, behind the lock screen
+  of a computer, and in a minimised window on Linux with Wayland, which does not
+  tell programs of it. The app writes no
   picture to disk, but pictures stay in memory, in the system's buffers and in
   the graphics card until they are overwritten. The other side can always record
   the screen, and a face and a room identify a person more surely than a

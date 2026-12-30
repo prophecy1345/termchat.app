@@ -42,7 +42,7 @@ A call always starts as voice. Then:
 - When the other side turns theirs on, you read "Name turned the camera on". Nothing is shown or decoded before you press **Show**. **Hide** stops it.
 - The video fills the window, with the buttons at the bottom. **Chat** gives the chat back, with the video small above it. **Full window** (on Android **Full screen**) makes it large again.
 - **Android** uses the front camera, only while the call is on the screen: leaving the app or locking the phone turns it off, and the voice goes on. There is no video over the lock screen.
-- **Desktop:** the camera goes off when the window is minimised or hidden in the tray, not when another window covers it. It is the system's default camera; there is no choice between several yet.
+- **Desktop:** the camera goes off when the window is minimised or hidden in the tray, not when another window covers it. On Linux with Wayland a program is not told that its window is minimised, so there the camera stays on. The app does not notice the lock screen of the computer either: press **Camera off** before you walk away. It is the system's default camera; there is no choice between several yet.
 - Nothing is recorded.
 
 A camera takes up to 180 MB an hour, sent by one side and received by the other: with both on, up to 360 MB an hour for each of you.

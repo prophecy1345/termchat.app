@@ -257,7 +257,9 @@ impl eframe::App for App {
         let perhaps = !cfg!(target_os = "macos") && !focused;
         chat.voice_step(hidden || unseen, perhaps);
         // Not when only covered: people look elsewhere during a call (ADR-107).
-        if hidden || ctx.input(|i| i.viewport().minimized == Some(true)) {
+        // shortcut: Wayland never says that a window is minimized; the guide does.
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if hidden || minimized || badge::app_hidden() {
             chat.camera_off();
         }
         if chat.ringing() && !rang && !focused {
