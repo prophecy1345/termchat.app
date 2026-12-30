@@ -2827,7 +2827,12 @@ impl Data {
             p.code.is_none()
         });
         self.stale_keys = true;
-        self.profiles.iter_mut().for_each(|p| p.stale_keys = true);
+        // Amendment 3: the relay may hold a newer fallback key as well.
+        (self.fallback_since, self.old_fallback_since) = (None, None);
+        for p in &mut self.profiles {
+            p.stale_keys = true;
+            (p.fallback_since, p.old_fallback_since) = (None, None);
+        }
         for c in &mut self.group_join_codes {
             c.code.zeroize();
         }

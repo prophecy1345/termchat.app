@@ -1,6 +1,6 @@
 # ADR-073: group keys after a restored backup
 
-Status: **accepted on 2026-12-11**, amendments 1 and 2 on 2026-12-29. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
+Status: **accepted on 2026-12-11**, amendments 1 and 2 on 2026-12-29, amendment 3 on 2026-12-30. Date: 2026-12-11. Русская версия: [073-group-keys-after-restore.ru.md](073-group-keys-after-restore.ru.md). Builds on [ADR-003](003-duress-password.md) (backups and the duress password), [ADR-027](027-small-private-groups.md) (groups), [ADR-028](028-second-device.md) (devices), [ADR-042](042-group-admins.md) amendment 2 (keys through readers).
 
 ## Context
 
@@ -103,3 +103,13 @@ A group held after a restore (ADR-087) burns its old keys while it is held: this
 - Asking the member again after an unreadable message: the relay could forge such messages and make us write.
 
 **Tests.** Old keys left on the relay by a later copy of the same device are gone before the first group key leaves, also after the connection breaks in between; a request sent to the invite of a restored device arrives; and the test above.
+
+## Amendment 3 (2026-12-30, accepted by the owner): the fallback key too
+
+**The problem.** The invite queue has one more key on the relay: the fallback key, handed out when no one-time key is left or a stranger asked for too many. A device replaces it once it was used, and after 7 days. If that happened after the backup was made, the restored device cannot read what is sealed with it: a contact request is lost without a word, until the key is replaced again, up to 7 days later. Amendment 2 replaced only the one-time keys.
+
+**The decision.** A restore counts the fallback key of every identity as too old. The ordinary replacement (ADR-019) then runs once, right after the device is online.
+
+**The price.** vodozemac keeps the current fallback key and the one before it. The key in the backup becomes the one before and stays readable for the usual time. If the backup held an even older one, that one goes: a request sealed with it that still waits on the relay is lost. The relay sees one more key change. The protocol does not change.
+
+**Test.** A later copy of the device replaces its fallback key, then the backup is restored: the relay no longer hands out that key, and a request sealed with the fallback key arrives. Without the change the test fails.

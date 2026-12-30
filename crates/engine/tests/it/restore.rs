@@ -83,7 +83,10 @@ fn queues(e: &Engine) -> Vec<QueueId> {
 
 /// The key handed out when no one-time key is left, if the queue has one.
 fn fallback(db: &Db, queue: &QueueId) -> Option<[u8; 32]> {
-    db.claim(queue, false).unwrap().map(|k| k.key)
+    let k = db.claim(queue, false).unwrap()?;
+    // Looking is not using: a used key is replaced anyway.
+    db.publish(queue, &[], Some(&k), 100).unwrap();
+    Some(k.key)
 }
 
 fn their_list(e: &Engine, of: &[u8; 32]) -> (usize, u64) {
@@ -428,6 +431,11 @@ async fn a_restored_device_replaces_keys_newer_than_its_backup() {
     settle(&mut e, 500).await;
     let old = [held(&reader), held(&invites)];
     assert!(!old[0].is_empty() && !old[1].is_empty());
+    // This copy replaces its fallback key too (amendment 3).
+    let before = fallback(&db, &invites);
+    (e[1].data.fallback_since, e[1].data.old_fallback_since) = (Some(0), None);
+    pump(&mut e, |_| fallback(&db, &invites) != before).await;
+    let lost = fallback(&db, &invites);
 
     drop(e.remove(1));
     drop(restored(&dir, "bob-again", &backup));
@@ -447,6 +455,11 @@ async fn a_restored_device_replaces_keys_newer_than_its_backup() {
         assert!(!now.is_empty());
         assert!(now.iter().all(|k| !old.contains(k)), "an old key is left");
     }
+    assert_ne!(
+        fallback(&db, &invites),
+        lost,
+        "nobody can read what it seals"
+    );
 
     e[1].resume_group(0).unwrap();
     e[1].send_group(0, "back").unwrap();
@@ -455,6 +468,8 @@ async fn a_restored_device_replaces_keys_newer_than_its_backup() {
     pump(&mut e, |e| said(&e[1], "welcome back")).await;
     e.push(engine(&dir, "dave", &url));
     pump(&mut e, |e| e[3].data.invite_queue.is_some()).await;
+    // No one-time key left: the request is sealed with the fallback key.
+    while db.claim(&invites, true).unwrap().map(|k| k.key) != fallback(&db, &invites) {}
     befriend(&mut e, 3, 1).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
