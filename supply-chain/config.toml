@@ -2500,8 +2500,9 @@ version = "6.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus]]
-version = "5.19.0"
+version = "5.19.2"
 criteria = "safe-to-deploy"
+notes = "Fix of RUSTSEC-2026-0740 and 0741. Changed files listed against 5.19.0: message parsing and sockets, no new dependencies, no build script. Not read line by line."
 
 [[exemptions.zbus-lockstep]]
 version = "0.5.2"
@@ -2512,8 +2513,9 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus_macros]]
-version = "5.19.0"
+version = "5.19.2"
 criteria = "safe-to-deploy"
+notes = "Fix of RUSTSEC-2026-0740 and 0741. Changed files listed against 5.19.0: message parsing and sockets, no new dependencies, no build script. Not read line by line."
 
 [[exemptions.zbus_names]]
 version = "4.3.5"
@@ -2585,16 +2587,18 @@ version = "0.5.15"
 criteria = "safe-to-deploy"
 
 [[exemptions.zvariant]]
-version = "5.15.1"
+version = "5.15.2"
 criteria = "safe-to-deploy"
+notes = "Fix of RUSTSEC-2026-0740 and 0741. Changed files listed against 5.15.1: message parsing and sockets, no new dependencies, no build script. Not read line by line."
 
 [[exemptions.zvariant_derive]]
 version = "5.15.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zvariant_utils]]
-version = "4.2.0"
+version = "4.2.1"
 criteria = "safe-to-deploy"
+notes = "Fix of RUSTSEC-2026-0740 and 0741. Changed files listed against 4.2.0: message parsing and sockets, no new dependencies, no build script. Not read line by line."
 
 [[exemptions.zxcvbn]]
 version = "3.1.1"
