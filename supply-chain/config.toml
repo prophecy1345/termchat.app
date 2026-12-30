@@ -29,6 +29,14 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 audit-as-crates-io = false
 notes = "ADR-098: our patched copy in vendor/, see its README.md. Reads Opus a contact sent, the riskiest crate of calls. Forbids unsafe, no build script, no files or network outside its tests. Not read line by line."
 
+[policy.termchat-h264-common]
+audit-as-crates-io = false
+notes = "ADR-107: rusty_h264-common 1.0.0 in vendor/, unchanged source, see vendor/h264-decoder/README.md. Forbids unsafe, no build script, built without std. Not read line by line."
+
+[policy.termchat-h264-decoder]
+audit-as-crates-io = false
+notes = "ADR-107: rusty_h264-decoder 1.0.0 in vendor/, unchanged source, see its README.md. Reads H.264 a contact sent, the riskiest crate of video. Forbids unsafe, no build script, built without std, so no files, threads or environment. Not read line by line."
+
 [[exemptions.accesskit]]
 version = "0.25.2"
 criteria = "safe-to-deploy"
@@ -1734,6 +1742,26 @@ criteria = "safe-to-deploy"
 version = "0.103.17"
 criteria = "safe-to-deploy"
 
+[[exemptions.rusty_h264-accel]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "ADR-107: SIMD of the encoder, for our own camera only. About 470 lines with unsafe, no files, no network, no build script. Not read line by line."
+
+[[exemptions.rusty_h264-common]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "ADR-107: used here by the encoder only; the decoder has a copy in vendor/. The build script only sets cfgs. Not read line by line."
+
+[[exemptions.rusty_h264-encoder]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "ADR-107: encodes our own camera only. Forbids unsafe. Built without std: with it, environment variables make it write files. The build script only sets cfgs. Not read line by line."
+
+[[exemptions.safe_arch]]
+version = "0.7.4"
+criteria = "safe-to-deploy"
+notes = "ADR-107: SIMD intrinsics under wide, also below the video decoder. No files, no network, no build script. Not read line by line."
+
 [[exemptions.safelog]]
 version = "0.10.1"
 criteria = "safe-to-deploy"
@@ -2397,6 +2425,11 @@ criteria = "safe-to-deploy"
 [[exemptions.wgpu-types]]
 version = "30.0.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.wide]]
+version = "0.7.33"
+criteria = "safe-to-deploy"
+notes = "ADR-107: SIMD types of the video codec, also below its decoder. No files, no network, no build script. Not read line by line."
 
 [[exemptions.winapi]]
 version = "0.3.9"

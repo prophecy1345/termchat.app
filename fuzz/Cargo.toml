@@ -21,6 +21,8 @@ termchat-core = { path = "../crates/core" }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 # ADR-098: the voice decoder.
 termchat-voice = { path = "../crates/voice" }
+# ADR-107: the video decoder.
+termchat-video = { path = "../crates/video" }
 
 # Not part of the main workspace: needs nightly.
 [workspace]
@@ -134,6 +136,10 @@ path = "fuzz_targets/voice.rs"
 [[bin]]
 name = "voice_file"
 path = "fuzz_targets/voice_file.rs"
+
+[[bin]]
+name = "video"
+path = "fuzz_targets/video.rs"
 
 # Without its debug log and a panic: vendor/opus-decoder/README.md.
 [patch.crates-io]

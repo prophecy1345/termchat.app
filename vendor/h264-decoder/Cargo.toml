@@ -1,0 +1,23 @@
+# rusty_h264-decoder 1.0.0 from crates.io without its SIMD: see README.md.
+[package]
+name = "termchat-h264-decoder"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "BSD-2-Clause"
+repository = "https://github.com/remade-with-rust/rusty_h264"
+publish = false
+
+[lib]
+name = "rusty_h264_decoder"
+doctest = false
+
+[dependencies]
+rusty_h264-common = { package = "termchat-h264-common", path = "../h264-common" }
+
+[features]
+default = ["libm"]
+libm = []
+
+[lints.rust]
+unexpected_cfgs = "allow"

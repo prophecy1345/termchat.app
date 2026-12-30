@@ -26,6 +26,17 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.opus-rs]
 opt-level = 3
+# The same for the video codec's.
+[profile.dev.package.rusty_h264-encoder]
+opt-level = 3
+[profile.dev.package.rusty_h264-common]
+opt-level = 3
+[profile.dev.package.rusty_h264-accel]
+opt-level = 3
+[profile.dev.package.termchat-h264-decoder]
+opt-level = 3
+[profile.dev.package.termchat-h264-common]
+opt-level = 3
 
 [profile.release]
 lto = true

@@ -1,0 +1,28 @@
+# rusty_h264-common 1.0.0 from crates.io without its SIMD: see
+# ../h264-decoder/README.md.
+[package]
+name = "termchat-h264-common"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "BSD-2-Clause"
+repository = "https://github.com/remade-with-rust/rusty_h264"
+publish = false
+
+[lib]
+name = "rusty_h264_common"
+doctest = false
+
+[dependencies]
+wide = { version = "0.7", default-features = false }
+bytemuck = "1"
+libm = "0.2"
+once_cell = { version = "1", default-features = false, features = ["race", "alloc"] }
+
+[features]
+default = ["libm"]
+libm = []
+
+[lints.rust]
+# The features left out: std, asm, profile, knobs, census, global-alloc.
+unexpected_cfgs = "allow"

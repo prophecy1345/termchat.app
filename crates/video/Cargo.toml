@@ -1,0 +1,26 @@
+[package]
+name = "termchat-video"
+description = "The video codec of calls: H.264 in Rust, one shape of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# ADR-107: reads what a contact sent; forbids unsafe. A copy without its SIMD,
+# which the encoder's would turn on: vendor/h264-decoder/README.md.
+rusty_h264-decoder = { package = "termchat-h264-decoder", path = "../../vendor/h264-decoder" }
+# ADR-107: our own camera only; the unsafe of its SIMD never sees network data.
+# Without `std`: with it, environment variables make it write files.
+rusty_h264-encoder = { version = "1.0.0", default-features = false, features = ["libm", "asm"] }
+rusty_h264-common = { version = "1.0.0", default-features = false, features = ["libm", "asm"] }
+termchat-core = { path = "../core" }
+zeroize = "1.9.1"
+
+[dev-dependencies]
+termchat-engine = { path = "../engine", default-features = false }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time"] }
