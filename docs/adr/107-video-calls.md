@@ -1,6 +1,6 @@
 # ADR-107: video in a call between two people
 
-Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is not measured on a phone yet. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
+Status: **accepted** 2026-12-30 (owner: all five questions as proposed). Stages 1 and 2 are done; stage 3 (Android) works in the emulator and is measured on a phone, below. Русская версия: [107-video-calls.ru.md](107-video-calls.ru.md). PLAN.md V1.3. Builds on [ADR-098](098-voice-calls.md) (voice calls) and [ADR-044](044-viewing-images.md) (decoding what a contact sent). Group calls and screen sharing are not decided here.
 
 ## Context
 
@@ -184,3 +184,18 @@ Status: **accepted** 2026-12-30.
 - **The camera works only while the call is on the screen.** When the app goes to the background or the phone locks, our camera goes off and the voice goes on. So Android gets no permission to film in the background.
 - **Over the lock screen there is no video:** neither **Camera** nor **Show**, as the name of the caller is not shown there either.
 - **A contact's pictures are decoded in the isolated process** of ADR-044, which hands back only pixels of a checked size.
+- **The video takes the whole screen**, the buttons are at the bottom (owner, 2026-12-30). **Chat** gives the chat back, with the video small above it. Under a full-screen video no chat is open, so nothing in it counts as read.
+
+Measured 2026-12-30 on a Mi MIX 2S (2018, Android 10): six minutes of a call with both cameras on, over USB to a relay on a Mac, the phone charging, pictures of 640 × 360 both ways.
+
+| | first minute | sixth minute |
+|---|---|---|
+| Coding one picture, median / 95% / max | 33 / 40 / 49 ms | 35 / 44 / 55 ms |
+| Decoding one picture, with the hop to its process | 14 / 19 / 27 ms | 19 / 25 / 35 ms |
+| Pictures sent / shown a second | 12.8 / 15.0 | 13.1 / 15.0 |
+| Battery temperature | 37 °C | 39 °C, steady from the second minute |
+
+- **The voice does not suffer:** its packets left 59–60 ms apart, at most 71 ms, the same as without video.
+- **In a dim room the camera itself went down to 9 pictures a second**, so the app now asks it for a steady 15. Of those about 13 go out: when a picture does not fit the fixed stream, the next is skipped, so that no delay builds up.
+- Processor, averaged over the call: about 90% of one core for the app, 33% for the decoder; with voice alone 16%.
+- Not measured: battery use, a phone on a mobile network, weaker phones.

@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,9 +27,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.CallState
+import app.termchat.engine.CallView
+import app.termchat.engine.VideoView
 import kotlinx.coroutines.delay
 
 fun micAllowed(context: Context) =
@@ -56,51 +61,90 @@ private fun withPermission(m: Model, permission: String, refused: String): (() -
 @Composable
 internal fun CallBar(m: Model, named: Boolean = true) {
     val call = m.call ?: return
-    val mic = withMic(m)
-    val eye = withPermission(m, Manifest.permission.CAMERA, "Android did not allow the camera. The call goes on without it.")
     // Not over the lock screen (ADR-107, amendment 3).
+    val video = call.video.takeIf { named }
+    Column(Modifier.fillMaxWidth().background(Tc.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CallWords(m, call, named)
+        if (video?.shown == true) TheirVideo(m, call.name, Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp / 4).dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (video?.ours == true) MyCamera(m, call.id, Modifier.sizeIn(maxWidth = 120.dp, maxHeight = 120.dp))
+            CallButtons(m, call, video) { if (m.callVideoOn && named) Flat("Full screen") { m.callSmall = false } }
+        }
+    }
+}
+
+/** The call with a camera on: the video on the whole screen, the buttons at the bottom. */
+@Composable
+internal fun CallScreen(m: Model, chat: (() -> Unit)?) {
+    val call = m.call ?: return
+    val video = call.video ?: return
+    BackHandler(enabled = chat != null) { chat?.invoke() }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (video.shown) TheirVideo(m, call.name, Modifier.fillMaxSize())
+        if (video.ours) {
+            MyCamera(
+                m, call.id,
+                if (video.shown) Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(12.dp).sizeIn(maxWidth = 160.dp, maxHeight = 160.dp)
+                else Modifier.align(Alignment.Center),
+            )
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Tc.surface.copy(alpha = 0.85f))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CallWords(m, call, true)
+            if (m.note.isNotEmpty()) Text(m.note, style = Tc.small)
+            CallButtons(m, call, video) { if (chat != null) Flat("Chat", onClick = chat) }
+        }
+    }
+}
+
+@Composable
+private fun CallWords(m: Model, call: CallView, named: Boolean) {
     val video = call.video.takeIf { named }
     val who = if (named) call.name else ""
     var seconds by remember(call.seconds) { mutableStateOf(call.seconds?.toLong() ?: 0L) }
     LaunchedEffect(call.state, call.seconds) {
         while (call.state == CallState.TALKING) { delay(1000); seconds++ }
     }
-    Column(Modifier.fillMaxWidth().background(Tc.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            when (call.state) {
-                CallState.RINGING -> if (named) "$who is calling" else "Incoming call"
-                CallState.CALLING -> "Calling $who…"
-                CallState.CONNECTING -> "Connecting…"
-                CallState.TALKING -> listOf(who.ifEmpty { "In a call" }, "%d:%02d".format(seconds / 60, seconds % 60)).joinToString(" · ")
-            },
-            style = Tc.name,
-        )
-        if (m.account?.tor() == true) Text("Over Tor the voice may lag", style = Tc.small)
-        if (video != null) {
-            if (video.shown) TheirVideo(m, who)
-            if (video.ours) Text("Your camera is on", style = Tc.small.copy(color = Tc.lime))
-            if (video.theirs && !video.shown) Text("$who turned the camera on", style = Tc.small)
-            if (video.tooSlow) Text("Your camera went off: the network is too slow for it", style = Tc.small.copy(color = Tc.warn))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (video?.ours == true) MyCamera(m, call.id)
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (call.state == CallState.RINGING) {
-                Flat("Answer") { mic { m.answerCall(call.id) } }
-                Flat("Decline", color = Tc.danger) { m.hangUp(call.id) }
-            } else {
-                Flat("Hang up", color = Tc.danger) { m.hangUp(call.id) }
-                if (m.callHasSound) {
-                    Flat(if (m.callMuted) "Unmute" else "Mute") { m.muteCall(!m.callMuted) }
-                    Flat(if (m.callLoud) "Speaker off" else "Speaker") { m.loudCall(!m.callLoud) }
-                }
-                if (video != null) {
-                    Flat(if (video.ours) "Camera off" else "Camera") { if (video.ours) m.camera(call.id, false) else eye { m.camera(call.id, true) } }
-                    if (video.theirs) Flat(if (video.shown) "Hide" else "Show") { m.showVideo(call.id, !video.shown) }
-                }
+    Text(
+        when (call.state) {
+            CallState.RINGING -> if (named) "$who is calling" else "Incoming call"
+            CallState.CALLING -> "Calling $who…"
+            CallState.CONNECTING -> "Connecting…"
+            CallState.TALKING -> listOf(who.ifEmpty { "In a call" }, "%d:%02d".format(seconds / 60, seconds % 60)).joinToString(" · ")
+        },
+        style = Tc.name,
+    )
+    if (m.account?.tor() == true) Text("Over Tor the voice may lag", style = Tc.small)
+    if (video != null) {
+        if (video.ours) Text("Your camera is on", style = Tc.small.copy(color = Tc.lime))
+        if (video.theirs && !video.shown) Text("$who turned the camera on", style = Tc.small)
+        if (video.tooSlow) Text("Your camera went off: the network is too slow for it", style = Tc.small.copy(color = Tc.warn))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallButtons(m: Model, call: CallView, video: VideoView?, more: @Composable () -> Unit) {
+    val mic = withMic(m)
+    val eye = withPermission(m, Manifest.permission.CAMERA, "Android did not allow the camera. The call goes on without it.")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (call.state == CallState.RINGING) {
+            Flat("Answer") { mic { m.answerCall(call.id) } }
+            Flat("Decline", color = Tc.danger) { m.hangUp(call.id) }
+        } else {
+            Flat("Hang up", color = Tc.danger) { m.hangUp(call.id) }
+            if (m.callHasSound) {
+                Flat(if (m.callMuted) "Unmute" else "Mute") { m.muteCall(!m.callMuted) }
+                Flat(if (m.callLoud) "Speaker off" else "Speaker") { m.loudCall(!m.callLoud) }
             }
-        }
+            if (video != null) {
+                Flat(if (video.ours) "Camera off" else "Camera") { if (video.ours) m.camera(call.id, false) else eye { m.camera(call.id, true) } }
+                if (video.theirs) Flat(if (video.shown) "Hide" else "Show") { m.showVideo(call.id, !video.shown) }
+            }
+            more()
         }
     }
 }
@@ -134,7 +178,9 @@ class CallActivity : ComponentActivity() {
         setContent {
             TermchatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.safeDrawingPadding(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Back leads to the chats, so no button for them here.
+                    if (!locked && model.callVideoOn) CallScreen(model, null)
+                    else Column(Modifier.safeDrawingPadding(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         CallBar(model, named = !locked)
                         // A note can say more than a stranger may read.
                         if (!locked && model.note.isNotEmpty()) Text(model.note, style = Tc.small, modifier = Modifier.padding(12.dp))

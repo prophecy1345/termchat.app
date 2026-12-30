@@ -154,7 +154,8 @@ private fun Root(m: Model) {
     }
     // ADR-102: leaving the book closes it.
     LaunchedEffect(m.screen) { if (m.screen != Screen.Book) m.closeBook() }
-    Box(
+    // Instead of the chat, not over it: one that nobody sees must not count as read.
+    if (m.callFull) CallScreen(m) { m.callSmall = true } else Box(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().pointerInput(Unit) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(); m.touch(); m.here() } }
         },

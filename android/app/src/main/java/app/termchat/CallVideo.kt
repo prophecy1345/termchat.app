@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -21,32 +23,29 @@ import android.os.Process
 import android.os.SharedMemory
 import android.util.Size
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import app.termchat.engine.CallVideo
 import app.termchat.engine.CameraPlane
 import java.io.IOException
@@ -152,6 +151,10 @@ private class Eye(context: Context) {
         .filter { it.width >= 640 && it.height >= 360 }
         .minByOrNull { it.width * it.height } ?: throw IOException("its pictures are too small")
 
+    /** 15 a second even in a dim room, where most would go down to 7 by themselves. */
+    val pace = about[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
+        .filter { it.lower >= 15 }.minByOrNull { it.upper }
+
     /** Quarter turns clockwise that put its picture upright on a screen turned by [rotation]. */
     fun turn(rotation: Int): Int = (sensor / 90 + if (front) rotation else 4 - rotation) % 4
 }
@@ -167,12 +170,13 @@ private class Filming(
     private val hand = Handler(thread.looper)
     private val reader = ImageReader.newInstance(eye.size.width, eye.size.height, ImageFormat.YUV_420_888, 2)
     private var last = 0L
-    private lateinit var preview: Surface
+    private lateinit var preview: SurfaceTexture
+    private var drawn: Surface? = null
     @Volatile private var over = false
     @Volatile private var device: CameraDevice? = null
 
     @SuppressLint("MissingPermission") // asked for at the press on Camera
-    fun start(preview: Surface) {
+    fun start(preview: SurfaceTexture) {
         this.preview = preview
         reader.setOnImageAvailableListener({ r -> r.acquireLatestImage()?.use { guard { film(it) } } }, hand)
         guard { eye.manager.openCamera(eye.id, this, hand) }
@@ -185,6 +189,7 @@ private class Filming(
         hand.post {
             device?.close()
             reader.close()
+            drawn?.release()
             thread.quitSafely()
         }
     }
@@ -212,10 +217,13 @@ private class Filming(
     override fun onOpened(camera: CameraDevice) {
         device = camera
         if (over) return camera.close()
-        val both = listOf(preview, reader.surface)
         guard {
+            // Set this late: a new size of the view sets its own.
+            preview.setDefaultBufferSize(eye.size.width, eye.size.height)
+            val both = listOf(Surface(preview).also { drawn = it }, reader.surface)
             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             both.forEach(request::addTarget)
+            eye.pace?.let { request[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
             @Suppress("DEPRECATION") // what replaced it needs Android 9
             camera.createCaptureSession(both, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) =
@@ -239,9 +247,10 @@ private class Filming(
 /**
  * What our camera sees. The camera lives as long as this is on the screen: with
  * the app in the background or the phone locked it is off (ADR-107, amendment 3).
+ * Not a SurfaceView: on Android 10 one wiped everything drawn under it.
  */
 @Composable
-internal fun MyCamera(m: Model, id: ULong) {
+internal fun MyCamera(m: Model, id: ULong, modifier: Modifier) {
     val context = LocalContext.current
     val eye = remember { runCatching { Eye(context) } }
     val failed = { why: String -> m.main.post { m.note = "The camera: $why"; m.camera(id, false) }; Unit }
@@ -250,54 +259,86 @@ internal fun MyCamera(m: Model, id: ULong) {
         DisposableEffect(Unit) { failed(eye.exceptionOrNull()?.message ?: "it does not work"); onDispose { } }
         return
     }
+    // Not when the view goes: it does that too between the whole screen and the chat.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { m.camera(id, false) }
     var upright by remember { mutableStateOf(true) }
-    val (long, short) = 120.dp to 120.dp * found.size.height / found.size.width
+    val wide = found.size.width.toFloat() / found.size.height
     AndroidView(
-        modifier = (if (upright) Modifier.size(short, long) else Modifier.size(long, short))
-            .semantics { contentDescription = "What your camera sees" },
-        factory = {
-            SurfaceView(it).apply {
-                keepScreenOn = true
-                holder.setFixedSize(found.size.width, found.size.height)
-                holder.addCallback(object : SurfaceHolder.Callback {
-                    private var filming: Filming? = null
-                    private fun rotation() = display?.rotation ?: Surface.ROTATION_0
-
-                    override fun surfaceCreated(holder: SurfaceHolder) {
-                        filming = Filming(found, ::rotation, { m.video?.line }, failed).also { f -> f.start(holder.surface) }
-                    }
-
-                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        upright = found.turn(rotation()) % 2 == 1
-                    }
-
-                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        filming?.stop()
-                        filming = null
-                        m.camera(id, false)
-                    }
-                })
-            }
-        },
+        modifier = modifier.aspectRatio(if (upright) 1 / wide else wide).semantics { contentDescription = "What your camera sees" },
+        factory = { Preview(it, found, { m.video?.line }, failed, { up -> upright = up }) },
     )
 }
 
-/** The contact's camera, turned upright, as large as fits above the chat. */
+@SuppressLint("ViewConstructor") // only made here
+private class Preview(
+    context: Context,
+    private val eye: Eye,
+    private val line: () -> CallVideo?,
+    private val failed: (String) -> Unit,
+    private val upright: (Boolean) -> Unit,
+) : TextureView(context), TextureView.SurfaceTextureListener {
+    private var filming: Filming? = null
+    private var placed: Triple<Int, Int, Int>? = null
+
+    init {
+        keepScreenOn = true
+        surfaceTextureListener = this
+    }
+
+    private fun rotation() = display?.rotation ?: Surface.ROTATION_0
+
+    private fun stop() {
+        filming?.stop()
+        filming = null
+    }
+
+    /** Android turns the picture for a phone held upright; the rest is on us. */
+    private fun place() {
+        val now = Triple(width, height, rotation())
+        if (now == placed) return
+        placed = now
+        val (w, h, turned) = now
+        upright(eye.turn(turned) % 2 == 1)
+        setTransform(Matrix().apply {
+            if (turned % 2 == 1) setScale(h.toFloat() / w, w.toFloat() / h, w / 2f, h / 2f)
+            postRotate(-90f * turned, w / 2f, h / 2f)
+        })
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        place()
+        filming = Filming(eye, ::rotation, line, failed).also { it.start(surface) }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = place()
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = place()
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        stop()
+        return true
+    }
+
+    /** The app went to the background: Android keeps the texture, the camera must not go on. */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) stop()
+    }
+}
+
+/** The contact's camera, turned upright: over all of [modifier]'s place if it is held as that is, else whole. */
 @Composable
-internal fun TheirVideo(m: Model, who: String) {
+internal fun TheirVideo(m: Model, who: String, modifier: Modifier) {
     val view = LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    val tall = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
-    // Its shape alone: the pictures themselves only draw, 15 times a second.
-    val shape by remember { derivedStateOf { m.video?.shown?.run { if (turn % 2 == 1) image.height.toFloat() / image.width else image.width.toFloat() / image.height } ?: (16f / 9) } }
-    Canvas(Modifier.fillMaxWidth().heightIn(max = tall).aspectRatio(shape, matchHeightConstraintsFirst = shape < 1).semantics { contentDescription = "The camera of $who" }) {
+    Canvas(modifier.clipToBounds().semantics { contentDescription = "The camera of $who" }) {
         val shown = m.video?.shown ?: return@Canvas
         val (w, h) = shown.image.width.toFloat() to shown.image.height.toFloat()
         val (across, down) = if (shown.turn % 2 == 1) h to w else w to h
-        val scale = minOf(size.width / across, size.height / down)
+        val (x, y) = size.width / across to size.height / down
+        val scale = if ((across > down) == (size.width > size.height)) maxOf(x, y) else minOf(x, y)
         withTransform({
             translate(center.x, center.y)
             rotate(90f * shown.turn, Offset.Zero)

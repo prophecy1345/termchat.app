@@ -198,6 +198,10 @@ class Model(private val context: Context) : Listener {
         private set
     var callLoud by mutableStateOf(false)
         private set
+    /** The video of the call gave the screen back to the chat. */
+    var callSmall by mutableStateOf(false)
+    val callVideoOn get() = call?.video?.run { ours || shown } == true
+    val callFull get() = callVideoOn && !callSmall
 
     /** ADR-107: video in calls; off by default. */
     var videoOn by mutableStateOf(prefs.getBoolean("video", false))
@@ -484,6 +488,7 @@ class Model(private val context: Context) : Listener {
             // A new call starts open and at the ear, whatever the last one was.
             callMuted = false
             callLoud = false
+            callSmall = false
         }
         a?.callVideo()?.let { pictures ->
             video = CallPictures(context, pictures) { why -> main.post { note = "their video cannot be shown: $why"; now?.let { showVideo(it.id, false) } } }.also { it.start() }
@@ -800,7 +805,7 @@ class Model(private val context: Context) : Listener {
         val openGroup = (screen as? Screen.Group)?.index
         // ADR-074: another channel of the open group still alerts.
         val inFront = if (group != null) openGroup == group && inView else open != null && open == index
-        if (!notify || (visible && inFront)) return
+        if (!notify || (visible && inFront && !callFull)) return
         context.getSystemService(android.app.NotificationManager::class.java)
             .notify(ID_MESSAGE, notification(context, CHANNEL_MESSAGES, "New message"))
     }
